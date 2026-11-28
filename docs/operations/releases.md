@@ -1,9 +1,8 @@
 # Release architecture and public snapshot boundary
 
-The private House Planner installation uses a guarded release sequence. This public source copy
-retains the implementation for engineering inspection, with example configuration and a repository
-ID of zero that rejects promotion until an operator deliberately configures an independent setup.
-The public repository is not a production deployment source.
+House Planner uses a guarded release sequence. The production CI verifier pins this public
+repository, its standard workflow and the affected-browser selector. Production configuration
+and deploy permissions are maintained outside the public repository.
 
 ## Private product release design
 
@@ -15,9 +14,8 @@ The public repository is not a production deployment source.
 
 [deploy-gcp.ps1](../../scripts/deploy-gcp.ps1), [release-source.mjs](../../scripts/release-source.mjs),
 [release-ci.mjs](../../scripts/release-ci.mjs) and [release-qa.mjs](../../scripts/release-qa.mjs)
-illustrate source/evidence checks. They require explicit installation identities, current backups,
-reviewed workflows, trusted credentials and fresh source-specific results. Public CI cannot provide
-production deployment authorization.
+check release evidence. Public CI supplies test evidence. Deployment also requires a configured
+operator, a verified backup, an immutable candidate image and live revision verification.
 
 ## Public CI
 
@@ -33,9 +31,9 @@ An independently configured installation would need its own separately reviewed 
 
 ## Production continuity
 
-The original private repository remains responsible for the running product and releases.
-Its current release verifier pins its own repository identity, privacy, exact candidate and normal
-merge ancestry. Creating this separate public copy leaves those inputs unchanged.
+The production revision carries the source repository, candidate commit and tree. The verifier
+checks public repository identity, the exact candidate and normal merge ancestry. For routine
+releases after cutover, the first parent of the merge must match the live production tree.
 
 Changing repository identity, visibility or operational history requires a deliberate migration
 and fresh validation. An existing running revision does not stop merely because Git history changes,

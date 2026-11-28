@@ -5,7 +5,7 @@ import { inspectReleaseSource, assertTreeMerged } from "./release-source.mjs";
 import { selectBrowserTests } from "./ci-browser-scope.mjs";
 
 export const RELEASE_CI_POLICY = Object.freeze({
-  repository: "carlosan1708/house-planner-portfolio", repositoryId: 0, workflowPath: ".github/workflows/ci.yml", branch: "main",
+  repository: "carlosan1708/house-planner-portfolio", repositoryId: 1429052630, workflowPath: ".github/workflows/ci.yml", branch: "main",
   trustedWorkflowBlob: "d7cd7ed9b08ec51cd357d037a54636fe05fa0c9d",
   maxAgeMs: 7 * 24 * 60 * 60 * 1000,
   browserScopePath: "scripts/ci-browser-scope.mjs",
@@ -45,8 +45,8 @@ export function validateReleaseCi(input, now = Date.now()) {
   const policy = RELEASE_CI_POLICY;
   if (!hash.test(candidate?.commit || "") || !hash.test(candidate?.tree || "")) fail("invalid candidate provenance");
   if (!hash.test(deployedTree || "")) fail("the currently deployed production tree is required");
-  if (repository?.full_name !== policy.repository || repository?.private !== true || repository?.id !== policy.repositoryId || repository.default_branch !== "main") fail("repository must be the configured private repository");
-  for (const source of [run?.repository, run?.head_repository]) if (source?.id !== repository.id || source.full_name !== policy.repository || source.private !== true) fail("run repository identity/privacy mismatch");
+  if (repository?.full_name !== policy.repository || repository?.private !== false || repository?.id !== policy.repositoryId || repository.default_branch !== "main") fail("repository must be the configured public repository");
+  for (const source of [run?.repository, run?.head_repository]) if (source?.id !== repository.id || source.full_name !== policy.repository || source.private !== false) fail("run repository identity/privacy mismatch");
   if (workflow?.path !== policy.workflowPath || workflow?.state !== "active" || workflow.id !== run?.workflow_id || ![policy.workflowPath, `${policy.workflowPath}@main`, `${policy.workflowPath}@refs/heads/main`].includes(run?.path)) fail("untrusted or inactive CI workflow");
   if (run?.event !== "push" || run?.head_branch !== "main" || run?.status !== "completed" || run?.conclusion !== "success" || !Number.isSafeInteger(run?.id) || run.id < 1 || !Number.isSafeInteger(run?.run_attempt) || run.run_attempt < 1) fail("successful push CI on main is required");
   if (workflowFile?.sha !== policy.trustedWorkflowBlob || candidateWorkflowBlob !== policy.trustedWorkflowBlob) fail("CI workflow differs from the immutable reviewed baseline");

@@ -6,7 +6,7 @@ import { RELEASE_CI_POLICY as policy, classifyReleaseChanges, validateReleaseCi,
 const commit = "a".repeat(40), tree = "b".repeat(40), merge = "c".repeat(40), baseline = "9".repeat(40), now = Date.parse("2026-10-13T20:00:00Z");
 const changed = (path: string, status = "M", newMode = status === "D" ? "000000" : "100644") => ({ path, status, newMode, oldMode: status === "A" ? "000000" : "100644", oldBlob: (status === "A" ? "0" : "d").repeat(40), newBlob: (status === "D" ? "0" : "e").repeat(40) });
 function evidence() {
-  const repo = { id: Number(policy.repositoryId), full_name: policy.repository, private: true, default_branch: "main" };
+  const repo = { id: Number(policy.repositoryId), full_name: policy.repository, private: false, default_branch: "main" };
   return {
     repository: repo, candidate: { commit, tree }, baselineAncestor: true, deployedTree: "d".repeat(40), baselineCommit: { sha: baseline, tree: { sha: "d".repeat(40) } },
     run: { id: 456, run_attempt: 2, workflow_id: 789, path: policy.workflowPath, repository: repo, head_repository: repo, head_sha: merge, head_branch: "main", event: "push", status: "completed", conclusion: "success", created_at: "2026-10-13T18:00:00Z", updated_at: "2026-10-13T19:00:00Z" },
@@ -27,10 +27,10 @@ describe("trusted CI release for every change", () => {
     expect(result.validationMode).toBe("ci");
   });
   it.each(["pull_request", "workflow_dispatch", "pull_request_target"])("rejects %s evidence for promotion", (event) => { const input = evidence(); input.run.event = event; expect(() => validateReleaseCi(input, now)).toThrow(); });
-  it("rejects wrong repo identity/private flag or disabled workflow", () => {
-    for (const mutate of [(x: ReturnType<typeof evidence>) => { x.repository = { ...x.repository, private: false }; }, (x: ReturnType<typeof evidence>) => { x.run.head_repository = { ...x.repository, id: 999 }; }, (x: ReturnType<typeof evidence>) => { x.workflow.state = "disabled_manually"; }]) { const input = evidence(); mutate(input); expect(() => validateReleaseCi(input, now)).toThrow(); }
+  it("rejects wrong repo identity or visibility or disabled workflow", () => {
+    for (const mutate of [(x: ReturnType<typeof evidence>) => { x.repository = { ...x.repository, private: true }; }, (x: ReturnType<typeof evidence>) => { x.run.head_repository = { ...x.repository, id: 999 }; }, (x: ReturnType<typeof evidence>) => { x.workflow.state = "disabled_manually"; }]) { const input = evidence(); mutate(input); expect(() => validateReleaseCi(input, now)).toThrow(); }
   });
-  it("rejects a recreated or different repository even when run IDs agree", () => { const input = evidence(); const other = { ...input.repository, id: 999 }; input.repository = other; input.run.repository = other; input.run.head_repository = other; expect(() => validateReleaseCi(input, now)).toThrow("configured private repository"); });
+  it("rejects a recreated or different repository even when run IDs agree", () => { const input = evidence(); const other = { ...input.repository, id: 999 }; input.repository = other; input.run.repository = other; input.run.head_repository = other; expect(() => validateReleaseCi(input, now)).toThrow("configured public repository"); });
   it("rejects modified workflow despite a green run", () => { const input = evidence(); input.candidateWorkflowBlob = "f".repeat(40); expect(() => validateReleaseCi(input, now)).toThrow("immutable reviewed"); });
   it("rejects squash/direct push, wrong second parent, altered tree, missing ancestry and advanced main", () => {
     for (const mutate of [(x: ReturnType<typeof evidence>) => { x.mergeCommit.parents.pop(); }, (x: ReturnType<typeof evidence>) => { x.mergeCommit.parents[1].sha = "f".repeat(40); }, (x: ReturnType<typeof evidence>) => { x.candidateCommit.tree.sha = "f".repeat(40); }, (x: ReturnType<typeof evidence>) => { x.baselineAncestor = false; }, (x: ReturnType<typeof evidence>) => { x.mainCommit.sha = "f".repeat(40); }]) { const input = evidence(); mutate(input); expect(() => validateReleaseCi(input, now)).toThrow(); }
