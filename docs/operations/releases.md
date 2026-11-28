@@ -41,10 +41,31 @@ Changing repository identity, visibility or operational history requires a delib
 and fresh validation. An existing running revision does not stop merely because Git history changes,
 but old commit-based evidence cannot authorize newly created commits. Preserve those safeguards.
 
+## Planned transfer to the public source repository
+
+The first production release from this repository needs a reviewed transition because the live
+private tree cannot be the first parent of a public merge. Keep the existing release verification
+in force while reviewing that transition.
+
+- Record the live revision, immutable image digest, private source commit and tree, and the public
+  repository ID and baseline. Review the full private-to-public source diff in a private checkout.
+- Pin the public CI workflow and browser selector. For the transition, derive required browser
+  coverage from the deployed-to-candidate diff and verify fresh CI on the exact public candidate
+  and its normal merge. Public CI uses synthetic configuration.
+- Keep production settings and credentials under operator control. Verify a backup and build a
+  zero-traffic revision from the clean public candidate with the existing runtime identities,
+  project and workbook settings, and live feature opt-ins. Verify readiness and source provenance.
+- Promote the reviewed candidate only while the recorded baseline still serves all traffic.
+  Verify the live demo and production route contracts. Retain the previous revision as the rollback
+  target and verify the ordinary release path from the new baseline before archiving the private repo.
+
 ## Independently authorized installations
 
-Obtain written permission under the [LICENSE](../../LICENSE) before building or hosting a separate
-copy. Supply your own Firebase/GCP resources, permissions, identity federation, budgets and secrets.
+Provide Firebase and Google Cloud resources, permissions, budgets and secrets for your installation.
+For an existing installation, provide its Firebase web configuration and
+`NEXT_PUBLIC_HOUSE_PLANNER_LEGACY_PROJECT_ID` as Docker build arguments. Set
+`HOUSE_PLANNER_LEGACY_PROJECT_NAME` and `HOUSE_PLANNER_LEGACY_WORKBOOK_KEY` at runtime to preserve
+legacy project and workbook behavior. Keep installation values in operator-controlled configuration.
 Live AI is disabled by default; an explicit opt-in is not a substitute for access entitlements,
 rate limiting and spend controls. See [development](../../DEVELOPMENT.md), [security](../architecture/security.md),
 [history boundaries](history-migration.md) and [snapshot provenance](../portfolio/snapshot.md).

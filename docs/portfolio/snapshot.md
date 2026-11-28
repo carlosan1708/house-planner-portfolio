@@ -54,10 +54,8 @@ The public synthetic demo makes no live model calls.
 
 ## Rights and use
 
-The [Portfolio Inspection License](../../LICENSE) permits source inspection and evaluation of
-the author-hosted demo. Building, running, modifying, reusing, redistributing or hosting a
-separate application copy requires prior express written permission. GitHub platform rights,
-statutory rights and upstream third-party licenses remain applicable.
+The initial snapshot used a portfolio inspection license. The current source uses the
+[MIT License](../../LICENSE). Upstream components retain their own terms.
 
 See the [sanitation scope](sanitation.md), [development guide](../../DEVELOPMENT.md),
 [release architecture](../operations/releases.md) and [security policy](../../SECURITY.md).

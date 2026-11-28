@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 import { adminAuth, firestore } from "./firebase-admin";
-import { ACTIVE_PROJECT_COOKIE, LEGACY_PROJECT_ID, MemberRecord, MEMBERSHIPS, membershipId, normalizeFolderAccess, normalizePermissions, personalProjectId, PROJECTS, PUBLIC_ACCESS_LINK_COOKIE, SESSION_COOKIE, USERS, WorkspaceTab } from "./project";
+import { ACTIVE_PROJECT_COOKIE, LEGACY_PROJECT_ID, LEGACY_PROJECT_NAME, MemberRecord, MEMBERSHIPS, membershipId, normalizeFolderAccess, normalizePermissions, personalProjectId, PROJECTS, PUBLIC_ACCESS_LINK_COOKIE, SESSION_COOKIE, USERS, WorkspaceTab } from "./project";
 import { isUsageOwner } from "./usage";
 import { resolveMembershipAccess, resolvePublicAccessLink } from "./access-links";
 import { projectCurrency } from "./currency";
@@ -51,7 +51,7 @@ export async function getSessionMember(): Promise<MemberRecord | null> {
     return {
       uid: token.uid,
       projectId,
-      projectName: String(project.data()?.name || (projectId === LEGACY_PROJECT_ID ? "Sample House" : "Mi espacio")),
+      projectName: String(project.data()?.name || (projectId === LEGACY_PROJECT_ID ? LEGACY_PROJECT_NAME : "Mi espacio")),
       projectCurrency: projectCurrency(project.data()?.currency),
       isPersonal: project.data()?.kind === "personal" || projectId === personalProjectId(token.uid),
       email: String(identityData.email || token.email || ""),

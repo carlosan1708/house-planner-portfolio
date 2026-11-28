@@ -28,5 +28,4 @@ remote, import its objects, or mirror its branches, tags, PRs or workflow histor
 exports before publishing them, and retain real commit timestamps. Keep recovery artifacts
 outside the public repository.
 
-The [application license](../../LICENSE) requires prior written permission for uses beyond
-portfolio inspection and the author-hosted demonstration. Preserve upstream notices.
+See the current [application license](../../LICENSE) and preserve upstream notices.

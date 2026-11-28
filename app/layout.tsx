@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://house-planner.example.com"),
+  metadataBase: new URL(process.env.HOUSE_PLANNER_PUBLIC_URL?.trim() || "https://house-planner.example.com"),
   title: "House Planner · Private Construction Workspace",
   description: "A bilingual workspace for construction budgets, actual spending, documents, approvals, schedules, and granular project access.",
   authors: [{ name: "Carlos Andres Rodriguez Trigueros", url: "https://github.com/carlosan1708" }],

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { adminAuth, firestore } from "@/lib/firebase-admin";
 import { ensureExpenseInvoiceFolder, ensureExpensePurchaseFolder } from "@/lib/folders";
-import { ACTIVE_PROJECT_COOKIE, INVITATIONS, LEGACY_PROJECT_ID, MEMBERSHIPS, membershipId, normalizeFolderAccess, normalizePermissions, personalProjectId, PROJECTS, ProjectRole, PUBLIC_ACCESS_LINK_COOKIE, SESSION_COOKIE, SESSION_DAYS, signInProjectId, USERS } from "@/lib/project";
+import { ACTIVE_PROJECT_COOKIE, INVITATIONS, LEGACY_PROJECT_ID, LEGACY_PROJECT_NAME, MEMBERSHIPS, membershipId, normalizeFolderAccess, normalizePermissions, personalProjectId, PROJECTS, ProjectRole, PUBLIC_ACCESS_LINK_COOKIE, SESSION_COOKIE, SESSION_DAYS, signInProjectId, USERS } from "@/lib/project";
 import { appendActivity, type ActivityInput } from "@/lib/activity";
 import { recordActivityUsage } from "@/lib/usage-actions";
 import { ACCESS_LINKS, AccessLinkError, accessLinkDefaultSection, accessLinkLanguage, accessLinkTokenHash, redeemAccessLink, resolveMembershipAccess } from "@/lib/access-links";
@@ -105,7 +105,7 @@ export async function POST(request: Request) {
       await Promise.all([ensureExpenseInvoiceFolder(personalId, email), ensureExpensePurchaseFolder(personalId, email)]);
     }
     if (hadLegacyAccess) {
-      await firestore.collection(PROJECTS).doc(LEGACY_PROJECT_ID).set({ id: LEGACY_PROJECT_ID, name: "Sample House", kind: "shared", ...(isAdmin ? { ownerUid: decoded.uid } : {}), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      await firestore.collection(PROJECTS).doc(LEGACY_PROJECT_ID).set({ id: LEGACY_PROJECT_ID, name: LEGACY_PROJECT_NAME, kind: "shared", ...(isAdmin ? { ownerUid: decoded.uid } : {}), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       const legacyMembershipRef = firestore.collection(MEMBERSHIPS).doc(membershipId(LEGACY_PROJECT_ID, decoded.uid));
       await firestore.runTransaction(async (transaction) => {
         const legacyMembership = await transaction.get(legacyMembershipRef);

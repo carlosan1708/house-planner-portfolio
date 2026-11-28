@@ -1,16 +1,10 @@
 # Rights and third-party notices
 
 Original House Planner application materials are copyright (c) 2026 Carlos Andrés Rodríguez
-Trigueros and are available under the [Portfolio Inspection License](LICENSE). That license permits
-source inspection and evaluation of the author's hosted demonstration. Other application uses,
-including running, copying, reusing, modifying, distributing, or hosting a separate copy, require
-prior express written permission, subject to the license's GitHub, third-party, and statutory
-rights provisions. Permission requests: [carlosan1708@gmail.com](mailto:carlosan1708@gmail.com).
+Trigueros and are available under the [MIT License](LICENSE).
 
-Upstream components retain their own terms independently of the application license. The
-application's restrictions do not limit permissions granted by an upstream license for the upstream
-materials. This file is a selected engineering acknowledgement, not an exhaustive dependency
-inventory or a replacement for the license notices distributed with the relevant packages.
+Upstream components retain their own terms. This file acknowledges selected dependencies.
+See the license notices distributed with each package for its terms.
 
 | Component | Upstream | License |
 |---|---|---|
@@ -23,6 +17,5 @@ inventory or a replacement for the license notices distributed with the relevant
 
 Spec Kit integration assets were installed from the pinned upstream tag. Their source metadata and
 license notice remain with the copies, including the retained MIT notice linked above. The
-application's license does not override upstream licenses or apply its reuse restrictions to those
-third-party materials. Consult the license and notices supplied with each installed dependency
+application's license and the upstream licenses apply to their respective materials. Consult the license and notices supplied with each installed dependency
 before redistributing that dependency or a build that includes it.

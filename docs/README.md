@@ -1,7 +1,6 @@
 # Documentation
 
-Start with the [project README](../README.md). This is a curated public snapshot; source inspection
-is permitted, while building or reusing the application requires [written permission](../LICENSE).
+Start with the [project README](../README.md). House Planner is available under the [MIT License](../LICENSE).
 See [snapshot provenance](portfolio/snapshot.md) for history and deployment boundaries. Choose the path that matches your goal.
 
 | Goal | Read |

@@ -2615,7 +2615,7 @@ export default function HousePlanner({
             <AestheticsWorkspace key={user.projectId} projectId={user.projectId} routeFolderId={destination.folderId || null} onRouteFolderChange={(folderId) => { void navigateDestination({ projectId: user.projectId, section: "aesthetics", budgetScope: null, folderId }); }} mode={mode} language={language} canEdit={user.role !== "viewer"} canShare={mode === "real" && (user.role === "admin" || user.role === "editor") && !user.readOnlyLink && !user.anonymousLink} />
           )}
           {!loading && !error && workspaceAvailable && (visibleActive === "distribution" || visibleActive === "furniture") && distributionReady && (
-            <DistributionWorkspace key={`${user.projectId}:distribution`} projectId={user.projectId} mode={mode} language={language} canEdit={user.role !== "viewer"} furnitureView={visibleActive === "furniture"} onViewChange={setActive} />
+            <DistributionWorkspace key={`${user.projectId}:distribution`} projectId={user.projectId} projectName={user.projectName} mode={mode} language={language} canEdit={user.role !== "viewer"} furnitureView={visibleActive === "furniture"} onViewChange={setActive} />
           )}
           {!loading && !error && workspaceAvailable && visibleActive === "approvals" && hasTabAccess("approvals") && (
             <Approvals

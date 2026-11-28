@@ -1,6 +1,6 @@
 # Run House Planner locally
 
-These instructions are for the author and developers with [written permission](LICENSE).
+These instructions use synthetic data and local Firebase emulators.
 Install Node.js 22+. If you downloaded the ZIP, extract it and open the extracted
 `house-planner-portfolio` folder in VS Code. If you prefer to clone it with Git, run:
 
