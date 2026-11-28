@@ -196,3 +196,26 @@
   font-variant-numeric: tabular-nums;
 }
 .distribution-house-dimensions p { margin: 0; font-size: 12px; }
+
+
+.distribution-measure-comparison {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.distribution-measure-comparison caption {
+  padding: 8px 0 4px;
+  color: #244e3b;
+  font-weight: 650;
+  text-align: left;
+}
+.distribution-measure-comparison :is(th, td) { padding: 5px 8px 5px 0; }
+.distribution-measure-comparison tbody tr { border-top: 1px solid #dce4db; }
+.distribution-measure-comparison tbody th { font-weight: 500; }
+.distribution-measure-comparison td { white-space: nowrap; }
+.distribution-selection-measurements { border-top: 1px solid #dce4db; padding-top: 8px; }
+.distribution-selection-measurements h4 { margin: 0 0 8px; font-size: 14px; }
+.distribution-selection-measurements dl { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.distribution-selection-measurements dd { font-size: 15px; }

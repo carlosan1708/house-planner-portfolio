@@ -228,6 +228,7 @@ test("dimensions work without selection and roof/property views show distinct me
   const construction = page.getByRole("region", { name: "Dimensiones de la construcción" });
   await expect(construction).toContainText(/Ancho .*8[.,]00 m/);
   await expect(construction).toContainText(/Largo .*6[.,]00 m/);
+  await expect(construction.getByRole("row", { name: /Terreno/ })).toHaveText(/Terreno.*20[.,]00 m.*30[.,]00 m/);
   await openTechnicalDetails(page);
   const before = await page.locator("canvas").screenshot();
   await page.getByRole("checkbox", { name: "Medidas", exact: true }).check();
@@ -251,6 +252,8 @@ test("dimensions work without selection and roof/property views show distinct me
   await page.getByRole("button", { name: /^Terrace/ }).click();
   await expect(page.locator(".distribution-details h3")).toHaveText("Terrace");
   await expect(page.locator(".distribution-dimension-summary")).toContainText("3.00 × 6.00 m");
+  await page.getByRole("checkbox", { name: "Medidas", exact: true }).uncheck();
+  await expect(construction.locator(".distribution-selection-measurements")).toHaveText(/Terrace.*Ancho.*3[.,]00 m.*Largo.*6[.,]00 m/);
   await page.getByRole("checkbox", { name: "Aire acondicionado", exact: true }).check();
   await page.getByRole("button", { name: "Vista superior", exact: true }).click();
   await page.screenshot({ path: "outputs/house-distribution/tracks-ac.png", fullPage: true });
