@@ -1,8 +1,20 @@
 import type { ProjectCurrency } from "./currency";
 
-export const PROJECT_ID = process.env.NEXT_PUBLIC_HOUSE_PLANNER_LEGACY_PROJECT_ID?.trim() || "sample-house";
+function legacyProjectId() {
+  try {
+    // Next.js inlines the public setting. Standalone synthetic browser bundles
+    // also import this module and have no process global.
+    return process.env.NEXT_PUBLIC_HOUSE_PLANNER_LEGACY_PROJECT_ID?.trim() || "sample-house";
+  } catch (error) {
+    if (typeof process !== "undefined") throw error;
+    return "sample-house";
+  }
+}
+
+export const PROJECT_ID = legacyProjectId();
 export const LEGACY_PROJECT_ID = PROJECT_ID;
-export const LEGACY_PROJECT_NAME = process.env.HOUSE_PLANNER_LEGACY_PROJECT_NAME?.trim() || "Sample House";
+export const LEGACY_PROJECT_NAME =
+  (typeof process === "undefined" ? undefined : process.env.HOUSE_PLANNER_LEGACY_PROJECT_NAME?.trim()) || "Sample House";
 export const PROJECTS = "housePlannerProjects";
 export const MEMBERSHIPS = "housePlannerProjectMemberships";
 export const USERS = "housePlannerUsers";
