@@ -17,7 +17,7 @@ function query(collection: string, field: string, value: unknown) {
 
 vi.mock("@/lib/auth", () => ({ requireTabAccess: vi.fn(async () => state.denied ? null : { uid: "user-1", email: "owner@example.com", name: "Owner", role: "admin", projectId: "project-a" }) }));
 vi.mock("@/lib/aesthetic-folders", () => ({ ensureDefaultAestheticFolders: vi.fn(async () => undefined) }));
-vi.mock("@/lib/project", () => ({ AESTHETIC_FOLDERS: "folders", AESTHETIC_IMAGES: "images", projectStoragePrefix: (id: string) => id }));
+vi.mock("@/lib/project", () => ({ AESTHETIC_FOLDERS: "folders", AESTHETIC_IMAGES: "images", PROJECTS: "projects", projectStoragePrefix: (id: string) => id }));
 vi.mock("@/lib/firebase-admin", () => ({
   projectBucket: { file: (key: string) => ({ save: async () => { state.savedFiles.push(key); }, delete: async () => undefined }) },
   firestore: {

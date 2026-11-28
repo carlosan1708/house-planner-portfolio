@@ -3,8 +3,8 @@
 import Image from "next/image";
 import { DEMO_EXTERIOR_IMAGE_SRC } from "@/lib/demo-assets";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import { AESTHETIC_CAROUSEL_LIMIT, aestheticClassification, aestheticClassificationLabel, aestheticName, type AestheticImageClassification } from "@/lib/aesthetics";
-import { aestheticCarouselItems, aestheticFolderPath, aestheticFolderTrail } from "@/lib/aesthetic-navigation";
+import { AESTHETIC_CAROUSEL_LIMIT, aestheticDownloadName, aestheticClassification, aestheticClassificationLabel, aestheticName, type AestheticImageClassification } from "@/lib/aesthetics";
+import { aestheticCarouselItems, aestheticChildFolders, aestheticFolderPath, aestheticFolderTrail, applyAestheticFolderOrder, moveAestheticFolder } from "@/lib/aesthetic-navigation";
 import { createUploadBatch, uploadFormData, type UploadProgressState } from "@/lib/upload-progress";
 import { trackDemoAction, trackUsageInteraction } from "@/lib/usage-client";
 import CopyWorkspaceLink from "./CopyWorkspaceLink";
@@ -18,7 +18,7 @@ import "./aesthetics-navigation.css";
 type Language = "en" | "es";
 type Folder = { id: string; name: string; kind: "images" | "plans"; parentId?: string | null; sortOrder?: number; carouselImageIds: string[]; createdAt: string };
 type AestheticImage = { id: string; folderId: string; name: string; caption: string; notes?: string; classification?: AestheticImageClassification; width: number; height: number; createdAt: string; mediaType: "image" | "pdf"; contentType: string; imageUrl: string; thumbnailUrl: string };
-type Payload = { folders: Folder[]; images: AestheticImage[] };
+type Payload = { folders: Folder[]; images: AestheticImage[]; openingFolderId?: string | null };
 type FolderDialog = { mode: "create" | "rename"; value: string; parentId?: string };
 type DeleteTarget = { type: "folder"; folder: Folder } | { type: "image"; image: AestheticImage };
 
@@ -47,6 +47,12 @@ function ImageNotesButton({ image, language, onClick, className = "" }: { image:
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z" /><path d="M7 9h10M7 13h6" /></svg>
     <span>{t(language, "Notes", "Notas")}</span>{hasNotes && <i aria-hidden="true" />}
   </button>;
+}
+
+function DownloadImageLink({ image, language, mode }: { image: AestheticImage; language: Language; mode: "demo" | "real" }) {
+  const href = mode === "demo" ? image.imageUrl : `/api/aesthetics/image/${encodeURIComponent(image.id)}?download=1`;
+  return <a className="aesthetic-download-image" href={href} download={mode === "demo" ? aestheticDownloadName(image.name, image.contentType) : undefined}
+    aria-label={t(language, `Download ${image.name}`, `Descargar ${image.name}`)}>{t(language, "Download image", "Descargar imagen")}</a>;
 }
 
 function FolderIcon({ plans = false }: { plans?: boolean }) {
@@ -117,7 +123,9 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [archiveError, setArchiveError] = useState<{ folderId: string; message: string } | null>(null);
   const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null);
-  const [uploadFailed, setUploadFailed] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const [imageRename, setImageRename] = useState<{ id: string; value: string } | null>(null);
+  const imageRenameOpener = useRef<HTMLButtonElement | null>(null);
   const [viewer, setViewer] = useState<AestheticImage | null>(null);
   const [viewerImageIds, setViewerImageIds] = useState<string[]>([]);
   const [notesImageId, setNotesImageId] = useState("");
@@ -177,8 +185,13 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
 
   const explicitRouteFolder = mode === "real" ? routeFolderId : null;
   const currentFolderId = mode === "real" && onRouteFolderChange ? explicitRouteFolder || "" : selectedFolderId;
-  const effectiveFolderId = explicitRouteFolder || (payload.folders.some((folder) => folder.id === currentFolderId) ? currentFolderId : payload.folders[0]?.id || "");
+  const openingFolderId = payload.folders.some((folder) => folder.id === payload.openingFolderId)
+    ? payload.openingFolderId
+    : payload.folders[0]?.id;
+  const effectiveFolderId = explicitRouteFolder || (payload.folders.some((folder) => folder.id === currentFolderId) ? currentFolderId : openingFolderId || "");
   const selectedFolder = payload.folders.find((folder) => folder.id === effectiveFolderId) || null;
+  const siblings = selectedFolder ? aestheticChildFolders(payload.folders, selectedFolder.parentId || null) : [];
+  const siblingIndex = siblings.findIndex((folder) => folder.id === effectiveFolderId);
   const routeFolderUnavailable = !initialLoading && Boolean(explicitRouteFolder && !selectedFolder);
   const selectFolder = (folderId: string | null) => {
     if (mode === "real" && onRouteFolderChange) onRouteFolderChange(folderId);
@@ -383,6 +396,42 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
     catch (reason) { setError(reason instanceof Error ? reason.message : "Change unavailable"); return false; } finally { setBusy(false); }
   };
 
+  const moveFolder = async (offset: -1 | 1) => {
+    if (!canEdit || busy || !selectedFolder) return;
+    const id = selectedFolder.id;
+    const order = moveAestheticFolder(payload.folders, id, offset);
+    if (!order) return;
+    const saved = await mutate({ action: "move_folder", id, offset }, () => {
+      setPayload((current) => ({ ...current, folders: applyAestheticFolderOrder(current.folders, order) }));
+    });
+    if (saved && !currentFolderId) selectFolder(id);
+  };
+
+  const setOpeningFolder = async () => {
+    if (!canEdit || busy || !selectedFolder) return;
+    const id = selectedFolder.id;
+    await mutate({ action: "opening_folder", id }, () => setPayload((current) => ({ ...current, openingFolderId: id })));
+  };
+
+  const closeImageRename = () => {
+    setImageRename(null);
+    setError("");
+    requestAnimationFrame(() => imageRenameOpener.current?.focus());
+  };
+
+  const renameImage = async () => {
+    if (!canEdit || busy || !imageRename) return;
+    const { id, value } = imageRename;
+    const name = aestheticName(value, 240);
+    if (!name || /[\\/]/.test(name) || name === "." || name === "..") {
+      setError(t(language, "Enter a valid image name", "Ingresá un nombre de imagen válido"));
+      return;
+    }
+    if (await mutate({ action: "rename_image", id, name }, () => {
+      setPayload((current) => ({ ...current, images: current.images.map((image) => image.id === id ? { ...image, name } : image) }));
+    })) closeImageRename();
+  };
+
   const saveImageNotes = async (id: string, notes: string) => {
     if (!canEdit) throw new Error(t(language, "Aesthetics editor access required", "Se requiere acceso de edición a Estética"));
     if (mode === "demo") {
@@ -455,8 +504,8 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
       return;
     }
     await mutate({ action: "move_image", id: imageId, folderId }, () => setPayload((current) => ({
+      ...current,
       images: current.images.map((item) => item.id === imageId ? { ...item, folderId } : item),
-      folders: current.folders,
     })));
     clearGalleryDrag();
   };
@@ -468,13 +517,14 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
       ? files.every((file) => file.type === "application/pdf")
       : files.every((file) => ["image/jpeg", "image/png", "image/webp", "image/avif"].includes(file.type));
     if (!acceptsFiles) {
-      setError(targetFolder.kind === "plans"
+      setUploadProgress(null);
+      setUploadError(targetFolder.kind === "plans"
         ? t(language, "Plans accepts PDF files only.", "Planos solo acepta archivos PDF.")
         : t(language, "This folder accepts JPEG, PNG, WebP, or AVIF images.", "Esta carpeta acepta imágenes JPEG, PNG, WebP o AVIF."));
       return;
     }
-    setBusy(true); setError(""); setUploadFailed(false); setUploadProgress(null);
-    let uploadError = false;
+    setBusy(true); setError(""); setUploadError(""); setUploadProgress(null);
+    let failed = false;
     const batch = createUploadBatch(files, setUploadProgress);
     try {
       if (mode === "demo") {
@@ -483,7 +533,7 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
           const mediaType = file.type === "application/pdf" ? "pdf" as const : "image" as const;
           return { id: `demo-upload-${Date.now()}-${index}`, folderId: targetFolder.id, name: file.name, caption: "", width: 0, height: 0, createdAt: new Date().toISOString(), mediaType, contentType: file.type, imageUrl, thumbnailUrl: mediaType === "image" ? imageUrl : "" };
         });
-        setPayload((current) => ({ images: [...images, ...current.images], folders: current.folders }));
+        setPayload((current) => ({ ...current, images: [...images, ...current.images] }));
         images.forEach(() => trackDemoAction("file.upload"));
       } else {
         for (const [index, file] of files.entries()) {
@@ -495,18 +545,18 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
         await refresh();
       }
     } catch (reason) {
-      uploadError = true; setUploadFailed(true);
-      setError(reason instanceof Error ? reason.message : t(language, "Upload unavailable", "Carga no disponible"));
+      failed = true;
+      setUploadError(reason instanceof Error ? reason.message : t(language, "Upload unavailable", "Carga no disponible"));
       // Earlier files may already be saved when a later request fails.
       if (mode === "real") await refresh().catch(() => undefined);
     } finally {
-      setBusy(false); if (!uploadError) setUploadProgress(null);
+      setBusy(false); if (!failed) setUploadProgress(null);
       if (uploadInput.current) uploadInput.current.value = "";
     }
   };
 
   const deleteImage = async (image: AestheticImage) => {
-    if (mode === "demo") { setPayload((current) => ({ images: current.images.filter((item) => item.id !== image.id), folders: current.folders.map((folder) => ({ ...folder, carouselImageIds: folder.carouselImageIds.filter((id) => id !== image.id) })) })); trackDemoAction("record.delete"); setDeleteTarget(null); return; }
+    if (mode === "demo") { setPayload((current) => ({ ...current, images: current.images.filter((item) => item.id !== image.id), folders: current.folders.map((folder) => ({ ...folder, carouselImageIds: folder.carouselImageIds.filter((id) => id !== image.id) })) })); trackDemoAction("record.delete"); setDeleteTarget(null); return; }
     setBusy(true); setError("");
     try { const response = await fetch(`/api/aesthetics?id=${encodeURIComponent(image.id)}&type=image`, { method: "DELETE" }); const data = await response.json(); if (!response.ok) throw new Error(data.error); await refresh(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Image unavailable"); } finally { setBusy(false); setDeleteTarget(null); }
@@ -515,9 +565,8 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
   return <div className="aesthetics-page">
     <input ref={uploadInput} hidden type="file" disabled={busy} accept={selectedFolderIsPlans ? "application/pdf" : "image/jpeg,image/png,image/webp,image/avif"} multiple onChange={(event) => void uploadImages(Array.from(event.target.files || []))} />
     <div className="page-intro aesthetics-intro"><div><span className="overline">{t(language, "DESIGN, REFERENCES & PLANS", "DISEÑO, REFERENCIAS Y PLANOS")}</span><h2>{t(language, "Aesthetics", "Estética")}</h2><p>{t(language, "Explore the planned design, inspiration references and project plans.", "Explorá el diseño previsto, las referencias de inspiración y los planos del proyecto.")}</p></div></div>
-    {error && <div className="form-error" role="alert">{error === "aesthetics_unavailable" ? t(language, "Aesthetics unavailable", "Estética no disponible") : error}</div>}
-    <UploadProgress progress={uploadProgress} language={language} error={uploadFailed} />
-    <div className="aesthetic-workspace-layout">
+    {error && !imageRename && <div className="form-error" role="alert">{error === "aesthetics_unavailable" ? t(language, "Aesthetics unavailable", "Estética no disponible") : error}</div>}
+    <div className="aesthetic-workspace-layout" inert={Boolean(imageRename)}>
     <aside className="aesthetic-folder-panel" aria-label={t(language, "Folder navigation", "Navegación de carpetas")}>
       <div className="aesthetic-folder-panel-heading"><div><b>{t(language, "Folders", "Carpetas")}</b><span>{payload.folders.length}</span></div>{canEdit && <button className="aesthetic-new-folder" disabled={busy} onClick={() => setFolderDialog({ mode: "create", value: "" })}>＋ {t(language, "New folder", "Nueva carpeta")}</button>}</div>
       <label className="aesthetic-mobile-folder-picker">{t(language, "Folder", "Carpeta")}
@@ -578,6 +627,29 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
           {canEdit && !protectedFolder && <><button disabled={busy} onClick={() => setFolderDialog({ mode: "rename", value: selectedFolder.name })}>{t(language, "Rename", "Renombrar")}</button><button disabled={busy || folderImages.length > 0 || hasSubfolders} title={hasSubfolders ? t(language, "Delete the subfolders first", "Eliminá las subcarpetas primero") : folderImages.length > 0 ? t(language, "Move or delete the images first", "Mové o eliminá las imágenes primero") : undefined} onClick={() => setDeleteTarget({ type: "folder", folder: selectedFolder })}>{t(language, "Delete", "Eliminar")}</button></>}
         </div>
       </div>
+      {canEdit && <div className="aesthetic-folder-order" role="group" aria-label={t(language, "Folder order", "Orden de carpetas")}>
+        <button type="button" disabled={busy || siblingIndex <= 0} onClick={() => void moveFolder(-1)}>{t(language, "↑ Move folder up", "↑ Subir carpeta")}</button>
+        <button type="button" disabled={busy || siblingIndex >= siblings.length - 1} onClick={() => void moveFolder(1)}>{t(language, "↓ Move folder down", "↓ Bajar carpeta")}</button>
+        <button type="button" disabled={busy || payload.openingFolderId === selectedFolder.id} onClick={() => void setOpeningFolder()}>
+          {payload.openingFolderId === selectedFolder.id ? t(language, "Opening folder", "Carpeta inicial") : t(language, "Open this folder first", "Abrir primero esta carpeta")}
+        </button>
+      </div>}
+      {canEdit && <div className="aesthetic-upload-panel"><div
+        className={`aesthetic-dropzone ${!busy && dropActive ? "dragging" : ""}`}
+        role="button"
+        aria-disabled={busy}
+        tabIndex={busy ? -1 : 0}
+        onClick={() => { if (!busy) uploadInput.current?.click(); }}
+        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (!busy) uploadInput.current?.click(); } }}
+        onDragEnter={(event) => { event.preventDefault(); if (busy) { event.dataTransfer.dropEffect = "none"; setDropActive(false); return; } setDropActive(true); }}
+        onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = busy ? "none" : "copy"; setDropActive(!busy); }}
+        onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropActive(false); }}
+        onDrop={(event) => { event.preventDefault(); setDropActive(false); if (!busy) void uploadImages(Array.from(event.dataTransfer.files), selectedFolder.id); }}
+        aria-label={selectedFolderIsPlans ? t(language, "Drop PDF plans here or choose files", "Soltá planos PDF aquí o elegí archivos") : t(language, "Drop images here or choose files", "Soltá imágenes aquí o elegí archivos")}
+      ><span>⇧</span><div><b>{selectedFolderIsPlans ? t(language, "Drag PDF plans into this section", "Arrastrá planos PDF a esta sección") : t(language, "Drag images into this folder", "Arrastrá imágenes a esta carpeta")}</b><small>{busy ? t(language, "Please wait until the current change finishes.", "Esperá a que termine el cambio actual.") : selectedFolderIsPlans ? t(language, "or click to choose one or more PDF files · up to 25 MB each", "o hacé clic para elegir uno o varios PDF · hasta 25 MB cada uno") : t(language, "or click to choose JPEG, PNG, WebP or AVIF files · up to 15 MB", "o hacé clic para elegir JPEG, PNG, WebP o AVIF · hasta 15 MB")}</small></div></div>
+        <UploadProgress progress={uploadProgress} language={language} error={Boolean(uploadError)} />
+        {uploadError && <div className="form-error" role="alert">{uploadError}</div>}
+      </div>}
       {mode === "real" && !selectedFolderIsPlans && <p id="aesthetic-archive-help" className="aesthetic-carousel-help">{t(language, "Download original images from this folder and its subfolders in one ZIP.", "Descargá las imágenes originales de esta carpeta y sus subcarpetas en un ZIP.")}</p>}
       {archiveError?.folderId === selectedFolder.id && <div className="form-error" role="alert">{archiveError.message}</div>}
       {(activeImage || folderImages.length === 0) && <section className={`aesthetic-carousel ${activeImage ? "" : "empty"}`} aria-label={t(language, `${folderLabel(selectedFolder)} carousel`, `Carrusel ${folderLabel(selectedFolder)}`)}>
@@ -612,13 +684,19 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
             key={image.id}
             className={`${draggedGalleryId === image.id ? "dragging" : ""} ${canEdit && compatibleFolders.length > 0 ? "draggable" : ""}`}
             onPointerDown={(event) => {
-              if (event.pointerType !== "mouse" || busy || compatibleFolders.length === 0 || event.button !== 0 || (event.target as HTMLElement).closest(".aesthetic-image-actions, .aesthetic-notes-button")) return;
+              if (event.pointerType !== "mouse" || busy || compatibleFolders.length === 0 || event.button !== 0 || (event.target as HTMLElement).closest(".aesthetic-image-actions, .aesthetic-image-file-actions, .aesthetic-notes-button")) return;
               startGalleryDrag(image.id);
             }}
           >
             {canEdit && compatibleFolders.length > 0 && <span className="aesthetic-card-drag-handle" draggable={!busy} onPointerDown={(event) => { if (event.pointerType === "mouse") startGalleryDrag(image.id); }} onDragStart={(event) => { if (busy) { event.preventDefault(); return; } nativeGalleryDrag.current = true; startGalleryDrag(image.id); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("application/x-house-planner-aesthetic-image", image.id); event.dataTransfer.setData("text/plain", image.id); }} onDragEnd={clearGalleryDrag} title={t(language, `Drag ${image.name} to another folder`, `Arrastrar ${image.name} a otra carpeta`)} aria-label={t(language, `Drag ${image.name} to another folder`, `Arrastrar ${image.name} a otra carpeta`)}>⋮⋮</span>}
             <button className={`aesthetic-grid-image ${image.mediaType === "pdf" ? "aesthetic-pdf-card" : ""}`} onClick={(event) => openViewer(image, event.currentTarget)}>{image.mediaType === "pdf" ? <><span>PDF</span><small>{t(language, "Open plan", "Abrir plano")}</small></> : <Image unoptimized draggable={false} fill sizes="(max-width: 600px) 50vw, 280px" src={image.thumbnailUrl} alt={image.name} />}</button>
             <div className="aesthetic-image-details"><b>{image.name}</b>{image.caption && <small>{image.caption}</small>}{image.mediaType !== "pdf" && <ImageClassificationBadge image={image} language={language} />}{effectiveGallerySourceId !== effectiveFolderId && <small className="aesthetic-source-path">{folderPath(image.folderId)}</small>}{image.mediaType !== "pdf" && <ImageNotesButton image={image} language={language} onClick={() => setNotesImageId(image.id)} />}</div>
+            {image.mediaType !== "pdf" && <div className="aesthetic-image-file-actions">
+              <DownloadImageLink image={image} language={language} mode={mode} />
+              {canEdit && <button type="button" disabled={busy} aria-label={t(language, `Rename ${image.name}`, `Renombrar ${image.name}`)} onClick={(event) => {
+                imageRenameOpener.current = event.currentTarget; setError(""); setImageRename({ id: image.id, value: image.name });
+              }}>{t(language, "Rename image", "Renombrar imagen")}</button>}
+            </div>}
             {canEdit && <div className="aesthetic-image-actions">
               <FileShareButton kind="aesthetic" id={image.id} name={image.name} projectId={projectId || ""} language={language} canShare={mode === "real" && canShare} disabled={busy} />
               <button className={chosen ? "chosen" : ""} disabled={busy || (!chosen && carouselImages.length >= AESTHETIC_CAROUSEL_LIMIT)} onClick={() => void toggleCarousel(image.id, selectedFolder)} aria-pressed={chosen}>{chosen ? "★" : "☆"} {chosen ? t(language, "Remove from carousel", "Quitar del carrusel") : t(language, "Show in carousel", "Mostrar en carrusel")} · {folderPath(selectedFolder.id)}</button>
@@ -629,25 +707,33 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
           </article>;
         })}</div>}
       </section>
-      {canEdit && <div
-        className={`aesthetic-dropzone ${!busy && dropActive ? "dragging" : ""}`}
-        role="button"
-        aria-disabled={busy}
-        tabIndex={busy ? -1 : 0}
-        onClick={() => { if (!busy) uploadInput.current?.click(); }}
-        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (!busy) uploadInput.current?.click(); } }}
-        onDragEnter={(event) => { event.preventDefault(); if (busy) { event.dataTransfer.dropEffect = "none"; setDropActive(false); return; } setDropActive(true); }}
-        onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = busy ? "none" : "copy"; setDropActive(!busy); }}
-        onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropActive(false); }}
-        onDrop={(event) => { event.preventDefault(); setDropActive(false); if (!busy) void uploadImages(Array.from(event.dataTransfer.files), selectedFolder.id); }}
-        aria-label={selectedFolderIsPlans ? t(language, "Drop PDF plans here or choose files", "Soltá planos PDF aquí o elegí archivos") : t(language, "Drop images here or choose files", "Soltá imágenes aquí o elegí archivos")}
-      ><span>⇧</span><div><b>{selectedFolderIsPlans ? t(language, "Drag PDF plans into this section", "Arrastrá planos PDF a esta sección") : t(language, "Drag images into this folder", "Arrastrá imágenes a esta carpeta")}</b><small>{busy ? t(language, "Please wait until the current change finishes.", "Esperá a que termine el cambio actual.") : selectedFolderIsPlans ? t(language, "or click to choose one or more PDF files · up to 25 MB each", "o hacé clic para elegir uno o varios PDF · hasta 25 MB cada uno") : t(language, "or click to choose JPEG, PNG, WebP or AVIF files · up to 15 MB", "o hacé clic para elegir JPEG, PNG, WebP o AVIF · hasta 15 MB")}</small></div></div>}
+
     </div>}
     </div>
     {canEdit && draggedGalleryImage && compatibleDragFolders.length > 0 && <aside className="aesthetic-drag-tray" aria-label={t(language, `Move ${draggedGalleryImage.name} to folder`, `Mover ${draggedGalleryImage.name} a carpeta`)} aria-live="polite">
       <div><b>{t(language, `Move “${draggedGalleryImage.name}”`, `Mover “${draggedGalleryImage.name}”`)}</b><small>{t(language, "Drop it onto a destination folder", "Soltala sobre la carpeta de destino")}</small></div>
       <div>{compatibleDragFolders.map((folder) => <button key={folder.id} onPointerUp={() => { const imageId = draggedGalleryIdRef.current; if (imageId) void moveImage(imageId, folder.id); }} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; }} onDrop={(event) => { event.preventDefault(); const imageId = draggedGalleryIdRef.current || event.dataTransfer.getData("application/x-house-planner-aesthetic-image") || event.dataTransfer.getData("text/plain"); void moveImage(imageId, folder.id); }}><span>◈</span>{folderPath(folder.id)}</button>)}</div>
     </aside>}
+    {imageRename && <div className="detail-backdrop aesthetic-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (!busy && event.target === event.currentTarget) closeImageRename(); }}>
+      <form className="aesthetic-dialog" role="dialog" aria-modal="true" aria-labelledby="aesthetic-image-rename-title"
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !busy) closeImageRename();
+          if (event.key !== "Tab") return;
+          const controls = event.currentTarget.querySelectorAll<HTMLElement>("input, button:not(:disabled)");
+          const first = controls[0], last = controls[controls.length - 1];
+          if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+          if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+        }}
+        onSubmit={(event) => { event.preventDefault(); void renameImage(); }}>
+        <h3 id="aesthetic-image-rename-title">{t(language, "Rename image", "Renombrar imagen")}</h3>
+        <label>{t(language, "Image name", "Nombre de la imagen")}<input autoFocus readOnly={busy} maxLength={240} value={imageRename.value} onChange={(event) => setImageRename({ ...imageRename, value: event.target.value })} /></label>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="aesthetic-dialog-actions">
+          <button type="button" disabled={busy} onClick={closeImageRename}>{t(language, "Cancel", "Cancelar")}</button>
+          <button className="primary-button" type="submit" disabled={busy || !imageRename.value.trim()}>{busy ? t(language, "Saving…", "Guardando…") : t(language, "Save name", "Guardar nombre")}</button>
+        </div>
+      </form>
+    </div>}
     {folderDialog && <div className="detail-backdrop aesthetic-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (!busy && event.target === event.currentTarget) setFolderDialog(null); }}><form className="aesthetic-dialog" role="dialog" aria-modal="true" aria-labelledby="aesthetic-folder-dialog-title" onSubmit={(event) => { event.preventDefault(); void (folderDialog.mode === "create" ? createFolder(folderDialog.value) : renameFolder(folderDialog.value)); }}><span className="overline">{folderDialog.mode === "create" ? t(language, "NEW VISUAL SPACE", "NUEVO ESPACIO VISUAL") : t(language, "FOLDER SETTINGS", "AJUSTES DE CARPETA")}</span><h3 id="aesthetic-folder-dialog-title">{folderDialog.mode === "create" ? t(language, "Create folder", "Crear carpeta") : t(language, "Rename folder", "Renombrar carpeta")}</h3><p>{t(language, "Use a clear name such as Kitchen, Facade, Garden or Materials.", "Usá un nombre claro como Cocina, Fachada, Jardín o Materiales.")}</p><label>{t(language, "Folder name", "Nombre de la carpeta")}<input autoFocus maxLength={80} value={folderDialog.value} onChange={(event) => setFolderDialog({ ...folderDialog, value: event.target.value })} placeholder={t(language, "For example: Main bathroom", "Por ejemplo: Baño principal")} /></label>{folderDialog.mode === "create" && <label>{t(language, "Inside folder", "Dentro de la carpeta")}<select value={folderDialog.parentId || ""} disabled={busy} onChange={(event) => setFolderDialog({ ...folderDialog, parentId: event.target.value })}><option value="">{t(language, "Top level", "Nivel principal")}</option>{payload.folders.map((folder) => <option key={folder.id} value={folder.id}>{folderPath(folder.id)}</option>)}</select></label>}<div className="aesthetic-dialog-actions"><button type="button" disabled={busy} onClick={() => setFolderDialog(null)}>{t(language, "Cancel", "Cancelar")}</button><button className="primary-button" disabled={busy || !folderDialog.value.trim()} type="submit">{busy ? t(language, "Saving…", "Guardando…") : t(language, "Save folder", "Guardar carpeta")}</button></div></form></div>}
     {deleteTarget && <div className="detail-backdrop aesthetic-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (!busy && event.target === event.currentTarget) setDeleteTarget(null); }}><section className="aesthetic-dialog danger" role="alertdialog" aria-modal="true" aria-labelledby="aesthetic-delete-dialog-title"><span className="aesthetic-dialog-icon">×</span><h3 id="aesthetic-delete-dialog-title">{deleteTarget.type === "folder" ? t(language, "Delete folder?", "¿Eliminar carpeta?") : deleteTarget.image.mediaType === "pdf" ? t(language, "Delete PDF?", "¿Eliminar PDF?") : t(language, "Delete image?", "¿Eliminar imagen?")}</h3><p>{deleteTarget.type === "folder" ? t(language, `“${deleteTarget.folder.name}” will be removed.`, `Se eliminará “${deleteTarget.folder.name}”.`) : t(language, `“${deleteTarget.image.name}” will be removed from this project.`, `Se eliminará “${deleteTarget.image.name}” de este proyecto.`)}</p><div className="aesthetic-dialog-actions"><button type="button" disabled={busy} onClick={() => setDeleteTarget(null)}>{t(language, "Keep", "Conservar")}</button><button className="danger-button" type="button" disabled={busy} onClick={() => void (deleteTarget.type === "folder" ? deleteFolder() : deleteImage(deleteTarget.image))}>{busy ? t(language, "Deleting…", "Eliminando…") : t(language, "Delete", "Eliminar")}</button></div></section></div>}
     {viewerImage && <div className="detail-backdrop aesthetic-viewer" role="presentation" inert={Boolean(notesImage)} onMouseDown={(event) => { if (event.target === event.currentTarget) setViewer(null); }}>
@@ -661,6 +747,7 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
         </div>
         <div className="aesthetic-viewer-caption">
           <div className="aesthetic-viewer-details"><div><b>{viewerImage.name}</b>{viewerImage.caption && <p>{viewerImage.caption}</p>}{viewerImage.mediaType !== "pdf" && <ImageClassificationBadge image={viewerImage} language={language} />}</div>{viewerImage.mediaType !== "pdf" && <ImageNotesButton image={viewerImage} language={language} onClick={() => setNotesImageId(viewerImage.id)} />}</div>
+          {viewerImage.mediaType !== "pdf" && <DownloadImageLink image={viewerImage} language={language} mode={mode} />}
           {canEdit && viewerImage.mediaType !== "pdf" && <label className="aesthetic-classification-control">{t(language, "Image classification", "Clasificación de la imagen")}<select aria-label={t(language, `Classify ${viewerImage.name}`, `Clasificar ${viewerImage.name}`)} value={aestheticClassification(viewerImage.classification)} disabled={busy} onChange={(event) => void classifyImage(viewerImage, event.target.value as AestheticImageClassification)}>{(["unclassified", "planned", "inspiration"] as const).map((classification) => <option key={classification} value={classification}>{aestheticClassificationLabel(classification, language)}</option>)}</select>{busy && <small role="status">{t(language, "Saving…", "Guardando…")}</small>}</label>}
           {error && <div className="form-error" role="alert">{error === "aesthetics_unavailable" ? t(language, "Aesthetics unavailable", "Estética no disponible") : error}</div>}
         </div>

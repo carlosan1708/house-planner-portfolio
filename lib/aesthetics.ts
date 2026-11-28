@@ -37,6 +37,13 @@ export function aestheticName(value: unknown, max = 100) {
     : "";
 }
 
+export function aestheticDownloadName(value: unknown, contentType: string) {
+  const extension = contentType === AESTHETIC_PDF_TYPE ? ".pdf" : contentType === "image/svg+xml" ? ".svg"
+    : contentType === "image/jpeg" ? ".jpg" : "." + contentType.split("/")[1];
+  const name = aestheticName(value, 230).replace(/[\\/]/g, "_").replace(/\.(jpe?g|png|webp|avif|svg|pdf)$/i, "").trim();
+  return (name || (contentType === AESTHETIC_PDF_TYPE ? "plan" : "image")).toWellFormed() + extension;
+}
+
 export function aestheticNotes(value: unknown) {
   return typeof value === "string" && value.length <= MAX_AESTHETIC_NOTES_LENGTH ? value : null;
 }

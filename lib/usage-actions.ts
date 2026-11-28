@@ -28,6 +28,7 @@ const ACTIVITY_ACTIONS: Record<string, string> = {
   "folder.deleted": "record.delete",
   "aesthetic.folder_created": "record.create",
   "aesthetic.image_uploaded": "file.upload",
+  "aesthetic.image_renamed": "record.update",
   "aesthetic.folder_renamed": "record.update",
   "aesthetic.carousel_updated": "record.update",
   "aesthetic.caption_updated": "record.update",

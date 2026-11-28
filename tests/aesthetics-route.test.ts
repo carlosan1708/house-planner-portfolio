@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mock = vi.hoisted(() => ({ actor: vi.fn(), records: new Map<string, Map<string, Record<string, unknown>>>(), events: [] as unknown[], next: 0 }));
+const mock = vi.hoisted(() => ({ actor: vi.fn(), file: vi.fn(), records: new Map<string, Map<string, Record<string, unknown>>>(), events: [] as unknown[], next: 0 }));
 vi.mock("@/lib/auth", () => ({ requireTabAccess: mock.actor }));
 vi.mock("@/lib/aesthetic-folders", () => ({ ensureDefaultAestheticFolders: vi.fn() }));
 vi.mock("firebase-admin/firestore", () => ({ FieldValue: {
@@ -15,6 +15,9 @@ vi.mock("@/lib/firebase-admin", () => {
       const ref = { id, get: async () => ({ id, ref, exists: records.has(id), data: () => records.get(id) }), set: (data: Record<string, unknown>) => {
         const next = { ...records.get(id), ...data };
         for (const [key, value] of Object.entries(data)) {
+          if (key === "aestheticFolderOrders" && value && typeof value === "object") {
+            next[key] = { ...(records.get(id)?.[key] as object | undefined), ...value };
+          }
           if (value && typeof value === "object" && "removeId" in value) next[key] = ((records.get(id)?.[key] || []) as string[]).filter((item) => item !== value.removeId);
         }
         records.set(id, next);
@@ -23,13 +26,17 @@ vi.mock("@/lib/firebase-admin", () => {
     };
     return { doc, where: (_key: string, _op: string, projectId: string) => ({ get: async () => ({ docs: await Promise.all([...records.entries()].filter(([, data]) => data.projectId === projectId).map(([id]) => doc(id).get())) }) }) };
   };
-  return { projectBucket: null, firestore: { collection, getAll: (...refs: { get: () => Promise<unknown> }[]) => Promise.all(refs.map((ref) => ref.get())) } };
+  return { projectBucket: { file: mock.file }, firestore: { collection, runTransaction: (operation: (transaction: unknown) => unknown) => operation({
+    get: (ref: { get: () => Promise<unknown> }) => ref.get(),
+    set: (ref: { set: (data: unknown) => void }, data: unknown) => ref.set(data),
+  }), getAll: (...refs: { get: () => Promise<unknown> }[]) => Promise.all(refs.map((ref) => ref.get())) } };
 });
 vi.mock("@/lib/activity", () => ({ commitActivity: async (_actor: unknown, event: unknown, mutate: (transaction: unknown) => void) => {
   mock.events.push(event);
   mutate({ set: (ref: { set: (data: unknown) => void }, data: unknown) => ref.set(data) });
 } }));
 
+import { GET as getImage } from "@/app/api/aesthetics/image/[id]/route";
 import { DELETE, GET, PATCH, POST } from "@/app/api/aesthetics/route";
 import { AESTHETIC_FOLDERS, AESTHETIC_IMAGES } from "@/lib/project";
 import { MAX_AESTHETIC_NOTES_LENGTH } from "@/lib/aesthetics";
@@ -39,6 +46,7 @@ const folder = (name: string, parentId: string | null = null, carouselImageIds: 
 
 beforeEach(() => {
   mock.next = 0;
+  mock.file.mockReset().mockReturnValue({ download: async () => [Buffer.from("full image")] });
   mock.events.length = 0;
   mock.records.clear();
   mock.records.set(AESTHETIC_FOLDERS, new Map([["interior-1", folder("Interior")], ["exterior-1", folder("Exterior")]]));
@@ -258,5 +266,47 @@ describe("aesthetic subfolders and mixed carousels", () => {
     const imageIds = Array.from({ length: 31 }, (_, index) => `image-${index.toString().padStart(3, "0")}`);
     expect((await PATCH(request("PATCH", { action: "carousel", id: "interior-1", imageIds }))).status).toBe(400);
     expect(mock.records.get(AESTHETIC_FOLDERS)!.get("interior-1")?.carouselImageIds).toEqual([]);
+  });
+});
+
+
+describe("Aesthetics gallery organization", () => {
+  it("renames image metadata without replacing content and serves the renamed full-size download", async () => {
+    Object.assign(mock.records.get(AESTHETIC_IMAGES)!.get("image-001")!, { objectKey: "full", thumbnailObjectKey: "thumb" });
+    expect((await PATCH(request("PATCH", { action: "rename_image", id: "image-001", name: "  Jardín norte.png " }))).status).toBe(200);
+    const data = await (await GET()).json();
+    expect(data.images.find((image: { id: string }) => image.id === "image-001").name).toBe("Jardín norte.png");
+    const response = await getImage(new Request("http://localhost/api/aesthetics/image/image-001?download=1&thumb=1"), { params: Promise.resolve({ id: "image-001" }) });
+    expect(mock.file).toHaveBeenCalledWith("full");
+    expect(response.headers.get("content-disposition")).toBe("attachment; filename*=UTF-8''Jard%C3%ADn%20norte.jpg");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await response.text()).toBe("full image");
+  });
+
+  it("rejects inaccessible images and invalid names on rename or download", async () => {
+    mock.records.get(AESTHETIC_FOLDERS)!.set("another-folder", { ...folder("Other"), projectId: "other-project" });
+    for (const [action, id] of [["rename_image", "image-003"], ["opening_folder", "another-folder"], ["move_folder", "another-folder"]]) {
+      expect((await PATCH(request("PATCH", { action, id, name: "Name", offset: 1 }))).status).toBe(404);
+    }
+    expect((await PATCH(request("PATCH", { action: "rename_image", id: "image-001", name: "../bad" }))).status).toBe(400);
+    const response = await getImage(new Request("http://localhost/api/aesthetics/image/image-003?download=1"), { params: Promise.resolve({ id: "image-003" }) });
+    expect(response.status).toBe(404);
+    expect(mock.file).not.toHaveBeenCalled();
+    mock.actor.mockResolvedValueOnce(null);
+    expect((await PATCH(request("PATCH", { action: "opening_folder", id: "interior-1" }))).status).toBe(403);
+  });
+
+  it("persists sibling order and opening folder and ignores a deleted opening folder", async () => {
+    const folders = mock.records.get(AESTHETIC_FOLDERS)!;
+    folders.set("nested-1", folder("Nested A", "interior-1"));
+    folders.set("nested-2", folder("Nested B", "interior-1"));
+    expect((await PATCH(request("PATCH", { action: "move_folder", id: "interior-1", offset: -1 }))).status).toBe(200);
+    expect((await PATCH(request("PATCH", { action: "move_folder", id: "nested-2", offset: -1 }))).status).toBe(200);
+    expect((await PATCH(request("PATCH", { action: "opening_folder", id: "nested-1" }))).status).toBe(200);
+    const data = await (await GET()).json();
+    expect(data.openingFolderId).toBe("nested-1");
+    expect(data.folders.map((item: { id: string }) => item.id)).toEqual(["interior-1", "exterior-1", "nested-2", "nested-1"]);
+    folders.get("nested-1")!.deletedAt = true;
+    expect((await (await GET()).json()).openingFolderId).toBeNull();
   });
 });

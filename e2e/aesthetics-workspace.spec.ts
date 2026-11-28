@@ -227,6 +227,61 @@ test("waits for folders to load and keeps unavailable folder links explicit", as
   await expect(page.getByRole("button", { name: "Add images" })).toHaveCount(0);
 });
 
+test("reorders folders, remembers the opening folder and renames and downloads an image on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const project = "/projects/test-project/aesthetics";
+  const baseFolder = { kind: "images", carouselImageIds: [], createdAt: "2026-10-05T12:00:00Z" };
+  const folders = [{ ...baseFolder, id: "interior", name: "Interior" }, { ...baseFolder, id: "exterior", name: "Exterior" }];
+  const images = [{ id: "photo-1", folderId: "exterior", name: "Garden.jpg", caption: "", width: 1, height: 1, mediaType: "image", contentType: "image/jpeg", imageUrl: "/og.png", thumbnailUrl: "/og.png" }];
+  let openingFolderId: string | null = null;
+  let rejectRename = true;
+  await page.route("**/api/aesthetics", async (route) => {
+    if (route.request().method() === "GET") { await route.fulfill({ json: { folders, images, openingFolderId } }); return; }
+    const patch = route.request().postDataJSON();
+    if (patch.action === "move_folder") {
+      expect(patch).toEqual({ action: "move_folder", id: "exterior", offset: -1 });
+      folders.reverse();
+    } else if (patch.action === "opening_folder") {
+      openingFolderId = patch.id;
+    } else if (patch.action === "rename_image") {
+      if (rejectRename) {
+        rejectRename = false;
+        await route.fulfill({ status: 409, json: { error: "Try again" } });
+        return;
+      }
+      images[0].name = patch.name;
+    } else throw new Error(`Unexpected action: ${patch.action}`);
+    await route.fulfill({ json: {} });
+  });
+  await page.route("**/api/aesthetics/image/photo-1?download=1", (route) => route.fulfill({
+    body: "full image", contentType: "image/jpeg", headers: { "content-disposition": 'attachment; filename="North garden.jpg"' },
+  }));
+  await page.goto(`${address}${project}/folder/exterior`);
+  await page.getByRole("button", { name: /Move folder up/ }).click();
+  await expect(page.locator(".aesthetic-mobile-folder-picker option").first()).toHaveText("Exterior");
+  await page.goto(`${address}${project}/folder/interior`);
+  await page.getByRole("button", { name: "Open this folder first" }).click();
+  await expect(page.getByRole("button", { name: "Opening folder", exact: true })).toBeDisabled();
+  await page.goto(`${address}${project}`);
+  await expect(page.getByRole("heading", { name: "Interior", exact: true })).toBeVisible();
+  await page.goto(`${address}${project}/folder/exterior`);
+  await expect(page.getByRole("heading", { name: "Exterior", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Rename Garden.jpg" }).click();
+  const dialog = page.getByRole("dialog", { name: "Rename image" });
+  await dialog.getByRole("textbox", { name: "Image name" }).fill("North garden.jpg");
+  await dialog.getByRole("button", { name: "Save name" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Try again");
+  await expect(dialog.getByRole("textbox")).toHaveValue("North garden.jpg");
+  await dialog.getByRole("button", { name: "Save name" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Rename North garden.jpg" })).toBeFocused();
+  await page.goto(`${address}${project}/folder/exterior?viewer`);
+  await expect(page.getByRole("button", { name: "Rename North garden.jpg" })).toHaveCount(0);
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download North garden.jpg" }).click();
+  expect((await downloading).suggestedFilename()).toBe("North garden.jpg");
+});
+
 test("shows real upload status and refreshes accepted files when a batch stops", async ({ page }) => {
   let release!: () => void;
   const ready = new Promise<void>((resolve) => { release = resolve; });
@@ -243,11 +298,18 @@ test("shows real upload status and refreshes accepted files when a batch stops",
   });
   await page.goto(`${address}/?real`);
   await expect(page.getByRole("heading", { name: "Interior", exact: true })).toBeVisible();
-  await page.locator('input[type="file"]').setInputFiles([
-    { name: "first.png", mimeType: "image/png", buffer: Buffer.alloc(100_000) },
-    { name: "second.png", mimeType: "image/png", buffer: Buffer.alloc(300_000) },
-  ]);
-  await expect(page.locator(".upload-progress")).toBeVisible();
+  const dropzone = page.getByRole("button", { name: "Drop images here or choose files" });
+  expect((await dropzone.boundingBox())?.height).toBeGreaterThanOrEqual(128);
+  const dataTransfer = await page.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    for (const [name, size] of [["first.png", 100_000], ["second.png", 300_000]] as const) {
+      transfer.items.add(new File([new Uint8Array(size)], name, { type: "image/png" }));
+    }
+    return transfer;
+  });
+  await dropzone.dispatchEvent("drop", { dataTransfer });
+  await dataTransfer.dispose();
+  await expect(page.locator(".aesthetic-upload-panel .aesthetic-dropzone + .upload-progress")).toBeVisible();
   await expect(page.locator(".upload-progress")).toHaveAttribute("aria-busy", "true");
   await expect(page.locator(".upload-progress")).toContainText("File 1 / 2");
   await expect(page.getByRole("button", { name: "Add images" })).toBeDisabled();

@@ -3,12 +3,13 @@ import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import sharp from "sharp";
 import { commitActivity } from "@/lib/activity";
+import { applyAestheticFolderOrder, moveAestheticFolder } from "@/lib/aesthetic-navigation";
 import { ensureDefaultAestheticFolders } from "@/lib/aesthetic-folders";
 import { aestheticClassification, aestheticFolderKind, aestheticId, aestheticImageIds, aestheticName, aestheticNotes, isAestheticImageClassification, AESTHETIC_CAROUSEL_LIMIT, AESTHETIC_IMAGE_TYPES, AESTHETIC_PDF_TYPE, MAX_AESTHETIC_NOTES_LENGTH } from "@/lib/aesthetics";
 import { requireTabAccess } from "@/lib/auth";
 import { canReadGeneratedAesthetic, visibleGeneratedAesthetics } from "@/lib/assistant-plan-sources";
 import { firestore, projectBucket } from "@/lib/firebase-admin";
-import { AESTHETIC_FOLDERS, AESTHETIC_IMAGES, projectStoragePrefix } from "@/lib/project";
+import { AESTHETIC_FOLDERS, AESTHETIC_IMAGES, PROJECTS, projectStoragePrefix } from "@/lib/project";
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
@@ -22,6 +23,12 @@ function iso(value: unknown) {
 function folderJson(snapshot: FirebaseFirestore.DocumentSnapshot | FirebaseFirestore.QueryDocumentSnapshot) {
   const data = snapshot.data() || {};
   return { id: snapshot.id, parentId: aestheticId(data.parentId) || null, name: aestheticName(data.name) || "Moodboard", kind: aestheticFolderKind(data.kind, data.name), sortOrder: Number.isFinite(data.sortOrder) ? Number(data.sortOrder) : 1000, carouselImageIds: aestheticImageIds(data.carouselImageIds), createdAt: iso(data.createdAt) };
+}
+
+function orderedFolders(snapshot: FirebaseFirestore.QuerySnapshot, orders: Record<string, unknown>) {
+  const folders = snapshot.docs.filter((item) => !item.data().deletedAt).map(folderJson)
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return applyAestheticFolderOrder(folders, orders);
 }
 
 function imageJson(snapshot: FirebaseFirestore.DocumentSnapshot | FirebaseFirestore.QueryDocumentSnapshot) {
@@ -48,16 +55,20 @@ export async function GET() {
   const actor = await requireTabAccess("aesthetics");
   if (!actor) return NextResponse.json({ error: "Aesthetics access required" }, { status: 403 });
   await ensureDefaultAestheticFolders(actor.projectId, actor.email);
-  const [folders, images] = await Promise.all([
+  const [folders, images, project] = await Promise.all([
     firestore.collection(AESTHETIC_FOLDERS).where("projectId", "==", actor.projectId).get(),
     firestore.collection(AESTHETIC_IMAGES).where("projectId", "==", actor.projectId).get(),
+    firestore.collection(PROJECTS).doc(actor.projectId).get(),
   ]);
   const visible = await visibleGeneratedAesthetics(actor, images.docs.filter(item => !item.data().deletedAt), item => item.data());
   const ids = new Set(visible.map(item => item.id));
+  const folderList = orderedFolders(folders, project.data()?.aestheticFolderOrders ?? {});
+  const openingFolderId = aestheticId(project.data()?.aestheticOpeningFolderId);
   return NextResponse.json({
-    folders: folders.docs.filter((item) => !item.data().deletedAt).map(folderJson).map(folder => ({
+    openingFolderId: folderList.some((folder) => folder.id === openingFolderId) ? openingFolderId : null,
+    folders: folderList.map(folder => ({
       ...folder, carouselImageIds: folder.carouselImageIds.filter(id => !id.startsWith("assistant-") || ids.has(id)),
-    })).sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)),
+    })),
     images: visible.map(imageJson).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
   }, { headers: { "Cache-Control": "private, no-store" } });
 }
@@ -157,9 +168,31 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   const actor = await requireTabAccess("aesthetics", ["admin", "editor"]);
   if (!actor) return NextResponse.json({ error: "Aesthetics editor access required" }, { status: 403 });
-  const body = await request.json() as { action?: string; id?: unknown; name?: unknown; imageIds?: unknown; folderId?: unknown; caption?: unknown; notes?: unknown; classification?: unknown };
+  const body = await request.json() as { action?: string; id?: unknown; name?: unknown; imageIds?: unknown; folderId?: unknown; caption?: unknown; notes?: unknown; classification?: unknown; offset?: unknown };
   const id = aestheticId(body.id);
   if (!id) return NextResponse.json({ error: "Item is required" }, { status: 400 });
+
+  if (body.action === "opening_folder" || body.action === "move_folder") {
+    const offset = body.offset;
+    if (body.action === "move_folder" && offset !== -1 && offset !== 1) {
+      return NextResponse.json({ error: "Invalid folder direction" }, { status: 400 });
+    }
+    const projectRef = firestore.collection(PROJECTS).doc(actor.projectId);
+    const folders = firestore.collection(AESTHETIC_FOLDERS).where("projectId", "==", actor.projectId);
+    const updated = await firestore.runTransaction(async (transaction) => {
+      const [snapshot, project] = await Promise.all([transaction.get(folders), transaction.get(projectRef)]);
+      const folderList = orderedFolders(snapshot, project.data()?.aestheticFolderOrders ?? {});
+      if (!folderList.some((folder) => folder.id === id)) return false;
+      if (body.action === "opening_folder") {
+        transaction.set(projectRef, { aestheticOpeningFolderId: id }, { merge: true });
+      } else if (offset === -1 || offset === 1) {
+        const order = moveAestheticFolder(folderList, id, offset);
+        if (order) transaction.set(projectRef, { aestheticFolderOrders: order }, { merge: true });
+      }
+      return true;
+    });
+    return updated ? NextResponse.json({ updated }) : NextResponse.json({ error: "Folder not found" }, { status: 404 });
+  }
 
   if (body.action === "rename_folder" || body.action === "carousel") {
     const ref = firestore.collection(AESTHETIC_FOLDERS).doc(id);
@@ -200,13 +233,26 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ folder: folderJson(await ref.get()) });
   }
 
-  if (body.action === "move_image" || body.action === "caption" || body.action === "notes" || body.action === "classification") {
+  if (body.action === "move_image" || body.action === "rename_image" || body.action === "caption" || body.action === "notes" || body.action === "classification") {
     const ref = firestore.collection(AESTHETIC_IMAGES).doc(id);
     const current = await ref.get();
     if (!current.exists || current.data()?.projectId !== actor.projectId || current.data()?.deletedAt) return NextResponse.json({ error: "Image not found" }, { status: 404 });
     const source = current.data()?.assistantPlanSource;
     if (source !== undefined && !await canReadGeneratedAesthetic(actor, source)) return NextResponse.json({ error: "Image not found" }, { status: 404 });
-    if (body.action === "classification") {
+    if (body.action === "rename_image") {
+      if (current.data()?.contentType === AESTHETIC_PDF_TYPE) return NextResponse.json({ error: "Only images can be renamed here" }, { status: 409 });
+      const name = aestheticName(body.name, 240);
+      if (!name || /[\\/]/.test(name) || name === "." || name === "..") {
+        return NextResponse.json({ error: "Enter a valid image name" }, { status: 400 });
+      }
+      const before = aestheticName(current.data()?.fileName, 240);
+      if (before === name) return NextResponse.json({ image: imageJson(current), unchanged: true });
+      await commitActivity(actor, {
+        category: "aesthetic", action: "aesthetic.image_renamed",
+        target: { type: "aesthetic_image", id, label: name, section: "aesthetics" },
+        changes: [{ field: "name", before, after: name, format: "text" }],
+      }, (transaction) => transaction.set(ref, { fileName: name, updatedAt: FieldValue.serverTimestamp(), updatedBy: actor.email }, { merge: true }));
+    } else if (body.action === "classification") {
       if (!isAestheticImageClassification(body.classification)) return NextResponse.json({ error: "Choose a valid image classification" }, { status: 400 });
       if (current.data()?.contentType === AESTHETIC_PDF_TYPE) return NextResponse.json({ error: "Classification is available for images only" }, { status: 409 });
       const classification = body.classification;
