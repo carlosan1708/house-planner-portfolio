@@ -450,14 +450,42 @@
 .aesthetics-page .aesthetic-thumbnail-card { flex-basis: 118px; border-radius: 12px; }
 .aesthetics-page .aesthetic-thumbnail-order { grid-template-columns: 1fr 32px 32px; }
 .aesthetics-page .aesthetic-thumbnails .aesthetic-thumbnail-order button { width: 32px; height: 36px; }
+.aesthetics-page .aesthetic-folder-order,
+.aesthetics-page .aesthetic-image-file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.aesthetics-page .aesthetic-folder-order button,
+.aesthetics-page .aesthetic-download-image,
+.aesthetics-page .aesthetic-image-file-actions button {
+  width: auto;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #c2d0c6;
+  border-radius: 8px;
+  background: #fff;
+  color: #263b32;
+  font: inherit;
+  font-size: 13px;
+}
+.aesthetics-page .aesthetic-image-file-actions { padding: 0 10px 8px; }
+.aesthetics-page .aesthetic-download-image {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+.aesthetics-page .aesthetic-upload-panel { display: grid; gap: 8px; min-width: 0; }
+.aesthetics-page .aesthetic-upload-panel .upload-progress { margin: 0; }
 .aesthetics-page .aesthetic-dropzone {
-  min-height: 70px;
-  justify-content: flex-start;
+  min-height: 144px;
+  justify-content: center;
   gap: 12px;
   border: 1px dashed #c2d0c6;
   border-radius: 12px;
   background: #f8faf8;
-  padding: 14px 18px;
+  padding: 22px 24px;
 }
 .aesthetics-page .aesthetic-dropzone > span {
   width: 34px;
@@ -563,7 +591,7 @@
   .aesthetics-page .aesthetic-stage b { font-size: 19px; }
   .aesthetics-page .aesthetic-play span { display: inline; }
   .aesthetics-page .aesthetic-pdf-stage ~ .aesthetic-play span { display: none; }
-  .aesthetics-page .aesthetic-dropzone { padding: 13px; }
+  .aesthetics-page .aesthetic-dropzone { min-height: 128px; padding: 16px; }
   .aesthetics-page .aesthetic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .aesthetics-page .aesthetic-grid article > div { padding: 9px; }
   .aesthetics-page .aesthetic-grid b { font-size: 11px; }

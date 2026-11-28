@@ -26,6 +26,41 @@ export function aestheticChildFolders<T extends AestheticNavigationFolder>(folde
   return folders.filter((folder) => (folder.parentId || null) === parentId);
 }
 
+export function applyAestheticFolderOrder<T extends AestheticNavigationFolder>(folders: T[], orders: Record<string, unknown>) {
+  const groups = new Map<string, T[]>();
+  for (const folder of folders) {
+    const parent = folder.parentId || "root";
+    const group = groups.get(parent) ?? [];
+    group.push(folder);
+    groups.set(parent, group);
+  }
+  for (const [parent, group] of groups) {
+    const order = orders[parent];
+    if (!Array.isArray(order)) continue;
+    const positions = new Map(order.map((id, index) => [id, index]));
+    group.sort((a, b) => (positions.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (positions.get(b.id) ?? Number.MAX_SAFE_INTEGER));
+  }
+  const offsets = new Map<string, number>();
+  return folders.map((folder) => {
+    const parent = folder.parentId || "root";
+    const index = offsets.get(parent) ?? 0;
+    offsets.set(parent, index + 1);
+    return groups.get(parent)![index];
+  });
+}
+
+export function moveAestheticFolder<T extends AestheticNavigationFolder>(folders: T[], id: string, offset: -1 | 1) {
+  const folder = folders.find((item) => item.id === id);
+  if (!folder) return null;
+  const parentId = folder.parentId || null;
+  const order = aestheticChildFolders(folders, parentId).map((item) => item.id);
+  const index = order.indexOf(id);
+  const destination = index + offset;
+  if (destination < 0 || destination >= order.length) return null;
+  [order[index], order[destination]] = [order[destination], order[index]];
+  return { [parentId || "root"]: order };
+}
+
 /** Resolve by project-wide ID, not the folder currently being browsed. */
 export function aestheticCarouselItems<T extends { id: string; mediaType: "image" | "pdf" }>(
   images: T[], imageIds: string[], kind: "images" | "plans",

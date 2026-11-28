@@ -71,6 +71,7 @@ function activitySentence(event: ActivityEvent, language: Language) {
     "aesthetic.folder_created": [`${actor} created aesthetic folder “${label}”`, `${actor} creó la carpeta estética “${label}”`],
     "aesthetic.folder_renamed": [`${actor} renamed aesthetic folder “${label}”`, `${actor} renombró la carpeta estética “${label}”`],
     "aesthetic.folder_deleted": [`${actor} deleted aesthetic folder “${label}”`, `${actor} eliminó la carpeta estética “${label}”`],
+    "aesthetic.image_renamed": [`${actor} renamed an image to “${label}”`, `${actor} renombró una imagen como “${label}”`],
     "aesthetic.image_uploaded": [`${actor} added “${label}” to Aesthetics`, `${actor} agregó “${label}” a Estética`],
     "aesthetic.image_deleted": [`${actor} deleted “${label}” from Aesthetics`, `${actor} eliminó “${label}” de Estética`],
     "aesthetic.image_moved": [`${actor} moved “${label}” to another aesthetic folder`, `${actor} movió “${label}” a otra carpeta estética`],

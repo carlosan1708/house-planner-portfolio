@@ -1,3 +1,5 @@
+import { aestheticDownloadName } from "@/lib/aesthetics";
+import { fileShareDisposition } from "@/lib/file-sharing";
 import { NextResponse } from "next/server";
 import { requireTabAccess } from "@/lib/auth";
 import { firestore, projectBucket } from "@/lib/firebase-admin";
@@ -14,7 +16,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   if (!image.exists || !data || data.projectId !== actor.projectId || data.deletedAt) return NextResponse.json({ error: "Image not found" }, { status: 404 });
   if (data.assistantPlanSource !== undefined && !await canReadGeneratedAesthetic(actor, data.assistantPlanSource)) return NextResponse.json({ error: "Image not found" }, { status: 404 });
   const contentType = data.contentType === "application/pdf" ? "application/pdf" : "image/jpeg";
-  const thumbnail = contentType !== "application/pdf" && new URL(request.url).searchParams.get("thumb") === "1";
+  const query = new URL(request.url).searchParams;
+  const download = query.get("download") === "1";
+  const thumbnail = !download && contentType !== "application/pdf" && query.get("thumb") === "1";
   const objectKey = thumbnail ? data.thumbnailObjectKey : data.objectKey;
   if (typeof objectKey !== "string" || !objectKey) return NextResponse.json({ error: "Image not found" }, { status: 404 });
   const [bytes] = await projectBucket.file(objectKey).download();
@@ -23,5 +27,5 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     if (!current || current.projectId !== actor.projectId || current.uid !== actor.uid || !await canReadGeneratedAesthetic(current, data.assistantPlanSource))
       return NextResponse.json({ error: "Image not found" }, { status: 404 });
   }
-  return new Response(new Uint8Array(bytes), { headers: { "Content-Type": thumbnail ? "image/webp" : contentType, "Content-Disposition": "inline", "Cache-Control": data.assistantPlanSource === undefined ? "private, max-age=300" : "private, no-store", "X-Content-Type-Options": "nosniff" } });
+  return new Response(new Uint8Array(bytes), { headers: { "Content-Type": thumbnail ? "image/webp" : contentType, "Content-Disposition": download ? fileShareDisposition(aestheticDownloadName(data.fileName, contentType)) : "inline", "Cache-Control": !download && data.assistantPlanSource === undefined ? "private, max-age=300" : "private, no-store", "X-Content-Type-Options": "nosniff" } });
 }
