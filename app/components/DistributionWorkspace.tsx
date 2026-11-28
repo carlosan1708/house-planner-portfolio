@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
-import { effectiveModel, parseCorrection, polygonMetrics, roomTotals, uniqueOpenings, FIXTURE_KINDS, type DistributionRecord, type SourceReference, type FixtureKind } from "@/lib/house-distribution";
+import { effectiveModel, housePlanPoints, parseCorrection, polygonMetrics, roomTotals, uniqueOpenings, FIXTURE_KINDS, type DistributionRecord, type SourceReference, type FixtureKind } from "@/lib/house-distribution";
 import { createDemoDistributionRecord, DEMO_DISTRIBUTION_DOCUMENT_ID } from "@/lib/demo-distribution";
 import { createFurnitureLayout, type FurnitureLayout } from "@/lib/furniture-layout";
 import { LEGACY_PROJECT_ID } from "@/lib/project";
@@ -75,7 +75,56 @@ export default function DistributionWorkspace({ language, canEdit, mode = "real"
   if (!model || !record) return <div className="card"><p>{error || tr("No prepared model is available yet.", "Aún no hay un modelo preparado.")}</p><button onClick={load}>{tr("Reload", "Recargar")}</button></div>;
   const metric = room ? polygonMetrics(room.polygon) : null, totals = room ? roomTotals(model, room) : null;
   const surfaceMetric = surface ? polygonMetrics(surface.polygon) : null;
-  const roomAreas = model.rooms.map(item => ({ room: item, area: polygonMetrics(item.polygon).area }));
+  const roomAreas = model.rooms.map(item => ({ room: item, ...polygonMetrics(item.polygon) }));
+  const houseDimensions = polygonMetrics(housePlanPoints(model));
+  const formatMeters = new Intl.NumberFormat(es ? "es-CR" : "en", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const measure = (value: number | null, unit = "m", estimated = false) =>
+    value === null ? tr("Unavailable", "Sin datos") : `${estimated ? "≈ " : ""}${formatMeters.format(value)} ${unit}`;
+  const extraScopes = (["roof", "property"] as const).map(kind => {
+    const outline = model.surfaces?.find(item => item.kind === kind);
+    return { kind, name: kind === "roof" ? tr("Roof projection", "Proyección del techo") : tr("Property", "Terreno"),
+      dimensions: outline ? polygonMetrics(outline.polygon) : null };
+  });
+  const widthLabel = tr("Width", "Ancho"), lengthLabel = tr("Length", "Largo"), heightLabel = tr("Height", "Altura");
+  const planarMeasures = (dimensions: { width: number; depth: number; area: number; perimeter: number }) => [
+    [widthLabel, measure(dimensions.width, "m", true)], [lengthLabel, measure(dimensions.depth, "m", true)],
+    [tr("Area", "Área"), measure(dimensions.area, "m²", true)], [tr("Perimeter", "Perímetro"), measure(dimensions.perimeter, "m", true)],
+  ];
+  const zoneMetric = selectedZone ? polygonMetrics(selectedZone.polygon) : null;
+  let selectionMeasures: { name: string; values: string[][] } | null = null;
+  if (room && metric) {
+    selectionMeasures = { name: room.name, values: [...planarMeasures(metric), [
+      tr("Clear ceiling height", "Altura libre de cielo"), measure(room.height.value, "m", room.height.status === "approximate"),
+    ], ...(room.sectionHeight ? [
+      [tr("Minimum under roof", "Mínima bajo cubierta"), measure(room.sectionHeight.min.value, "m", room.sectionHeight.min.status === "approximate")],
+      [tr("Maximum under roof", "Máxima bajo cubierta"), measure(room.sectionHeight.max.value, "m", room.sectionHeight.max.status === "approximate")],
+    ] : [])] };
+  } else if (surface && surfaceMetric) {
+    selectionMeasures = { name: surface.kind === "roof" ? tr("Roof projection", "Proyección del techo") : tr("Property", "Terreno"),
+      values: [...planarMeasures(surfaceMetric), ...surface.measurements.map(item => [item.label[language], measure(item.value, item.unit, item.status === "approximate")])] };
+  } else if (selectedFurniture) {
+    selectionMeasures = { name: selectedFurniture.label[language], values: [
+      [widthLabel, measure(selectedFurniture.width)], [tr("Depth", "Fondo"), measure(selectedFurniture.depth)], [heightLabel, measure(selectedFurniture.height)],
+    ] };
+  } else if (selectedZone && zoneMetric) {
+    selectionMeasures = { name: selectedZone.name[language], values: [...planarMeasures(zoneMetric), [tr("Deck elevation", "Nivel de la terraza"), measure(selectedZone.elevation)]] };
+  } else if (opening) {
+    selectionMeasures = { name: opening.kind === "door" ? tr("Door", "Puerta") : tr("Window", "Ventana"), values: [
+      [widthLabel, measure(opening.width, "m", opening.status === "approximate")],
+      [heightLabel, measure(opening.height, "m", opening.status === "approximate")], [tr("Sill", "Antepecho"), measure(opening.sill, "m", opening.status === "approximate")],
+    ] };
+  } else if (wall) {
+    selectionMeasures = { name: tr("Wall", "Pared"), values: [
+      [lengthLabel, measure(Math.hypot(wall.end[0] - wall.start[0], wall.end[1] - wall.start[1]), "m", true)],
+      [tr("Thickness", "Espesor"), measure(wall.thickness, "m", true)],
+    ] };
+  } else if (fixture) {
+    const height = fixture.heightMeasurement;
+    selectionMeasures = { name: fixture.type, values: [
+      [tr("Mounting height", "Altura de montaje"), measure(height ? height.value : fixture.height, "m", !height || height.status === "approximate")],
+      ["X", measure(fixture.position[0], "m", true)], ["Y", measure(fixture.position[1], "m", true)],
+    ] };
+  }
   const zoneArea = roomAreas.reduce((total, item) => total + item.area, 0);
   const fixtureCounts = Object.fromEntries(FIXTURE_KINDS.map(kind => [kind, model.fixtures.filter(item => item.kind === kind).length])) as Record<FixtureKind, number>;
   const hasVisibleFixtures = FIXTURE_KINDS.some(kind => layers[kind]);
@@ -105,6 +154,27 @@ export default function DistributionWorkspace({ language, canEdit, mode = "real"
     <dl className="distribution-project-stats" aria-label={tr("Model summary", "Resumen del modelo")}><div><dt>{tr("Spaces", "Espacios")}</dt><dd>{model.rooms.length.toString().padStart(2, "0")}</dd></div><div><dt>{tr("Traced zone area", "Área de zonas trazadas")}</dt><dd>≈ {zoneArea.toFixed(1)}<small> m²</small></dd></div><div><dt>{furnitureView ? tr("Suggested pieces", "Muebles propuestos") : tr("Mapped fixtures", "Equipos modelados")}</dt><dd>{furnitureView ? furnitureLayout.items.length : model.fixtures.length}</dd></div><div><dt>{tr("Doors & windows", "Puertas y ventanas")}</dt><dd>{uniqueOpenings(model).length}</dd></div></dl>
     {furnitureView && <div className="furniture-proposal-note"><b>{tr("FURNITURE PROPOSAL", "PROPUESTA DE MOBILIARIO")}</b><span>{tr("Furniture sizes and finishes are suggestions. The house geometry stays unchanged, with known door approaches kept clear. Confirm dimensions and circulation on site before ordering.", "Las medidas y los acabados del mobiliario son sugerencias. La geometría de la casa se conserva y se dejan libres los accesos de puertas conocidos. Confirma las medidas y la circulación en obra antes de comprar.")}</span></div>}
     {error && <div role="alert" className="distribution-error">{error} <button onClick={load}>{tr("Reload", "Recargar")}</button></div>}
+    <section className="distribution-house-dimensions" aria-labelledby={`${viewId}-house-dimensions`}>
+      <h3 id={`${viewId}-house-dimensions`}>{tr("Construction dimensions", "Dimensiones de la construcción")}</h3>
+      <dl>
+        <div><dt>{tr("Width (side to side)", "Ancho (de lado a lado)")}</dt><dd>{measure(houseDimensions.width, "m", true)}</dd></div>
+        <div><dt>{tr("Length (front to back)", "Largo (de frente a fondo)")}</dt><dd>{measure(houseDimensions.depth, "m", true)}</dd></div>
+      </dl>
+      <p>{tr("Approximate measurements from the model in plan view.", "Medidas aproximadas del modelo en planta.")}</p>
+      <table className="distribution-measure-comparison">
+        <caption>{tr("Compare with the roof and property", "Comparación con el techo y el terreno")}</caption>
+        <thead><tr><th scope="col">{tr("Outline", "Contorno")}</th><th scope="col">{widthLabel}</th><th scope="col">{lengthLabel}</th></tr></thead>
+        <tbody>{extraScopes.map(({ kind, name, dimensions }) => <tr key={kind}>
+          <th scope="row">{name}</th>
+          <td>{measure(dimensions?.width ?? null, "m", true)}</td>
+          <td>{measure(dimensions?.depth ?? null, "m", true)}</td>
+        </tr>)}</tbody>
+      </table>
+      {selectionMeasures && <div className="distribution-selection-measurements" aria-live="polite">
+        <h4>{selectionMeasures.name}</h4>
+        <dl>{selectionMeasures.values.map(([label, value], index) => <div key={`${label}-${index}`}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+      </div>}
+    </section>
     <details className="distribution-technical" open={mode === "demo" || furnitureView}><summary>{tr("Technical details", "Detalles técnicos")}{visibleLayerCount > 0 && <span>{visibleLayerCount} {visibleLayerCount === 1 ? tr("visible layer", "capa visible") : tr("visible layers", "capas visibles")}</span>}</summary>
     <p>{tr("Show measurements and installations, consult roof or property dimensions, or download the model.", "Muestra medidas e instalaciones, consulta las dimensiones del techo o terreno, o descarga el modelo.")}</p>
     <nav className="distribution-scopes" aria-label={tr("Measurement views", "Vistas de medidas")}><button aria-pressed={!surface} onClick={() => setSelection(null)}>{tr("House", "Casa")}</button>{model.surfaces?.map(s => <button key={s.id} aria-pressed={surface?.id === s.id} onClick={() => { setSelection({ kind: "surface", id: s.id }); setLayers(previous => ({ ...previous, dimensions: true })); }}>{s.kind === "roof" ? tr("Roof", "Techo") : tr("Entire property", "Terreno completo")}</button>)}</nav>
@@ -137,7 +207,7 @@ export default function DistributionWorkspace({ language, canEdit, mode = "real"
         {opening && <><h3>{opening.kind === "door" ? tr("Door", "Puerta") : tr("Window", "Ventana")}</h3><p>{opening.width.toFixed(2)} × {opening.height.toFixed(2)} m · {statusText(opening.status)}</p><p>{tr("Sill", "Antepecho")}: {opening.sill.toFixed(2)} m</p><DistributionSource source={opening.source} />{opening.notes && <p>{opening.notes}</p>}{opening.references?.map((s,i) => <p key={i}><DistributionSource source={s} /></p>)}{opening.roomIds.map(id => <p key={id}><button onClick={() => setSelection({ kind: "room", id })}>{model.rooms.find(r => r.id === id)?.name}</button></p>)}</>}
         {wall && <><h3>{tr("Wall", "Pared")}</h3><p>{Math.hypot(wall.end[0] - wall.start[0], wall.end[1] - wall.start[1]).toFixed(2)} m · {tr("Approximate modeled length", "Longitud modelada aproximada")}</p><p>{tr("Modeled thickness", "Espesor modelado")}: {wall.thickness.toFixed(2)} m</p><p>{tr("Display height is cut down; actual room heights may differ.", "La vista recorta la pared; las alturas reales de los espacios pueden variar.")}</p><DistributionSource source={wall.source} /></>}
       </aside></div>
-    <div className="distribution-room-heading"><div><span className="distribution-eyebrow">{tr("SPACE DIRECTORY", "DIRECTORIO DE ESPACIOS")}</span><h3>{tr("Rooms & spaces", "Espacios")}<span>{model.rooms.length}</span></h3></div><input type="search" aria-label={tr("Find a room", "Buscar espacio")} placeholder={tr("Find a room…", "Buscar espacio…")} value={search} onChange={e => setSearch(e.target.value)} /></div><div className="distribution-rooms">{filteredRooms.map(({ room: item, area }) => <button key={item.id} aria-pressed={selection?.kind === "room" && selection.id === item.id} onClick={() => setSelection({ kind: "room", id: item.id })}><span className="distribution-room-swatch" style={{ background: item.color }} /><strong>{item.name}</strong><small>≈ {area.toFixed(1)} m²</small><span className="distribution-room-arrow" aria-hidden="true">↗</span><span className="distribution-room-finish" aria-hidden="true">{item.finishes.split(" · ")[0]}</span></button>)}</div>{!filteredRooms.length && <p className="distribution-search-empty">{tr("No spaces match this search.", "No hay espacios que coincidan con la búsqueda.")}</p>}
+    <div className="distribution-room-heading"><div><span className="distribution-eyebrow">{tr("SPACE DIRECTORY", "DIRECTORIO DE ESPACIOS")}</span><h3>{tr("Rooms & spaces", "Espacios")}<span>{model.rooms.length}</span></h3></div><input type="search" aria-label={tr("Find a room", "Buscar espacio")} placeholder={tr("Find a room…", "Buscar espacio…")} value={search} onChange={e => setSearch(e.target.value)} /></div><div className="distribution-rooms">{filteredRooms.map(({ room: item, area, width, depth }) => <button key={item.id} aria-pressed={selection?.kind === "room" && selection.id === item.id} onClick={() => setSelection({ kind: "room", id: item.id })}><span className="distribution-room-swatch" style={{ background: item.color }} /><strong>{item.name}</strong><small>≈ {area.toFixed(1)} m² · {formatMeters.format(width)} × {formatMeters.format(depth)} m</small><span className="distribution-room-arrow" aria-hidden="true">↗</span><span className="distribution-room-finish" aria-hidden="true">{item.finishes.split(" · ")[0]}</span></button>)}</div>{!filteredRooms.length && <p className="distribution-search-empty">{tr("No spaces match this search.", "No hay espacios que coincidan con la búsqueda.")}</p>}
     {furnitureView && <section className="furniture-inventory"><div className="distribution-room-heading"><div><span className="distribution-eyebrow">{tr("PIECE BY PIECE", "MUEBLE POR MUEBLE")}</span><h3>{tr("Furniture inventory", "Inventario de mobiliario")} <span>{furnitureLayout.items.length}</span></h3></div><p>{tr("Select a piece to inspect its suggested size.", "Selecciona un mueble para ver las medidas propuestas.")}</p></div><div className="furniture-item-grid">{furnitureLayout.items.filter(item => !(room || selectedZone) || item.roomId === (room?.id || selectedZone?.id)).map(item => <button key={item.id} data-furniture-id={item.id} aria-pressed={selectedFurniture?.id === item.id} onClick={() => setSelection({kind:"furniture",id:item.id})}><span className="furniture-kind-icon" aria-hidden="true">{item.kind === "bed" ? "▰" : item.kind === "plant" ? "♧" : "▱"}</span><span><b>{item.label[language]}</b><small>{furnitureRoomName(item.roomId)} · {item.width.toFixed(2)} × {item.depth.toFixed(2)} m</small></span><i aria-hidden="true">↗</i></button>)}</div>{furnitureLayout.unfurnishedRoomIds.length > 0 && <p className="distribution-muted">{tr("Left clear where the model cannot accommodate the proposed pieces: ", "Se dejan libres los espacios donde no caben los muebles propuestos: ")}{furnitureLayout.unfurnishedRoomIds.map(id => model.rooms.find(room => room.id === id)?.name).join(", ")}.</p>}</section>}
     {canEdit && model.fixtures.length < record.model.fixtures.length && <details><summary>{tr("Excluded fixtures", "Equipos excluidos")}</summary>{record.model.fixtures.filter(f => record.fixtureCorrections[f.id]?.removed).map(f => <form key={f.id} onSubmit={async e => { e.preventDefault(); setBusy(true); try { if (mode === "demo") { setRecord({ ...record, fixtureCorrections: { ...record.fixtureCorrections, [f.id]: { ...record.fixtureCorrections[f.id], removed: false } }, revision: record.revision + 1, updatedAt: new Date().toISOString() }); return; } const response = await fetch("/api/house-distribution", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "fixture", id: f.id, revision: record.revision, correction: { removed: false } }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error); setRecord(data.record); } catch (e) { setError(e instanceof Error ? e.message : "Unable to restore"); } finally { setBusy(false); } }}><span>{f.type} · {model.rooms.find(r => r.id === f.roomId)?.name} </span><button disabled={busy}>{tr("Restore", "Restaurar")}</button></form>)}</details>}
     </div>

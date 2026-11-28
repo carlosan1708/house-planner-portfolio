@@ -82,6 +82,22 @@ describe("Distribution and Furniture views", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("keeps the overall width and length visible in both views when selecting an item", async () => {
+    await act(async () => root.render(createElement(ControlledViews, { language: "es" })));
+    const dimensions = () => container.querySelector(".distribution-house-dimensions")!;
+    expect(dimensions().textContent).toMatch(/Ancho .*12[.,]00 m/);
+    expect(dimensions().textContent).toMatch(/Largo .*10[.,]00 m/);
+    expect(dimensions().querySelector("table")?.textContent).toMatch(/Proyección del techo.*12[.,]80 m.*10[.,]80 m/);
+    expect(dimensions().querySelector("table")?.textContent).toMatch(/Terreno.*16[.,]00 m.*21[.,]00 m/);
+    await click(container.querySelector<HTMLButtonElement>(".distribution-rooms button")!);
+    expect(dimensions().querySelector(".distribution-selection-measurements")?.textContent).toContain("Altura libre de cielo");
+    await click(tab("Mobiliario"));
+    await click(container.querySelector<HTMLButtonElement>(".furniture-item-grid button")!);
+    expect(dimensions().querySelector(".distribution-selection-measurements")?.textContent).toMatch(/Ancho.*Fondo.*Altura/);
+    expect(dimensions().textContent).toMatch(/Ancho .*12[.,]00 m/);
+    expect(dimensions().textContent).toMatch(/Largo .*10[.,]00 m/);
+  });
+
   it("uses the released Spanish labels and keyboard navigation with one linked panel", async () => {
     await act(async () => root.render(createElement(ControlledViews, { language: "es" })));
     expect(container.querySelector('[role="tablist"]')?.getAttribute("aria-label")).toBe("Vistas 3D");

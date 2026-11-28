@@ -28,6 +28,11 @@ export type FixtureCorrection = Partial<Pick<Fixture, "type" | "circuit" | "spec
 export type DistributionRecord = { model: HouseModel; roomCorrections: Record<string, RoomCorrection>; fixtureCorrections: Record<string, FixtureCorrection>; revision: number; updatedAt: string };
 export type DistributionRequest = { status: "requested" | "in_preparation" | "ready"; sourceDocumentIds: string[]; notes: string; preparationNotes: string; revision: number; updatedAt: string };
 
+/** Plan coordinates for the house scope. Roof and lot outlines have their own scopes. */
+export function housePlanPoints(model: Pick<HouseModel, "walls" | "rooms">): Point[] {
+  return model.walls.length ? model.walls.flatMap(({ start, end }) => [start, end]) : model.rooms.flatMap(({ polygon }) => polygon);
+}
+
 export function polygonMetrics(points: Point[]) {
   let twiceArea = 0, perimeter = 0;
   for (let i = 0; i < points.length; i++) {
