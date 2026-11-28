@@ -3,14 +3,16 @@ import { wallFurniturePlacements, type WallPlacement } from "./furniture-wall-pl
 import { furnitureEntranceClearances } from "./furniture-circulation";
 
 export type FurnitureKind = "sofa" | "coffee-table" | "rug" | "dining-table" | "chair" | "kitchen-counter" | "fridge" | "bed" | "nightstand" | "wardrobe" | "desk" | "vanity" | "shower" | "toilet" | "washer" | "console" | "plant" | "bench";
+type CounterFeature = "sink" | "cooktop";
+
 export type FurnitureItem = {
   id: string; roomId: string; kind: FurnitureKind; position: Point; rotation: number;
-  width: number; depth: number; height: number; label: { en: string; es: string }; elevation?: number;
+  width: number; depth: number; height: number; label: { en: string; es: string }; elevation?: number; counterFeature?: CounterFeature;
 };
 export type FurnitureZone = { id: string; name: { en: string; es: string }; polygon: Point[]; elevation: number };
 export type FurnitureLayout = { items: FurnitureItem[]; unfurnishedRoomIds: string[]; zones?: FurnitureZone[] };
 
-type Candidate = { kind: FurnitureKind; width: number; depth: number; height: number; label: [string, string]; preferred: [number, number]; rotation?: number; decorative?: boolean };
+type Candidate = { kind: FurnitureKind; width: number; depth: number; height: number; label: [string, string]; preferred: [number, number]; rotation?: number; decorative?: boolean; counterFeature?: CounterFeature };
 const tolerance = .00001;
 
 export function furnitureFootprint(item: Pick<FurnitureItem, "position" | "rotation" | "width" | "depth">, padding = 0): Point[] {
@@ -140,13 +142,13 @@ function roomCandidates(room: Room): Candidate[] {
       piece("toilet",.42,.68,.75,"Toilet","Inodoro",compact ? .8 : .45,.18),
     ];
   }
-  if (/laundry|pilas|lavanderia/.test(key)) return [piece("washer",.65,.65,.9,"Washing machine","Lavadora",.2,.8),piece("washer",.65,.65,.9,"Dryer","Secadora",.55,.8),piece("kitchen-counter",1.1,.55,1.15,"Laundry worktop","Sobre de lavandería",.75,.25)];
+  if (/laundry|pilas|lavanderia/.test(key)) return [piece("washer",.65,.65,.9,"Washing machine","Lavadora",.2,.8),piece("washer",.65,.65,.9,"Dryer","Secadora",.55,.8),{ ...piece("kitchen-counter",1.1,.55,1.15,"Laundry worktop","Sobre de lavandería",.75,.25), counterFeature: "sink" }];
   if (/closet|vestidor/.test(key)) return [piece("wardrobe",1.45,.55,1.9,"Wardrobe","Armario",.5,.8),piece("bench",.75,.4,.45,"Dressing bench","Banco de vestidor",.5,.25)];
   if (/storage|bodega|alacena|pantry/.test(key)) return [piece("wardrobe",.9,.45,1.8,"Storage cabinet","Armario de almacenamiento",.5,.8)];
   if (/bedroom|dormitorio|cuarto [12]|habitacion/.test(key)) return [piece("bed",/primary|principal|rear/.test(key)?1.6:1.4,2,.9,"Bed with linen bedding","Cama con ropa de lino",.66,.55,-Math.PI/2),piece("nightstand",.4,.4,.9,"Bedside table","Mesa de noche",.8,.25),piece("wardrobe",1.1,.55,1.9,"Oak wardrobe","Armario de roble",.8,.8)];
   if (/office|oficina|estudio/.test(key)) return [piece("desk",1.3,.6,1.05,"Work desk","Escritorio",.22,.53,Math.PI/2),piece("chair",.5,.5,.86,"Desk chair","Silla de escritorio",.45,.55),piece("wardrobe",.65,.35,1.5,"Office shelving","Estantería de oficina",.8,.8)];
   // Reserve the appliance's utility location before fitting adjacent cabinets.
-  if (/kitchen|cocina/.test(key)) return [piece("fridge",.7,.7,1.85,"Refrigerator","Refrigerador",.18,.8),piece("kitchen-counter",1.5,.62,1.15,"Kitchen worktop","Mueble de cocina",.5,.18),piece("kitchen-counter",1.4,.62,1.15,"Prep counter","Sobre de preparación",.18,.6,Math.PI/2)];
+  if (/kitchen|cocina/.test(key)) return [piece("fridge",.7,.7,1.85,"Refrigerator","Refrigerador",.18,.8),{ ...piece("kitchen-counter",1.5,.62,1.15,"Kitchen worktop","Mueble de cocina",.5,.18), counterFeature: "cooktop" },{ ...piece("kitchen-counter",1.4,.62,1.15,"Prep counter","Sobre de preparación",.18,.6,Math.PI/2), counterFeature: "sink" }];
   if (/dining|comedor/.test(key) && !/living|sala/.test(key)) return [piece("dining-table",1.35,.85,.85,"Dining table","Mesa de comedor",.65,.5,Math.PI/2),piece("chair",.46,.46,.85,"Dining chair","Silla de comedor",.3,.3),piece("chair",.46,.46,.85,"Dining chair","Silla de comedor",.7,.3),piece("chair",.46,.46,.85,"Dining chair","Silla de comedor",.3,.7,Math.PI),piece("chair",.46,.46,.85,"Dining chair","Silla de comedor",.7,.7,Math.PI)];
   if (/rear-lounge|sala de estar/.test(key)) return [piece("sofa",1.8,.85,.85,"Lounge sofa","Sofá de estar",.82,.52,-Math.PI/2),piece("coffee-table",.7,.5,.43,"Lounge table","Mesa de estar",.45,.52),piece("plant",.35,.35,.9,"Indoor plant","Planta de interior",.18,.5)];
   if (/living|lounge|sala/.test(key)) return [piece("sofa",2.35,.92,.85,"Linen sofa","Sofá de lino",.58,.55,-Math.PI/2),piece("coffee-table",1.05,.6,.43,"Coffee table","Mesa de centro",.5,.55),piece("console",1.3,.35,1.2,"Media console","Mueble de TV",.04,.55,Math.PI/2),piece("rug",2.5,1.8,.025,"Woven rug","Alfombra tejida",.42,.55,Math.PI/2,true),piece("plant",.38,.38,1.05,"Indoor plant","Planta de interior",.18,.18), ...(/dining|comedor/.test(key) ? [piece("dining-table",1.15,1.15,.85,"Dining table","Mesa de comedor",.78,.25),piece("chair",.46,.46,.85,"Dining chair","Silla de comedor",.62,.25,Math.PI/2),piece("chair",.46,.46,.85,"Dining chair","Silla de comedor",.94,.25,-Math.PI/2),piece("chair",.46,.46,.85,"Dining chair","Silla de comedor",.78,.08),piece("chair",.46,.46,.85,"Dining chair","Silla de comedor",.78,.44,Math.PI)] : [])];
@@ -195,7 +197,7 @@ export function createFurnitureLayout(model: HouseModel): FurnitureLayout {
       }
       for(const {position,rotation} of placements) {
         if(Math.hypot(position[0]-preferred[0],position[1]-preferred[1])>anchorLimit)continue;
-        const item: FurnitureItem={id:`furniture-${room.id}-${index+1}`,roomId:room.id,kind:candidate.kind,position,rotation,width:candidate.width,depth:candidate.depth,height:candidate.height,label:{en:candidate.label[0],es:candidate.label[1]}};
+        const item: FurnitureItem={id:`furniture-${room.id}-${index+1}`,roomId:room.id,kind:candidate.kind,position,rotation,width:candidate.width,depth:candidate.depth,height:candidate.height,counterFeature:candidate.counterFeature,label:{en:candidate.label[0],es:candidate.label[1]}};
         const footprint=furnitureFootprint(item,.08);
         if(!footprintInRoom(footprint,room) || doors.some(door=>footprintsOverlap(footprint,door))) continue;
         if(room.height.value !== null && item.height > room.height.value - .1) continue;
