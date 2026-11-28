@@ -169,3 +169,30 @@
 .distribution-scene-status{display:none}
 .distribution-project-stats>div{min-width:0}
 }
+
+
+.distribution-house-dimensions {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 14px 16px;
+  border: 1px solid #dce4db;
+  border-radius: 12px;
+  background: #f6f8f4;
+  color: #244e3b;
+}
+.distribution-house-dimensions h3 { margin: 0; font-size: 15px; }
+.distribution-house-dimensions dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.distribution-house-dimensions dt { font-size: 13px; }
+.distribution-house-dimensions dd {
+  margin: 2px 0 0;
+  font-size: clamp(18px, 3vw, 24px);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.distribution-house-dimensions p { margin: 0; font-size: 12px; }

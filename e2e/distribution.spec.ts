@@ -225,6 +225,9 @@ test("desktop cutaway, room inventory, layers and corrections", async ({ page })
 test("dimensions work without selection and roof/property views show distinct measurements", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1100 }); await page.goto(`${url}?lang=es`);
   await expect(page.locator("canvas")).toBeVisible();
+  const construction = page.getByRole("region", { name: "Dimensiones de la construcción" });
+  await expect(construction).toContainText(/Ancho .*8[.,]00 m/);
+  await expect(construction).toContainText(/Largo .*6[.,]00 m/);
   await openTechnicalDetails(page);
   const before = await page.locator("canvas").screenshot();
   await page.getByRole("checkbox", { name: "Medidas", exact: true }).check();
@@ -240,6 +243,8 @@ test("dimensions work without selection and roof/property views show distinct me
   await page.screenshot({ path: "outputs/house-distribution/roof.png", fullPage: true });
   await page.getByRole("button", { name: "Terreno completo", exact: true }).click();
   await expect(page.locator(".distribution-dimension-summary")).toContainText("20.00 × 30.00 m");
+  await expect(construction).toContainText(/Ancho .*8[.,]00 m/);
+  await expect(construction).toContainText(/Largo .*6[.,]00 m/);
   await expect(page.locator(".distribution-details")).toContainText("600.00 m²");
   await page.screenshot({ path: "outputs/house-distribution/property.png", fullPage: true });
   await page.getByRole("button", { name: "Casa", exact: true }).click();
@@ -326,6 +331,9 @@ test("mobile Spanish and WebGL fallback remain usable", async ({ page }) => {
   await page.addInitScript(() => { const original = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function(this: HTMLCanvasElement, type: string, ...args: unknown[]) { if (type.startsWith("webgl")) return null; return original.call(this, type as "2d", ...args as []) as never; } as typeof original; });
   await page.goto(`${url}?lang=es&viewer=1`);
   await expect(page.getByText("3D no disponible.", { exact: false })).toBeVisible();
+  const construction = page.getByRole("region", { name: "Dimensiones de la construcción" });
+  await expect(construction).toContainText(/Ancho .*8[.,]00 m/);
+  await expect(construction).toContainText(/Largo .*6[.,]00 m/);
   await page.getByRole("button", { name: /^Office/ }).click();
   await expect(page.locator(".distribution-details h3")).toHaveText("Office");
   await expect(page.getByText("Corregir datos del espacio", { exact: true })).toHaveCount(0);

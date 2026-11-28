@@ -6,7 +6,7 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { SSAOPass } from "three/addons/postprocessing/SSAOPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
-import { polygonMetrics, type HouseModel, type FixtureKind, type Point } from "@/lib/house-distribution";
+import { housePlanPoints, polygonMetrics, type HouseModel, type FixtureKind, type Point } from "@/lib/house-distribution";
 import { lightMount, roofUndersideFaces } from "@/lib/distribution-light-geometry";
 import { wallHeightProfile, wallSectionPolygons } from "@/lib/distribution-height-geometry";
 import type { DistributionExportScene } from "@/lib/distribution-export-images";
@@ -76,13 +76,12 @@ export default function DistributionViewer({ model, recordRevision, selection, o
   const dimensionRoomId = selection?.kind === "room" ? selection.id : selection?.kind === "fixture" ? model.fixtures.find(f => f.id === selection.id)?.roomId : selection?.kind === "furniture" ? furnitureItems.find(item => item.id === selection.id)?.roomId : undefined;
   const dimensionRoom = displayRooms.find(r => r.id === dimensionRoomId);
   const dimensions = useMemo(() => {
-    const points = surface?.polygon || dimensionRoom?.polygon || model.walls.flatMap(w => [w.start, w.end]);
-    const fallback = points.length ? points : model.rooms.flatMap(r => r.polygon);
-    const minX = Math.min(...fallback.map(p => p[0])), maxX = Math.max(...fallback.map(p => p[0]));
-    const minY = Math.min(...fallback.map(p => p[1])), maxY = Math.max(...fallback.map(p => p[1]));
+    const points = surface?.polygon || dimensionRoom?.polygon || housePlanPoints(model);
+    const minX = Math.min(...points.map(p => p[0])), maxX = Math.max(...points.map(p => p[0]));
+    const minY = Math.min(...points.map(p => p[1])), maxY = Math.max(...points.map(p => p[1]));
     const rectangular = dimensionRoom?.polygon.length === 4 && dimensionRoom.polygon.every(p => (p[0] === minX || p[0] === maxX) && (p[1] === minY || p[1] === maxY));
     const edges: [Point, Point][] = dimensionRoom && !rectangular ? dimensionRoom.polygon.map((a, i) => [a, dimensionRoom.polygon[(i + 1) % dimensionRoom.polygon.length]]) : [[[minX, minY - .65], [maxX, minY - .65]], [[maxX + .65, minY], [maxX + .65, maxY]]];
-    return { edges, metrics: polygonMetrics(fallback) };
+    return { edges, metrics: polygonMetrics(points) };
   }, [surface, dimensionRoom, model]);
   const dimensionOverlay = layers.dimensions ? dimensions : null;
   const dimensionLabelRoomId = layers.dimensions ? dimensionRoomId : undefined;

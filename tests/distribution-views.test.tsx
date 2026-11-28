@@ -82,6 +82,17 @@ describe("Distribution and Furniture views", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("keeps the overall width and length visible in both views when selecting an item", async () => {
+    await act(async () => root.render(createElement(ControlledViews, { language: "es" })));
+    const dimensions = () => container.querySelector(".distribution-house-dimensions")!;
+    expect(dimensions().textContent).toMatch(/Ancho .*12[.,]00 m/);
+    expect(dimensions().textContent).toMatch(/Largo .*10[.,]00 m/);
+    await click(tab("Mobiliario"));
+    await click(container.querySelector<HTMLButtonElement>(".furniture-item-grid button")!);
+    expect(dimensions().textContent).toMatch(/Ancho .*12[.,]00 m/);
+    expect(dimensions().textContent).toMatch(/Largo .*10[.,]00 m/);
+  });
+
   it("uses the released Spanish labels and keyboard navigation with one linked panel", async () => {
     await act(async () => root.render(createElement(ControlledViews, { language: "es" })));
     expect(container.querySelector('[role="tablist"]')?.getAttribute("aria-label")).toBe("Vistas 3D");
