@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import { getSessionMember, requireApproved } from "@/lib/auth";
-import { ACTIVE_PROJECT_COOKIE, AESTHETIC_FOLDERS, DEFAULT_FOLDER_ACCESS, DEFAULT_MEMBER_PERMISSIONS, LEGACY_PROJECT_ID, MEMBERSHIPS, membershipId, personalProjectId, PROJECTS, projectScopedId, USERS } from "@/lib/project";
+import { ACTIVE_PROJECT_COOKIE, AESTHETIC_FOLDERS, DEFAULT_FOLDER_ACCESS, DEFAULT_MEMBER_PERMISSIONS, LEGACY_PROJECT_ID, LEGACY_PROJECT_NAME, MEMBERSHIPS, membershipId, personalProjectId, PROJECTS, projectScopedId, USERS } from "@/lib/project";
 import { firestore } from "@/lib/firebase-admin";
 import { ensureExpenseInvoiceFolder, ensureExpensePurchaseFolder } from "@/lib/folders";
 import { DEFAULT_AESTHETIC_FOLDERS } from "@/lib/aesthetics";
@@ -32,7 +32,7 @@ export async function GET() {
   }
   if (actor.status === "approved" && actor.projectId !== personalId && !activeMembership.exists) {
     hasWrites = true;
-    batch.set(firestore.collection(PROJECTS).doc(actor.projectId), { id: actor.projectId, name: actor.projectName || (actor.projectId === LEGACY_PROJECT_ID ? "Sample House" : "Project"), kind: actor.isPersonal ? "personal" : "shared", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    batch.set(firestore.collection(PROJECTS).doc(actor.projectId), { id: actor.projectId, name: actor.projectName || (actor.projectId === LEGACY_PROJECT_ID ? LEGACY_PROJECT_NAME : "Project"), kind: actor.isPersonal ? "personal" : "shared", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
     batch.set(activeMembershipRef, { projectId: actor.projectId, uid: actor.uid, role: actor.role, status: "approved", permissions: actor.permissions, folderAccess: actor.folderAccess, joinedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   }
   if (hasWrites) await batch.commit();

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { LEGACY_PROJECT_ID, membershipId, personalProjectId, projectConfigDoc, projectScopedId, projectStoragePrefix } from "@/lib/project";
 import { createStarterWorkbook, loadWorkbook, readBudgetLines, writeWorkbook } from "@/lib/workbook";
 
@@ -17,6 +17,24 @@ describe("project isolation", () => {
     expect(projectConfigDoc(LEGACY_PROJECT_ID)).toBe("production");
     expect(projectStoragePrefix(LEGACY_PROJECT_ID)).toBe("house-planner/production");
     expect(projectScopedId(LEGACY_PROJECT_ID, "budget-line")).toBe("budget-line");
+  });
+
+  it("uses the installation's existing project for unscoped legacy records", async () => {
+    vi.stubEnv("NEXT_PUBLIC_HOUSE_PLANNER_LEGACY_PROJECT_ID", "existing-project");
+    vi.stubEnv("HOUSE_PLANNER_LEGACY_PROJECT_NAME", "Existing project");
+    vi.resetModules();
+    try {
+      const project = await import("@/lib/project");
+      expect(project.LEGACY_PROJECT_ID).toBe("existing-project");
+      expect(project.LEGACY_PROJECT_NAME).toBe("Existing project");
+      expect(project.projectConfigDoc("existing-project")).toBe("production");
+      expect(project.projectStoragePrefix("existing-project")).toBe("house-planner/production");
+      expect(project.projectScopedId("existing-project", "budget-line")).toBe("budget-line");
+      expect(project.projectConfigDoc("sample-house")).toBe("sample-house");
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 
   it("creates a fictional blank starter budget without legacy project content", async () => {

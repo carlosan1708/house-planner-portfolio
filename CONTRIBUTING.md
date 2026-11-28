@@ -1,8 +1,7 @@
 # Contributing and development changes
 
-House Planner is published for portfolio inspection under the [permission-required license](LICENSE).
-Obtain prior express written permission before building, running, modifying or reusing the
-application. Upstream license rights and GitHub platform functionality remain applicable.
+House Planner is available under the [MIT License](LICENSE).
+Upstream components retain their own license terms.
 Authorized contributors should start with [setup](DEVELOPMENT.md), [the constitution](.specify/memory/constitution.md),
 and [SDD workflow](docs/development/sdd.md).
 

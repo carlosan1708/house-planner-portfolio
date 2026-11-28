@@ -10,7 +10,7 @@ import { PURCHASES, BUDGET_LINES, CATEGORY_SHEETS, CONFIG, EXPENSES, EXPENSE_PAY
 import { removePaymentWorkbookProjection, type WorkbookPayment } from "./payment-workbook";
 import { applyLegacyOverrides, budgetLinesEqual, createStarterWorkbook, ensureBudgetProgressIndicators, generateCategoryWorkbook, loadWorkbook, readBudgetLines, scanUnsupportedFeatures, setWorkbookCurrency, toUniver, writeWorkbook, type BudgetLine, type GeneratedWorkbook, type UniverWorkbook, type WorkbookScope } from "./workbook";
 
-export const DEFAULT_WORKBOOK_KEY = "house-planner/production/workbooks/synthetic-budget.xlsx";
+export const DEFAULT_WORKBOOK_KEY = process.env.HOUSE_PLANNER_LEGACY_WORKBOOK_KEY?.trim() || "house-planner/production/workbooks/synthetic-budget.xlsx";
 
 export type StoredExpenseAttachmentLink = Pick<ExpenseAttachmentLink, "id" | "budgetLineId" | "documentId" | "createdAt" | "deletedAt" | "note">;
 
@@ -49,7 +49,7 @@ export async function workbookConfig(projectId: string, options: { skipGoogleSyn
     currency,
     currencyEditable: data.currencyEditable === true && data.workbookObjectKey === `${projectStoragePrefix(projectId)}/workbooks/starter.xlsx`,
     objectKey: String(data.workbookObjectKey || (projectId === LEGACY_PROJECT_ID ? DEFAULT_WORKBOOK_KEY : "")),
-    fileName: String(data.workbookFileName || (projectId === LEGACY_PROJECT_ID ? "synthetic-budget.xlsx" : "Mi_Presupuesto.xlsx")),
+    fileName: String(data.workbookFileName || (projectId === LEGACY_PROJECT_ID ? DEFAULT_WORKBOOK_KEY.split("/").at(-1) : "Mi_Presupuesto.xlsx")),
     planVersion: Number(data.workbookPlanVersion || 1), actualsRevision: Number(data.workbookActualsRevision || 0),
     paymentsModelVersion: paymentLedgerState(data).paymentsModelVersion, paymentLedgerRevision: paymentLedgerState(data).paymentLedgerRevision,
     paymentProjectedLedgerRevision: paymentLedgerState(data).paymentProjectedLedgerRevision, paymentProjectionPending: data.paymentProjectionPending === true,

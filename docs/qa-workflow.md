@@ -1,7 +1,6 @@
 > Public snapshot note: the procedures below describe the private product's QA design.
 > This repository has no configured cloud QA trust or deployment access. Its manual cloud
-> workflow provides configuration guidance only. Written permission and independent setup
-> are required for separate installations; see [snapshot provenance](portfolio/snapshot.md).
+> workflow provides configuration guidance only. Separate installations need their own setup; see [snapshot provenance](portfolio/snapshot.md).
 
 # QA architecture and operation
 

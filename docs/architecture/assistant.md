@@ -65,6 +65,16 @@ Firestore stores messages, pending choices, workflow state and the last confirme
 project. The [run coordinator](../../lib/assistant-run.ts) resumes interrupted actions and routes
 financial writes through the existing review and expense operations.
 
+For purchase and payment requests, the assistant resolves the target against the live ledger.
+It treats the agreed purchase total, recorded payments, and linked receipt evidence as distinct
+records. For document questions, it retrieves authorized excerpts and cites them. A receipt
+provides evidence and requires review before it becomes a ledger entry. In-app reminders persist
+with a due date, and a confirmation email is a separate action.
+
+Resuming an action rechecks the project, the caller’s permissions and the current record version.
+A review applies to the exact pending version. See the [app-agent tests](../../tests/assistant-app-agent.test.ts)
+for the covered decision and continuation paths.
+
 The [model router](../../lib/model-router.ts) selects models for tasks such as receipt extraction,
 document ranking, quote analysis, plan analysis and image generation. An image request begins with a
 plan choice. The [image workflow](../../lib/assistant-image-run.ts) analyzes relevant sheets, reports

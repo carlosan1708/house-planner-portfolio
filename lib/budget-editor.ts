@@ -1,3 +1,4 @@
+import { LEGACY_PROJECT_ID } from "./project";
 import type { UniverWorkbook } from "./workbook";
 
 export const budgetInputColumns = [0, 1, 2, 3, 4, 6, 8, 9, 10, 26] as const;
@@ -32,7 +33,7 @@ export function budgetEditorRows(workbook: UniverWorkbook) {
 }
 
 export function fillZeroBudgetQuotes(workbook: UniverWorkbook, projectId?: string) {
-  if (projectId !== "sample-house") return workbook;
+  if (projectId !== LEGACY_PROJECT_ID) return workbook;
   const updates = budgetEditorRows(workbook).flatMap(({ sheetId, row, cells }) => {
     const quote = cells[6];
     const value = quote?.v;

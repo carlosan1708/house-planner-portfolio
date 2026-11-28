@@ -24,7 +24,7 @@ application also needs controlled context, validated proposals, recoverable edit
 > This is a curated public portfolio snapshot of an existing privately developed product. Original
 > development history and production operations remain private. The hosted demo uses fictional data
 > and requires no account; its assistant examples are scripted and make no live model calls.
-> Source inspection is permitted. Running or reusing the project requires [prior written permission](LICENSE).
+> The current source is available under the [MIT License](LICENSE).
 
 The public demo defaults to English and uses fictional **USD** amounts in its dashboards and
 downloadable samples. Spanish remains available; changing the language preserves the amounts
@@ -149,7 +149,7 @@ Three [reconstructed design cases](docs/development/cases/README.md) explain the
 workbook approval and encrypted-document workflows. They describe current code retrospectively;
 they do not claim that those earlier features were originally developed with Spec Kit.
 
-## Run locally with permission
+## Run locally
 
 Follow the [local development README](README.local.md) to run the anonymous demo or
 sign in with synthetic administrator, editor and viewer accounts. See the
@@ -178,9 +178,6 @@ contains a fresh source snapshot; private commit objects, original branches, PRs
 credentials and recovery artifacts are not imported. [Snapshot provenance](docs/portfolio/snapshot.md)
 and the [sanitation report](docs/portfolio/sanitation.md) describe the review boundary.
 
-**License: permission required.** You may inspect the source and evaluate the author-hosted demo.
-Copying or reusing the application, building or running a separate copy, modifying, redistributing
-or deploying it requires prior express written permission from
-[carlosan1708@gmail.com](mailto:carlosan1708@gmail.com). See the [LICENSE](LICENSE).
-GitHub platform rights and [third-party licenses](THIRD_PARTY_NOTICES.md) remain applicable.
+The current source is available under the [MIT License](LICENSE).
+See [third-party notices](THIRD_PARTY_NOTICES.md) for upstream component terms.
 [Report security concerns privately](SECURITY.md).
