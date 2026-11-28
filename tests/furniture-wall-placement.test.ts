@@ -1,3 +1,5 @@
+import * as THREE from "three";
+import { addFurnitureItems } from "@/app/components/furniture-catalog";
 import { describe, expect, it } from "vitest";
 import { createFurnitureLayout, footprintInRoom, furnitureFootprint, furnitureOpeningClearances, pointInRoom, type FurnitureItem } from "@/lib/furniture-layout";
 import type { HouseModel, Point, Room, Wall } from "@/lib/house-distribution";
@@ -72,6 +74,22 @@ function bathroomModel() {
 }
 
 describe("wall-backed furniture proposals",()=> {
+  it("renders one cooktop in the kitchen and a sink without burners in the laundry", () => {
+    const plan = kitchenModel();
+    plan.rooms.push({ ...room("utility-room", rectangle(4, 5, 4.8, 3.6)), name: "Cuarto de pilas" });
+    plan.walls.push(wall("laundry-front", [4, 5], [8.8, 5]));
+    const { items } = createFurnitureLayout(plan);
+    const countersIn = (roomId: string) => items.filter((item) => item.roomId === roomId && item.kind === "kitchen-counter");
+    const hasBurners = (group: THREE.Object3D) => group.children.some((mesh) =>
+      mesh instanceof THREE.Mesh && mesh.geometry instanceof THREE.CylinderGeometry && mesh.geometry.parameters.radiusTop === .1);
+    const kitchen = addFurnitureItems(new THREE.Scene(), countersIn("kitchen"));
+    const laundry = addFurnitureItems(new THREE.Scene(), countersIn("utility-room"));
+    expect(laundry.children).toHaveLength(1);
+    expect(laundry.children.filter(hasBurners)).toHaveLength(0);
+    expect(laundry.children[0].children.some((mesh) => mesh instanceof THREE.Mesh && mesh.geometry instanceof THREE.CylinderGeometry && mesh.geometry.parameters.radiusTop === .015)).toBe(true);
+    expect(kitchen.children.filter(hasBurners)).toHaveLength(1);
+  });
+
   it("uses the dedicated refrigerator outlet and keeps counters against actual kitchen walls",()=> {
     const plan=kitchenModel(),{items}=createFurnitureLayout(plan);
     const fridge=items.find(item=>item.kind==="fridge")!;

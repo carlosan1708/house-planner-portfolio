@@ -16,7 +16,7 @@ export function demoExteriorGeometry(model: HouseModel) {
 export function demoExteriorFurniture(model: HouseModel) {
   const layout = createFurnitureLayout(model);
   return {
-    items: layout.items.map(({ id, roomId, kind, position, rotation, width, depth, height, elevation }) => ({ id, roomId, kind, position, rotation, width, depth, height, elevation: elevation ?? 0 })),
+    items: layout.items.map(({ id, roomId, kind, position, rotation, width, depth, height, elevation, counterFeature }) => ({ id, roomId, kind, position, rotation, width, depth, height, elevation: elevation ?? 0, counterFeature })),
     zones: (layout.zones || []).map(({ id, polygon, elevation }) => ({ id, polygon, elevation })),
   };
 }

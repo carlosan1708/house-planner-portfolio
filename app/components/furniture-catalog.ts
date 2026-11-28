@@ -95,13 +95,17 @@ export function addFurnitureItems(scene: THREE.Scene, items: readonly FurnitureI
           box(x, .40, .47, .45, .64, .025, sage, .01);
           box(x, .60, .49, .14, .025, .02, brass, .005);
         }
-        box(-.23, .817, 0, .38, .016, .61, charcoal, .035);
-        box(-.23, .828, 0, .30, .012, .49, steel, .035);
-        cylinder(-.23, .90, -.36, .015, .18, brass);
-        const spout = cylinder(-.23, .98, -.27, .014, .18, brass);
-        spout.rotation.x = Math.PI / 2;
-        box(.25, .824, 0, .34, .025, .63, charcoal, .02);
-        for (const z of [-.17, .17]) cylinder(.25, .844, z, .10, .012, steel);
+        if (item.counterFeature === "sink") {
+          box(0, .817, 0, .48, .016, .61, charcoal, .035);
+          box(0, .828, 0, .39, .012, .49, steel, .035);
+          cylinder(0, .90, -.36, .015, .18, brass);
+          const spout = cylinder(0, .98, -.27, .014, .18, brass);
+          spout.rotation.x = Math.PI / 2;
+        }
+        if (item.counterFeature === "cooktop") {
+          box(0, .824, 0, .44, .025, .63, charcoal, .02);
+          for (const z of [-.17, .17]) cylinder(0, .844, z, .10, .012, steel);
+        }
         break;
       }
       case "fridge":
