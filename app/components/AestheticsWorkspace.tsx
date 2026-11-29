@@ -148,6 +148,13 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
   const archiveUrls = useRef(new Map<string, number>());
 
   useEffect(() => {
+    if (imageRename || busy) return;
+    const opener = imageRenameOpener.current;
+    imageRenameOpener.current = null;
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  }, [imageRename, busy]);
+
+  useEffect(() => {
     const urls = archiveUrls.current;
     return () => {
       archiveRequest.current?.abort();
@@ -418,7 +425,6 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
   const closeImageRename = () => {
     setImageRename(null);
     setError("");
-    requestAnimationFrame(() => imageRenameOpener.current?.focus());
   };
 
   const renameImage = async () => {
