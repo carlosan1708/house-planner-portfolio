@@ -115,6 +115,38 @@ describe("file share capabilities", () => {
     expect((await download(first.url)).status).toBe(404);
   });
 
+  it("opens a shared JPEG directly in the browser without a session", async () => {
+    Object.assign(records(AESTHETIC_IMAGES).get("image-1")!, { contentType: "image/jpeg", fileName: "Sala.png" });
+    mock.metadata.mockResolvedValue([{ generation, size: "14", contentType: "image/jpeg" }]);
+    const link = await createLink(body({ kind: "aesthetic", id: "image-1" }));
+    expect(link.url).toMatch(/&view=image$/);
+    mock.actor.mockResolvedValue(null);
+
+    const preview = await download(link.url);
+    expect(preview.status).toBe(200);
+    expect(preview.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(preview.headers.get("Content-Disposition")).toBe("inline; filename*=UTF-8''Sala.jpg");
+    expect(preview.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await preview.text()).toBe("original bytes");
+    expect((await download(link.url.replace("&view=image", ""))).headers.get("Content-Disposition")).toMatch(/^attachment;/);
+
+    mock.metadata.mockResolvedValue([{ generation, size: "14", contentType: "image/svg+xml" }]);
+    const unsafePreview = await download(link.url);
+    expect(unsafePreview.headers.get("Content-Type")).toBe("application/octet-stream");
+    expect(unsafePreview.headers.get("Content-Disposition")).toMatch(/^attachment;/);
+    expect((await download(link.url.replace(/token=./, "token=."))).status).toBe(404);
+  });
+
+  it("does not let a preview parameter turn a shared document into inline content", async () => {
+    document().contentType = "image/jpeg";
+    mock.metadata.mockResolvedValue([{ generation, size: "14", contentType: "image/jpeg" }]);
+    const link = await createLink();
+    expect(link.url).not.toContain("view=image");
+    const response = await download(`${link.url}&view=image`);
+    expect(response.headers.get("Content-Type")).toBe("application/octet-stream");
+    expect(response.headers.get("Content-Disposition")).toMatch(/^attachment;/);
+  });
+
   it.each([
     { label: "missing session", value: null, status: 401 },
     { label: "viewer", value: actor({ role: "viewer" }), status: 403 },

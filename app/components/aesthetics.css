@@ -750,6 +750,7 @@
 .aesthetic-viewer-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
 .aesthetic-viewer-count { color: #cdd6d0; font-size: 12px; }
 .aesthetics-page .aesthetic-viewer-toolbar .close { margin-right: auto; }
+.aesthetic-viewer-toolbar .file-share-button { background: #26382c; border-color: #ffffff40; color: #fff; }
 .aesthetics-page .aesthetic-viewer-toolbar .close,
 .aesthetic-viewer-arrow {
   position: static;

@@ -46,6 +46,7 @@ function imageJson(snapshot: FirebaseFirestore.DocumentSnapshot | FirebaseFirest
     createdAt: iso(data.createdAt),
     mediaType: contentType === AESTHETIC_PDF_TYPE ? "pdf" : "image",
     contentType,
+    ...(data.assistantPlanSource !== undefined ? { shareRestricted: true } : {}),
     imageUrl: `/api/aesthetics/image/${encodeURIComponent(snapshot.id)}`,
     thumbnailUrl: contentType === AESTHETIC_PDF_TYPE ? "" : `/api/aesthetics/image/${encodeURIComponent(snapshot.id)}?thumb=1`,
   };

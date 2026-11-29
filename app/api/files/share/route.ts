@@ -44,10 +44,11 @@ export async function POST(request: Request) {
 
 export async function GET(request: Request) {
   try {
-    const result = await downloadFileShare(new URL(request.url).searchParams.get("token"));
+    const query = new URL(request.url).searchParams;
+    const result = await downloadFileShare(query.get("token"), query.get("view") === "image");
     const stream = Readable.toWeb(result.stream) as ReadableStream<Uint8Array>;
     return new Response(stream, { headers: {
-      ...privateHeaders, "Content-Type": "application/octet-stream", "Content-Disposition": result.disposition,
+      ...privateHeaders, "Content-Type": result.contentType, "Content-Disposition": result.disposition,
       "Content-Security-Policy": "sandbox; default-src 'none'", "Content-Length": result.contentLength,
     } });
   } catch (error) { return failure(error); }

@@ -4,6 +4,10 @@ import { useEffect, type RefObject } from "react";
 
 const activeModals: { modal: HTMLElement }[] = [];
 
+export function isInActiveModal(target: Node) {
+  return activeModals.at(-1)?.modal.contains(target) ?? false;
+}
+
 export default function useModalFocus(open: boolean, modalRef: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const modal = modalRef.current;

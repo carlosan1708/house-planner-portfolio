@@ -1,10 +1,12 @@
 # Temporary file sharing
 
-Project administrators and editors can choose **Share file** on an ordinary document or an
-Aesthetics image/plan. Select 1, 3 or 7 days (7 is the default), create the link, then copy it.
-The dialog displays the exact expiration time and provides a selectable URL when clipboard
-access is unavailable. Anyone holding that URL can download that one file without signing in.
-It does not grant access to the project or its other files.
+Project administrators and editors can choose **Share image** from an Aesthetics gallery card
+or the photo viewer. Select 1, 3 or 7 days (7 is the default), then choose **Create and copy link**.
+Anyone with the link can open the image in their browser without signing in.
+
+Ordinary documents and PDF plans use **Share file** and open as downloads. The dialog shows the
+exact expiration time and provides a selectable URL if clipboard access is unavailable. Each
+link grants access to one file.
 
 Viewers, public read-link sessions and demo visitors cannot create links. Encrypted documents,
 including files under encrypted ancestors, cannot be shared this way even when their vault is
@@ -22,7 +24,9 @@ The authenticated `POST /api/files/share` accepts `{kind, id, expiresInDays}` an
 `{url, expiresAt, expiresInDays}`. `kind` is `document` or `aesthetic`; the server resolves the
 stored source rather than accepting an object path from the browser. The public
 `GET /api/files/share?token=…` checks the link and current access before delivering the pinned
-file as an attachment with private/no-store caching and active-content protection.
+file with private/no-store caching and active-content protection. New links to verified Aesthetics
+JPEGs include `view=image` for inline display. Other files and links without that parameter use
+attachment delivery.
 
 Each link uses a cryptographically random 256-bit token. Only its SHA-256 hash is used as the
 Firestore record ID; the raw token is returned to the creator and is not stored in the record.
