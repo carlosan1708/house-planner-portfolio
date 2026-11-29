@@ -4,11 +4,12 @@ Project membership, section access and folder grants are evaluated on the server
 [auth](../../lib/auth.ts) and [folder rules](../../lib/folders.ts). Personal workspaces and drafts
 retain ownership boundaries; notes are project-scoped and require Notes permission. Platform-owner analytics does not follow from project administration.
 
-[Temporary file links](../file-sharing.md) explicitly grant anonymous download of one ordinary
+[Temporary file links](../file-sharing.md) explicitly grant anonymous access to one ordinary
 file for up to seven days. Only independently authorized administrators/editors can create them.
-Every download rechecks expiration, the creator's current project/section/folder access, source
+Every request rechecks expiration, the creator's current project/section/folder access, source
 availability and vault exclusions. The token is stored only as a hash, and delivery is pinned
-to the original storage generation with attachment/no-store protection.
+to the original storage generation with private/no-store caching. Inline display is limited to
+verified Aesthetics JPEGs. Other files are served as attachments.
 
 ## Encrypted folders
 

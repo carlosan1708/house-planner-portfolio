@@ -11,13 +11,14 @@ import CopyWorkspaceLink from "./CopyWorkspaceLink";
 import FileShareButton from "./FileShareButton";
 import UploadProgress from "./UploadProgress";
 import AestheticImageNotesDialog from "./AestheticImageNotesDialog";
+import { isInActiveModal } from "./useModalFocus";
 import usePhotoSwipe from "./usePhotoSwipe";
 import "./aesthetics.css";
 import "./aesthetics-navigation.css";
 
 type Language = "en" | "es";
 type Folder = { id: string; name: string; kind: "images" | "plans"; parentId?: string | null; sortOrder?: number; carouselImageIds: string[]; createdAt: string };
-type AestheticImage = { id: string; folderId: string; name: string; caption: string; notes?: string; classification?: AestheticImageClassification; width: number; height: number; createdAt: string; mediaType: "image" | "pdf"; contentType: string; imageUrl: string; thumbnailUrl: string };
+type AestheticImage = { id: string; folderId: string; name: string; caption: string; notes?: string; classification?: AestheticImageClassification; width: number; height: number; createdAt: string; mediaType: "image" | "pdf"; contentType: string; imageUrl: string; thumbnailUrl: string; shareRestricted?: boolean };
 type Payload = { folders: Folder[]; images: AestheticImage[]; openingFolderId?: string | null };
 type FolderDialog = { mode: "create" | "rename"; value: string; parentId?: string };
 type DeleteTarget = { type: "folder"; folder: Folder } | { type: "image"; image: AestheticImage };
@@ -147,6 +148,13 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
   const archiveUrls = useRef(new Map<string, number>());
 
   useEffect(() => {
+    if (imageRename || busy) return;
+    const opener = imageRenameOpener.current;
+    imageRenameOpener.current = null;
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  }, [imageRename, busy]);
+
+  useEffect(() => {
     const urls = archiveUrls.current;
     return () => {
       archiveRequest.current?.abort();
@@ -203,7 +211,6 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
   };
   const viewerId = viewer?.id || "";
   const viewerOpen = Boolean(viewerId);
-
   useEffect(() => {
     if (!viewerOpen) return;
     const opener = viewerOpener.current;
@@ -220,8 +227,8 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
     if (!viewerOpen || notesImageId) return;
     const containFocus = (event: FocusEvent) => {
       const dialog = viewerDialog.current;
-      // Notes is a sibling modal; its mount makes the viewer inert before effects run.
-      if (!dialog || dialog.closest("[inert]") || !(event.target instanceof Node) || dialog.contains(event.target)) return;
+      // A share dialog can own focus in a portal outside the viewer.
+      if (!dialog || dialog.closest("[inert]") || !(event.target instanceof Node) || dialog.contains(event.target) || isInActiveModal(event.target)) return;
       dialog.querySelector<HTMLElement>(".close")?.focus({ preventScroll: true });
     };
     document.addEventListener("focusin", containFocus);
@@ -229,7 +236,7 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
   }, [viewerOpen, notesImageId]);
 
   const handleViewerKeys = (event: KeyboardEvent<HTMLElement>) => {
-    if (notesImageId) return;
+    if (notesImageId || !event.currentTarget.contains(event.target as Node)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -297,6 +304,8 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
     trackUsageInteraction("document.open");
     setViewer(image);
   };
+  const imageShareButton = (image: AestheticImage) => <FileShareButton kind="aesthetic" id={image.id} name={image.name} projectId={projectId || ""} language={language}
+    canShare={mode === "real" && canShare && !image.shareRestricted} previewImage={image.mediaType === "image"} disabled={busy} />;
   const carouselSwipe = usePhotoSwipe({ enabled: carouselImages.length > 1 && activeImage?.mediaType !== "pdf", onPrevious: () => moveCarousel(-1), onNext: () => moveCarousel(1), onInteraction: () => setAutoPlay(false) });
   const viewerSwipe = usePhotoSwipe({ enabled: viewerImages.length > 1 && !notesImageId, onPrevious: () => moveViewer(-1), onNext: () => moveViewer(1) });
   const downloadArchive = async () => {
@@ -416,7 +425,6 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
   const closeImageRename = () => {
     setImageRename(null);
     setError("");
-    requestAnimationFrame(() => imageRenameOpener.current?.focus());
   };
 
   const renameImage = async () => {
@@ -693,12 +701,13 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
             <div className="aesthetic-image-details"><b>{image.name}</b>{image.caption && <small>{image.caption}</small>}{image.mediaType !== "pdf" && <ImageClassificationBadge image={image} language={language} />}{effectiveGallerySourceId !== effectiveFolderId && <small className="aesthetic-source-path">{folderPath(image.folderId)}</small>}{image.mediaType !== "pdf" && <ImageNotesButton image={image} language={language} onClick={() => setNotesImageId(image.id)} />}</div>
             {image.mediaType !== "pdf" && <div className="aesthetic-image-file-actions">
               <DownloadImageLink image={image} language={language} mode={mode} />
+              {imageShareButton(image)}
               {canEdit && <button type="button" disabled={busy} aria-label={t(language, `Rename ${image.name}`, `Renombrar ${image.name}`)} onClick={(event) => {
                 imageRenameOpener.current = event.currentTarget; setError(""); setImageRename({ id: image.id, value: image.name });
               }}>{t(language, "Rename image", "Renombrar imagen")}</button>}
             </div>}
             {canEdit && <div className="aesthetic-image-actions">
-              <FileShareButton kind="aesthetic" id={image.id} name={image.name} projectId={projectId || ""} language={language} canShare={mode === "real" && canShare} disabled={busy} />
+              {image.mediaType === "pdf" && imageShareButton(image)}
               <button className={chosen ? "chosen" : ""} disabled={busy || (!chosen && carouselImages.length >= AESTHETIC_CAROUSEL_LIMIT)} onClick={() => void toggleCarousel(image.id, selectedFolder)} aria-pressed={chosen}>{chosen ? "★" : "☆"} {chosen ? t(language, "Remove from carousel", "Quitar del carrusel") : t(language, "Show in carousel", "Mostrar en carrusel")} · {folderPath(selectedFolder.id)}</button>
               {otherCarousels.map((folder) => <button key={folder.id} className="chosen" disabled={busy} onClick={() => void toggleCarousel(image.id, folder)}>★ {t(language, "Remove from carousel", "Quitar del carrusel")} · {folderPath(folder.id)}</button>)}
               {compatibleFolders.length > 0 && <select aria-label={t(language, `Move ${image.name} to folder`, `Mover ${image.name} a carpeta`)} value="" disabled={busy} onChange={(event) => { if (event.target.value) void moveImage(image.id, event.target.value); }}><option value="">{t(language, "Move to…", "Mover a…")}</option>{compatibleFolders.map((folder) => <option key={folder.id} value={folder.id}>{folderPath(folder.id)}</option>)}</select>}
@@ -740,6 +749,7 @@ export default function AestheticsWorkspace({ mode, language, canEdit, canShare 
       <section ref={viewerDialog} className="aesthetic-viewer-dialog" data-media-type={viewerImage.mediaType} role="dialog" aria-modal="true" aria-label={viewerImage.name} onKeyDown={handleViewerKeys}>
         <div className="aesthetic-viewer-toolbar">
           <button type="button" className="close" aria-label={t(language, "Close image", "Cerrar imagen")} onClick={() => setViewer(null)}>×</button>
+          {viewerImage.mediaType === "image" && imageShareButton(viewerImage)}
           {viewerImages.length > 1 && viewerIndex >= 0 && <><button type="button" className="aesthetic-viewer-arrow previous" aria-label={t(language, "Previous photo", "Foto anterior")} onClick={() => moveViewer(-1)}>‹</button><span className="aesthetic-viewer-count" aria-live="polite" aria-atomic="true">{viewerIndex + 1} / {viewerImages.length}</span><button type="button" className="aesthetic-viewer-arrow next" aria-label={t(language, "Next photo", "Foto siguiente")} onClick={() => moveViewer(1)}>›</button></>}
         </div>
         <div className="aesthetic-viewer-stage" data-media-type={viewerImage.mediaType} {...(viewerImage.mediaType !== "pdf" ? viewerSwipe : {})}>

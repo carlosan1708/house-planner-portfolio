@@ -99,17 +99,16 @@ for (const width of [1280, 390]) {
     await expect(trigger).toBeFocused();
   });
 
-  test(`shares an aesthetics image in Spanish with clipboard fallback at ${width}px`, async ({ page }) => {
+  test(`shares an aesthetics image from its card with clipboard fallback at ${width}px`, async ({ page }) => {
     const calls = await fixture(page);
     await page.setViewportSize({ width, height: 844 });
     await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined }));
     await page.goto(`${address}/projects/share-project/aesthetics/folder/interior?es`);
-    await page.getByRole("button", { name: "Compartir Kitchen.jpg", exact: true }).click();
+    await page.getByRole("button", { name: "Compartir imagen Kitchen.jpg", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Enlace temporal", exact: true });
     await dialog.getByLabel("Vigencia del enlace").selectOption("1");
-    await dialog.getByRole("button", { name: "Crear enlace", exact: true }).click();
+    await dialog.getByRole("button", { name: "Crear y copiar enlace", exact: true }).click();
     await expect(dialog.getByLabel("Enlace para compartir")).toHaveValue(/synthetic-aesthetic-1$/);
-    await dialog.getByRole("button", { name: "Copiar enlace", exact: true }).click();
     await expect(dialog.getByRole("status")).toContainText("manualmente");
     await expect(dialog.getByLabel("Enlace para compartir")).toBeFocused();
     expect(calls).toEqual([{ kind: "aesthetic", id: "kitchen", expiresInDays: 1 }]);
@@ -117,6 +116,36 @@ for (const width of [1280, 390]) {
     await page.screenshot({ path: test.info().outputPath(`share-aesthetic-${width}.png`), fullPage: true });
   });
 }
+
+test("copies the selected image link from the mobile viewer and returns focus to it", async ({ page }) => {
+  const calls = await fixture(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+    writeText: async (url: string) => { (window as unknown as { copied: string }).copied = url; },
+  } }));
+  await page.goto(`${address}/projects/share-project/aesthetics/folder/interior`);
+  const photo = page.locator(".aesthetic-grid").getByRole("button", { name: "Kitchen.jpg", exact: true });
+  await photo.click();
+  const viewer = page.getByRole("dialog", { name: "Kitchen.jpg", exact: true });
+  const trigger = viewer.getByRole("button", { name: "Share image Kitchen.jpg" });
+  await expect(trigger).toBeVisible();
+  expect((await trigger.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await trigger.click();
+
+  const shareDialog = page.getByRole("dialog", { name: "Temporary link" });
+  await expect(shareDialog.getByRole("button", { name: "Close", exact: true })).toBeFocused();
+  await shareDialog.getByRole("button", { name: "Create and copy link" }).click();
+  await expect(shareDialog.getByRole("status")).toHaveText("Link copied");
+  expect(await page.evaluate(() => (window as unknown as { copied: string }).copied)).toBe(`${address}/api/files/share?token=synthetic-aesthetic-7`);
+  expect(calls).toEqual([{ kind: "aesthetic", id: "kitchen", expiresInDays: 7 }]);
+
+  await page.keyboard.press("Escape");
+  await expect(shareDialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  await expect(photo).toBeFocused();
+});
 
 test("hides sharing for viewers, read-link guests and encrypted descendants", async ({ page }) => {
   const calls = await fixture(page);

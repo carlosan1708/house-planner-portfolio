@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { aestheticDownloadName } from "./aesthetics";
 import { canAccessFolder } from "./auth";
 import { adminAuth, firestore, projectBucket } from "./firebase-admin";
 import {
@@ -39,11 +40,11 @@ export function assertFileShareCreator(actor: MemberRecord | null): asserts acto
   }
 }
 
-export function fileShareDisposition(fileName: unknown) {
+export function fileShareDisposition(fileName: unknown, disposition: "attachment" | "inline" = "attachment") {
   const name = (typeof fileName === "string" ? fileName : "Document")
-    .replace(/[\u0000-\u001f\u007f/\\]/g, "_").slice(0, 240) || "Document";
+    .replace(/[\u0000-\u001f\u007f/\\]/g, "_").slice(0, 240).toWellFormed() || "Document";
   const encoded = encodeURIComponent(name).replace(/[!'()*]/g, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
-  return `attachment; filename*=UTF-8''${encoded}`;
+  return `${disposition}; filename*=UTF-8''${encoded}`;
 }
 
 function unavailable(): never { throw new FileShareError("Shared file is unavailable", 404); }
@@ -134,7 +135,15 @@ async function sourceFor(actor: MemberRecord, input: Pick<FileShareInput, "kind"
   if (actor.role !== "admin" && !actor.permissions[tab]) unavailable();
   if (input.kind === "aesthetic" && !location.folderId) unavailable();
   if (input.kind === "document" && !expenseMedia && !canAccessFolder(actor, location.folderId, location.topLevelId)) unavailable();
-  return { objectKey: safeObjectKey(data.objectKey, actor.projectId, input.kind), fileName: data.fileName };
+  return {
+    objectKey: safeObjectKey(data.objectKey, actor.projectId, input.kind),
+    fileName: data.fileName,
+    jpegImage: input.kind === "aesthetic" && data.contentType === "image/jpeg",
+  };
+}
+
+function canPreviewImage(source: { jpegImage: boolean }, metadata: { contentType?: string; contentEncoding?: string }) {
+  return source.jpegImage && metadata.contentType === "image/jpeg" && !metadata.contentEncoding;
 }
 
 function storageFailure(error: unknown): never {
@@ -148,11 +157,13 @@ export async function createFileShare(actor: MemberRecord, input: FileShareInput
   const creator = await currentCreator(actor.projectId, actor.uid);
   const source = await sourceFor(creator, input);
   let generation: string;
+  let previewImage: boolean;
   try {
     const [metadata] = await projectBucket.file(source.objectKey).getMetadata();
     generation = String(metadata.generation || "");
     // The Storage SDK converts generation strings to Number internally; reject values it cannot pin exactly.
     if (!/^\d+$/.test(generation) || !Number.isSafeInteger(Number(generation))) throw new Error("Unusable object generation");
+    previewImage = canPreviewImage(source, metadata);
   } catch (error) { storageFailure(error); }
   const token = randomBytes(32).toString("base64url");
   const hash = createHash("sha256").update(token).digest("hex");
@@ -161,7 +172,7 @@ export async function createFileShare(actor: MemberRecord, input: FileShareInput
     kind: input.kind, sourceId: input.id, projectId: actor.projectId, createdByUid: actor.uid,
     objectKey: source.objectKey, generation, createdAt: new Date(now), expiresAt,
   });
-  return { url: `/api/files/share?token=${token}`, expiresAt: expiresAt.toISOString(), expiresInDays: input.expiresInDays };
+  return { url: `/api/files/share?token=${token}${previewImage ? "&view=image" : ""}`, expiresAt: expiresAt.toISOString(), expiresInDays: input.expiresInDays };
 }
 
 function timestampMillis(value: unknown) {
@@ -171,7 +182,7 @@ function timestampMillis(value: unknown) {
 }
 
 /** Public bearer access remains bound to its creator, source, exact object version and expiration. */
-export async function downloadFileShare(token: unknown, now = Date.now()) {
+export async function downloadFileShare(token: unknown, viewImage: boolean, now = Date.now()) {
   if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) unavailable();
   const hash = createHash("sha256").update(token).digest("hex");
   const link = await firestore.collection(FILE_SHARE_LINKS).doc(hash).get();
@@ -196,16 +207,22 @@ export async function downloadFileShare(token: unknown, now = Date.now()) {
   if (source.objectKey !== data.objectKey) unavailable();
   const file = projectBucket.file(source.objectKey, { generation: data.generation });
   let contentLength: string;
+  let previewImage: boolean;
   try {
     const [metadata] = await file.getMetadata();
     if (String(metadata.generation) !== data.generation) unavailable();
     contentLength = String(metadata.size ?? "");
     if (!/^\d+$/.test(contentLength)) throw new Error("Unusable object size");
+    previewImage = viewImage && canPreviewImage(source, metadata);
   } catch (error) {
     if (error instanceof FileShareError) throw error;
     storageFailure(error);
   }
   // Preserve stored bytes (and their length) rather than automatically decompressing encoded objects.
   const stream = file.createReadStream({ decompress: false });
-  return { stream, contentLength, disposition: fileShareDisposition(source.fileName) };
+  const contentType = previewImage ? "image/jpeg" : "application/octet-stream";
+  const disposition = previewImage
+    ? fileShareDisposition(aestheticDownloadName(source.fileName, contentType), "inline")
+    : fileShareDisposition(source.fileName);
+  return { stream, contentLength, contentType, disposition };
 }
