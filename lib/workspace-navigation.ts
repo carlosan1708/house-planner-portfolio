@@ -113,3 +113,7 @@ export function workspacePathWithLanguage(href: string, language: "en" | "es"): 
   url.searchParams.set("lang", language);
   return `${url.pathname}${url.search}${url.hash}`;
 }
+
+export function budgetLineAnchor(lineId: string) {
+  return `budget-line-${encodeURIComponent(lineId)}`;
+}

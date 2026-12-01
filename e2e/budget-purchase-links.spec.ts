@@ -34,7 +34,7 @@ test.beforeAll(async () => {
       };
       return route?.section==='budget'
         ? <BudgetWorkspace mode="real" language="es" projectId="house" canEdit={role==='admin'||role==='editor'||role==='budget-only'} canReplace={false} isOwner={role==='admin'} canViewPurchases={role!=='restricted'&&role!=='budget-only'} onReplace={()=>{}} routeScope={route.budgetScope} onRouteScopeChange={changeScope}/>
-        : <ExpensesWorkspace mode="real" language="es" projectId="house" isOwner={role==='admin'||role==='editor'}/>;
+        : <ExpensesWorkspace mode="real" language="es" projectId="house" isOwner={role==='admin'||role==='editor'} canViewBudget={role!=='restricted'}/>;
     }
     createRoot(document.getElementById('root')).render(<FixtureApp/>);
   `, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, outfile: "budget-links.js", platform: "browser", define: { "process.env.NODE_ENV": '"production"' }, plugins: [{ name: "budget-links-leaves", setup(builder) {
@@ -130,6 +130,7 @@ async function fixtures(page: Page, options: { currency?: "USD" | "CRC"; payment
       return route.fulfill({ json: { purchases } });
     }
     if (path === "/api/expenses/documents") {
+      if (request.method() === "POST") return route.fulfill({ json: { id: "uploaded-floor-receipt" } });
       if (failDetailsRead) { failDetailsRead = false; return route.fulfill({ status: 503, json: { error: "No se pudieron cargar los comprobantes de prueba" } }); }
       return route.fulfill({ json: { documents, purchases } });
     }
@@ -179,6 +180,25 @@ async function fixtures(page: Page, options: { currency?: "USD" | "CRC"; payment
   return writes;
 }
 const scopedUrl = (extra = "") => `${address}/projects/house/expenses?budgetLine=${encodeURIComponent(line.id)}${extra}`;
+
+test("opens the exact payment, purchase and budget line from receipt links", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixtures(page, { paymentHistory: true });
+  await page.goto(scopedUrl("&expenseTab=documents"));
+  const receipt = page.locator(".document-card").filter({ has: page.getByRole("heading", { name: invoice.title, exact: true }) });
+  await receipt.getByRole("link", { name: /Pago · Abono de porcelanato/ }).click();
+  await expect(page.locator(".payment-item")).toHaveCount(1);
+  await expect(page.locator(".payment-item")).toContainText(floorPayment.payee);
+  await page.goBack();
+  await receipt.getByRole("link", { name: `Compra · ${purchase.title}` }).click();
+  await expect(page.locator(".purchase-card")).toHaveCount(1);
+  await expect(page.locator(".purchase-card")).toContainText(purchase.title);
+  await page.goBack();
+  await receipt.getByRole("link", { name: `Partida · ${line.item}` }).click();
+  const card = page.locator(".budget-line-card").filter({ hasText: line.item });
+  await expect(card).toBeFocused();
+  await expect(card).toBeInViewport();
+});
 
 test("shows the saved budget before a slow Google read and shares background refreshes", async ({ page }) => {
   const writes = await fixtures(page);
@@ -601,7 +621,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 360, height: 800
   });
 }
 
-test("registers the first payment beside Paid, reuses a receipt, and stays in Budget", async ({ page }) => {
+test("autosaves the first payment on upload, refreshes Paid, and stays in Budget", async ({ page }) => {
   const writes = await fixtures(page, { concurrentAmount: 250 });
   await page.goto(`${address}/projects/house/budget`);
   await expect(paidValue(page, unpaid.item)).toHaveText(crc(0));
@@ -615,10 +635,12 @@ test("registers the first payment beside Paid, reuses a receipt, and stays in Bu
   const receipt = dialog.getByRole("button", { name: invoice.title, exact: true });
   await expect(receipt).toContainText("reutilizable");
   await receipt.click(); await expect(receipt).toHaveAttribute("aria-pressed", "true");
-  await dialog.getByRole("button", { name: "Guardar pago", exact: true }).click();
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: "Comprobante del primer abono.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4"),
+  });
   await expect(dialog).toHaveCount(0);
   expect(paymentWrites(writes)).toHaveLength(1);
-  expect(paymentWrites(writes)[0]).toMatchObject({ budgetLineId: unpaid.id, amount: 2500, documentIds: [invoice.id], paymentKind: "partial" });
+  expect(paymentWrites(writes)[0]).toMatchObject({ budgetLineId: unpaid.id, amount: 2500, documentIds: [invoice.id, "uploaded-floor-receipt"], paymentKind: "partial" });
   await expect(paidValue(page, unpaid.item)).toHaveText(crc(2750));
   await expect(page).toHaveURL(`${address}/projects/house/budget`);
   expect(page.context().pages()).toHaveLength(1);
@@ -1172,9 +1194,9 @@ for (const viewport of [{ width: 320, height: 700 }, { width: 360, height: 800 }
       const dialog = page.getByRole("dialog", { name: "Pago", exact: true });
       await expect(dialog).toContainText(line.item);
       await page.screenshot({ path: testInfo.outputPath(`budget-payment-start-${viewport.width}.png`) });
-      await dialog.getByLabel("Aplicación al presupuesto", { exact: true }).selectOption("ledger");
       await dialog.locator('input[name="expense-payment-crc-amount"]').fill("2500");
       await dialog.locator('input[type="file"]').setInputFiles({ name: "Comprobante del nuevo abono.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6Kq0AAAAASUVORK5CYII=", "base64") });
+      await dialog.getByLabel("Aplicación al presupuesto", { exact: true }).selectOption("ledger");
       await expect(dialog).toContainText("Comprobante del nuevo abono.png");
       await dialog.getByRole("button", { name: "Elegir comprobantes existentes", exact: true }).click();
       await dialog.getByRole("button", { name: invoice.title, exact: true }).click();

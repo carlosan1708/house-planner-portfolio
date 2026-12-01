@@ -102,9 +102,9 @@ describe("independent receipts and real payments", () => {
     await click("Guardar pago", dialog()); expect(JSON.parse(String(mock.writes()[0][1]!.body))).toMatchObject({ amount: 600.7, paymentKind: "partial" });
   });
 
-  it("stages new uploads until save and reuses the uploaded receipt and payment mutation identity on retry", async () => {
-    const mock = api({ failSave: true }); await render(); await click("Registrar pago"); await value('input[name="expense-payment-crc-amount"]', "80"); await upload(dialog()); expect(mock.writes()).toHaveLength(0);
-    await click("Guardar pago", dialog()); expect(dialog().textContent).toContain("Temporal"); await click("Guardar pago", dialog());
+  it("automatically saves on upload and reuses the uploaded receipt and payment mutation identity on retry", async () => {
+    const mock = api({ failSave: true }); await render(); await click("Registrar pago"); await value('input[name="expense-payment-crc-amount"]', "80"); await upload(dialog());
+    expect(dialog().textContent).toContain("Temporal"); await click("Guardar pago", dialog());
     expect(mock.writes().filter(([url]) => url === "/api/expenses/documents")).toHaveLength(1);
     const attempts = mock.writes().filter(([url]) => url === "/api/expenses/payments").map(([, init]) => JSON.parse(String(init!.body)));
     expect(attempts).toHaveLength(2); expect(attempts[0].clientMutationId).toBe(attempts[1].clientMutationId); expect(attempts[1].documentIds).toEqual(["uploaded"]);

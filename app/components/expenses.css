@@ -947,3 +947,21 @@ details.paid-line {
 @media(max-width:650px){.expense-main-actions{width:100%}.expense-main-actions>button{flex:1}.payment-ledger>.section-heading{align-items:stretch;flex-direction:column}.payment-ledger>.section-heading input{width:100%}.receipt-payment-options>button{align-items:flex-start;flex-direction:column}.receipt-payment-form{max-height:94dvh}.receipt-payment-form>footer>.expense-primary{margin-left:auto}.expenses-page .expense-tabs{flex-wrap:wrap;width:100%;overflow:visible}.expenses-page .expense-tabs>button{flex:1 1 calc(50% - 4px)}.document-card>.expense-card-actions{grid-column:1/-1;display:flex!important;flex-wrap:wrap}.document-card>.expense-card-actions button{flex:1 1 auto}}
 
 .expense-summary-bar>div:first-child{flex:1;min-width:0}.expense-summary-bar>div:first-child>p{margin:0;color:#64748b;font-size:12px;line-height:1.5}.expense-summary-bar>.expense-total{flex:0 0 auto;max-width:100%;white-space:normal}.expense-summary-bar .expense-total span{overflow-wrap:anywhere}
+.expense-chip-row a {
+  max-width: 100%;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.expense-chip-row a:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+@media (pointer: coarse) {
+  .expense-chip-row a { min-height: 44px; }
+}
