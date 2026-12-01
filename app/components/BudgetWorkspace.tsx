@@ -16,7 +16,7 @@ import GoogleSheetsEditing from "./GoogleSheetsEditing";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BudgetLine, UniverWorkbook } from "@/lib/workbook";
 import type { UniverEditorHandle } from "./UniverEditor";
-import { buildWorkspacePath, type BudgetRouteScope } from "@/lib/workspace-navigation";
+import { budgetLineAnchor, buildWorkspacePath, type BudgetRouteScope } from "@/lib/workspace-navigation";
 
 type Language = "en" | "es";
 type Currency = "CRC" | "USD";
@@ -264,6 +264,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   const [paymentHistoryRevision, setPaymentHistoryRevision] = useState(0);
   const paymentHistoryData = useBudgetPayments({ enabled: mode === "real" && canViewPurchases, projectId, revision: paymentHistoryRevision });
   const [query, setQuery] = useState("");
+  const focusedLineAnchor = useRef("");
   const [group, setGroup] = useState<GroupKey>("chapter");
   const [editor, setEditor] = useState<UniverWorkbook | null>(null);
   const currency: Currency = mode === "demo" || (editor?.currency || payload?.currency) === "USD" ? "USD" : "CRC";
@@ -394,6 +395,25 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
     const displayed = mode === "demo" ? demoDisplayLine(line, language) : line;
     return `${displayed.chapter} ${displayed.item} ${displayed.type} ${displayed.subcategory} ${displayed.supplier} ${line.chapter} ${line.item}`.toLowerCase().includes(query.toLowerCase());
   }) || [], [payload, query, mode, language]);
+  useEffect(() => {
+    if (!payload || editor) return;
+    const focusLinkedLine = () => {
+      const anchor = window.location.hash.slice(1);
+      if (!anchor.startsWith("budget-line-")) {
+        focusedLineAnchor.current = "";
+        return;
+      }
+      if (focusedLineAnchor.current === anchor) return;
+      const card = document.getElementById(anchor);
+      if (!card) return;
+      focusedLineAnchor.current = anchor;
+      card.focus({ preventScroll: true });
+      card.scrollIntoView({ block: "center" });
+    };
+    focusLinkedLine();
+    window.addEventListener("hashchange", focusLinkedLine);
+    return () => window.removeEventListener("hashchange", focusLinkedLine);
+  }, [payload, editor]);
   const quoteTotal = useMemo(() => payload?.lines.reduce((sum, line) => sum + (line.outsideObjective ? 0 : line.quote), 0) || 0, [payload]);
   const displayedEditor = useMemo(() => editor && mode === "demo" ? demoEditorWorkbook(editor, editorScope, language) : editor, [editor, editorScope, mode, language]);
   const displayedSummaries = mode === "demo" && payload
@@ -917,7 +937,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
       <div className="budget-line-list">{filtered.map((line) => {
         const status = line.excess > 0 ? "over-objective" : "within";
         const displayed = mode === "demo" ? demoDisplayLine(line, language) : line;
-        return <div className="budget-line-card" key={line.id}>
+        return <div className="budget-line-card" id={budgetLineAnchor(line.id)} tabIndex={-1} key={line.id}>
           <div className="budget-line-card-heading">
             <button disabled={openingBlocked} aria-busy={categoryOpening(line[group] || "Unassigned")} onClick={() => void openEditor({ key: group, label: line[group] || "Unassigned" })}><b>{displayed.item}</b><small>{displayed.chapter} · {displayed.type} · {displayed.subcategory}</small>{categoryOpening(line[group] || "Unassigned") ? <small className="budget-opening-label"><BudgetSpinner />{t(language, "Opening…", "Abriendo…")}</small> : <small className={status}>{line.outsideObjective ? t(language, "Outside objective", "Fuera de objetivo") : status === "within" ? t(language, "Within objective", "Dentro del objetivo") : `${t(language, "Excess", "Exceso")} ${money(line.excess, language, currency)}`}</small>}</button>
             {renderPaymentHistory?.(line.id, displayed.item, true) || <BudgetPaidAmount amount={line.paid} item={displayed.item} language={language} currency={currency} showLabel />}

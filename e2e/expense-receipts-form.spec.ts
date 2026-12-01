@@ -2,12 +2,13 @@ import { expect, test, type Page } from "@playwright/test";
 import { build } from "esbuild";
 import { createServer, type Server } from "node:http";
 import { readFile } from "node:fs/promises";
+import type { ExpenseDocumentRecord } from "../lib/expense-records";
 
 // Browser coverage uses the real component with isolated in-memory API data.
 let server: Server, address: string;
 const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2S8AAAAASUVORK5CYII=", "base64");
 const media = { id: "file", name: "Factura.jpg", contentType: "image/jpeg", size: 100, createdAt: "2026-10-15", isImage: true, thumbnailUrl: "/api/files?id=file", previewUrl: "/api/files?id=file" };
-const receipt = { id: "receipt-1", title: "Factura compartida", documentType: "invoice", documentDate: "", vendor: "Tienda", reference: "", notes: "", amount: null, currency: "CRC", purchaseId: null, purchaseTitle: "", budgetLineIds: [], budgetLines: [], budgetLineId: null, budgetLineLabel: "", files: [media], createdAt: "", updatedAt: "" };
+const receipt: ExpenseDocumentRecord = { id: "receipt-1", title: "Factura compartida", documentType: "invoice", documentDate: "", vendor: "Tienda", reference: "", notes: "", amount: null, currency: "CRC", purchaseId: null, purchaseTitle: "", budgetLineIds: [], budgetLines: [], budgetLineId: null, budgetLineLabel: "", files: [media], createdAt: "", updatedAt: "" };
 const purchase = { id: "purchase", title: "Materiales para pisos", purchaseDate: "", vendor: "Tienda", reference: "", notes: "", amount: 1000, currency: "CRC", budgetLineId: null, budgetLineLabel: "", coverPhotoId: null, photos: [], documentCount: 0, createdAt: "", updatedAt: "" };
 const payment = { id: "old-payment", budgetLineId: null, budgetLineLabel: "", purchaseId: "purchase", amount: 400, paymentDate: "2026-10-15", payee: "Primer abono", reference: "", notes: "", documentId: null, documentTitle: "", documentType: null, documentIds: [] as string[], accountingMode: "ledger", paymentKind: "partial", createdAt: "", updatedAt: "" };
 
@@ -20,9 +21,11 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { if (server) await new Promise<void>((done) => server.close(() => done())); });
 
-async function mockApi(page: Page, agreedTotal = 1000, options: { paymentsModelVersion?: 2; excelImport?: boolean; history?: boolean } = {}) {
+async function mockApi(page: Page, agreedTotal = 1000, options: { paymentsModelVersion?: 2; excelImport?: boolean; history?: boolean; linkedAmounts?: boolean } = {}) {
   const calls: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
-  let payments: Array<Omit<typeof payment, "budgetLineId" | "purchaseId"> & { budgetLineId: string | null; purchaseId: string | null }> = [structuredClone(payment)];
+  let payments: Array<Omit<typeof payment, "budgetLineId" | "purchaseId" | "documentId"> & {
+    budgetLineId: string | null; purchaseId: string | null; documentId: string | null; currency?: "CRC" | "USD";
+  }> = [structuredClone(payment)];
   let documents = Array.from({ length: 18 }, (_, index) => ({ ...receipt, id: `receipt-${index + 1}`, title: index ? `Comprobante de materiales con nombre largo ${index + 1}` : receipt.title }));
   if (options.excelImport) Object.assign(payments[0], { source: "excel-import", accountingMode: "historical-detail", budgetLineId: "import-line", purchaseId: null, payee: "", paymentDate: "", documentIds: [receipt.id] });
   if (options.history) payments = [
@@ -31,6 +34,14 @@ async function mockApi(page: Page, agreedTotal = 1000, options: { paymentsModelV
     { ...payment, id: "history-c", amount: 200, paymentDate: "2026-09-20", payee: "Instalaciones" },
     { ...payment, id: "history-d", amount: 200, paymentDate: "2026-08-23", payee: "Visualización" },
   ].map((item) => ({ ...item, budgetLineId: "import-line", budgetLineLabel: "Servicios de diseño", purchaseId: null, accountingMode: "historical-detail", documentIds: [receipt.id] }));
+  if (options.linkedAmounts) {
+    payments = [
+      { ...payment, id: "lower", amount: 125.5, documentId: receipt.id },
+      { ...payment, id: "higher", amount: 900.75, documentIds: [receipt.id] },
+      { ...payment, id: "usd", amount: 2000, documentIds: [receipt.id], currency: "USD" },
+    ];
+    documents[1] = { ...documents[1], amount: 1000 };
+  }
   await page.route("**/api/**", async (route) => {
     const request = route.request(), path = new URL(request.url()).pathname;
     if (path === "/api/files") return route.fulfill({ contentType: "image/png", body: image });
@@ -88,20 +99,57 @@ test("keeps imported v2 payments visible and edits or deletes the same record fr
 });
 
 for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }, { width: 844, height: 390 }]) {
-  test(`selects photos and stages new receipts with one unassigned payment at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
+  test(`selects receipts and autosaves an unassigned payment on upload at ${viewport.width}x${viewport.height}`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport); const calls = await mockApi(page); await page.goto(address);
     await page.getByRole("button", { name: "Registrar pago", exact: true }).first().click(); const dialog = page.getByRole("dialog", { name: "Pago", exact: true });
     await dialog.locator('input[name="expense-payment-crc-amount"]').fill("250"); await dialog.getByRole("button", { name: "Elegir comprobantes existentes", exact: true }).click();
     const photo = dialog.getByRole("button", { name: receipt.title, exact: true }); await photo.click(); await expect(photo).toHaveAttribute("aria-pressed", "true"); await expect(photo.locator("img")).toHaveAttribute("src", media.thumbnailUrl);
-    await dialog.locator('input[type="file"]').setInputFiles({ name: "Comprobante nuevo.png", mimeType: "image/png", buffer: image }); expect(calls).toEqual([]);
+    expect(calls).toEqual([]);
     const fields = dialog.locator(".expense-form-fields"); await fields.evaluate((element) => { element.scrollTop = element.scrollHeight; }); await dialog.locator(".expense-receipt-picker-grid").evaluate((element) => { element.scrollTop = element.scrollHeight; });
     const save = dialog.getByRole("button", { name: "Guardar pago", exact: true }); await expect(save).toBeInViewport(); await expect(dialog.getByRole("button", { name: "Cancelar", exact: true })).toBeInViewport();
     expect(await dialog.locator(".expense-form").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true); await assertNoOverflow(page);
-    await page.screenshot({ path: testInfo.outputPath(`payment-receipts-${viewport.width}.png`), fullPage: true }); await save.click(); await expect(dialog).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath(`payment-receipts-${viewport.width}.png`), fullPage: true });
+    await dialog.locator('input[type="file"]').setInputFiles({ name: "Comprobante nuevo.png", mimeType: "image/png", buffer: image }); await expect(dialog).toHaveCount(0);
     const paymentCalls = calls.filter((call) => call.path === "/api/expenses/payments"); expect(paymentCalls).toHaveLength(1); expect(paymentCalls[0].body).toMatchObject({ amount: 250, budgetLineId: null, purchaseId: null, documentIds: [receipt.id, "uploaded"] }); expect(calls.filter((call) => call.path === "/api/expenses/documents")).toHaveLength(1);
     await expect(page.locator(".payment-ledger")).toContainText("Comprobante nuevo.png"); await assertNoOverflow(page);
+    const saved = page.locator(".payment-item").filter({ hasText: "Comprobante nuevo.png" });
+    await saved.getByRole("button", { name: "Editar", exact: true }).click();
+    await dialog.locator('input[name="expense-payment-crc-amount"]').fill("275");
+    await dialog.getByRole("button", { name: "Guardar pago", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(calls.at(-1)).toMatchObject({ method: "PATCH", body: { id: "new-payment", amount: 275, documentIds: [receipt.id, "uploaded"] } });
   });
 }
+
+test("searches linked amounts, suggests the highest same-currency amount, and saves the user's edit", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const calls = await mockApi(page, 1000, { linkedAmounts: true });
+  await page.goto(address);
+  await page.getByRole("button", { name: "Registrar pago", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Pago", exact: true });
+  const amount = dialog.locator('input[name="expense-payment-crc-amount"]');
+  await dialog.getByRole("button", { name: "Elegir comprobantes existentes", exact: true }).click();
+  const search = dialog.getByLabel("Buscar comprobantes", { exact: true });
+  const linked = dialog.getByRole("button", { name: receipt.title, exact: true });
+  await search.fill("₡125,50");
+  await expect(dialog.locator(".expense-receipt-picker-grid li")).toHaveCount(1);
+  await expect(linked).toContainText("900,75");
+  await linked.click();
+  await expect(amount).toHaveValue("900.75");
+  await search.fill("1,000");
+  const other = dialog.getByRole("button", { name: "Comprobante de materiales con nombre largo 2", exact: true });
+  await other.click();
+  await expect(amount).toHaveValue("1000");
+  await other.click();
+  await expect(amount).toHaveValue("900.75");
+  await amount.fill("875.25");
+  await other.click();
+  await expect(amount).toHaveValue("875.25");
+  await dialog.getByRole("button", { name: "Guardar pago", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].body).toMatchObject({ amount: 875.25, documentIds: [receipt.id, "receipt-2"] });
+});
 
 test("uploads without a payment and links the pending receipt to an existing unassigned payment", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 }); const calls = await mockApi(page); await page.goto(address); await page.getByRole("button", { name: "Subir comprobantes", exact: true }).click();

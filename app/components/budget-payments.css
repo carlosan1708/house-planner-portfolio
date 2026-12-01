@@ -18,3 +18,4 @@
 
 .payment-budget-context { display: grid; gap: 6px; padding: 14px; border: 1px solid #bfdbfe; border-radius: 10px; background: #eff6ff; color: #1e3a8a; overflow-wrap: anywhere; }
 .payment-budget-context small { color: #475569; }
+.budget-line-card:focus { outline: 2px solid #2563eb; outline-offset: 2px; }

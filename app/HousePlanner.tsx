@@ -2556,7 +2556,7 @@ export default function HousePlanner({
             <QuotesWorkspace language={language} mode={mode} canEdit={user.role !== "viewer"} allowChat={!user.readOnlyLink} />
           )}
           {!loading && !error && workspaceAvailable && visibleActive === "expenses" && hasTabAccess("expenses") && (
-            <ExpensesWorkspace key={`expenses-${captureVersion}`} projectId={user.projectId} mode={mode} language={language} isOwner={user.role === "admin" || user.role === "editor"} />
+            <ExpensesWorkspace key={`expenses-${captureVersion}`} projectId={user.projectId} mode={mode} language={language} isOwner={user.role === "admin" || user.role === "editor"} canViewBudget={hasTabAccess("budget")} />
           )}
           {!loading && !error && workspaceAvailable && visibleActive === "documents" && documentFolderUnavailable && <EmptyState title={t(language, "Folder unavailable", "Carpeta no disponible")} body={t(language, "This folder no longer exists or your current permissions do not include it.", "Esta carpeta ya no existe o tus permisos actuales no incluyen acceso a ella.")} action={<button className="secondary-button" onClick={() => setSelectedFolder("root")}>{t(language, "Open documents", "Abrir documentos")}</button>} />}
           {!loading && !error && workspaceAvailable && visibleActive === "documents" && !documentFolderUnavailable && hasTabAccess("documents") && (
