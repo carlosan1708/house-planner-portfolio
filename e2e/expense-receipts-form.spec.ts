@@ -297,7 +297,7 @@ test("searches linked amounts, suggests the highest same-currency amount, and sa
   await page.setViewportSize({ width: 390, height: 844 });
   const calls = await mockApi(page, 1000, { linkedAmounts: true });
   await page.goto(address);
-  await page.getByRole("button", { name: "Registrar pago", exact: true }).click();
+  await page.locator(".expenses-page header").getByRole("button", { name: "Registrar pago", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Pago", exact: true });
   const amount = dialog.locator('input[name="expense-payment-crc-amount"]');
   await dialog.getByRole("button", { name: "Elegir comprobantes existentes", exact: true }).click();
