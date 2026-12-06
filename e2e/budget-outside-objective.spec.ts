@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 test("shows the small outside-objective summary and explicit purchase option on desktop and mobile", async ({ page }) => {
   await page.goto("/?mode=demo");
-  await page.getByRole("button", { name: /Budget|Presupuesto/, exact: true }).click();
+  await page.getByRole("navigation", { name: "Project sections" }).getByRole("button", { name: /Budget|Presupuesto/ }).click();
   const summary = page.locator(".budget-outside-objective");
   await expect(summary).toContainText("Outside objective");
   await expect(summary).toContainText("0");
@@ -12,7 +12,7 @@ test("shows the small outside-objective summary and explicit purchase option on 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: "test-results/budget-outside-mobile.png", fullPage: true });
   await page.locator(".mobile-workspace-nav").getByRole("button", { name: /Sections|Secciones/, exact: true }).click();
-  await page.getByRole("dialog", { name: /Sections|Secciones/, exact: true }).getByRole("button", { name: /Purchases\/Expenses|Compras\/Gastos/ }).click();
+  await page.getByRole("dialog", { name: /Sections|Secciones/, exact: true }).getByRole("button", { name: /Inventory|Inventario/ }).click();
   await page.getByRole("button", { name: /New purchase|Nueva compra/ }).click();
   const picker = page.locator(".expense-form").getByLabel(/Budget line \(optional\)|Partida \(opcional\)/);
   await expect(picker).toHaveValue("");
@@ -22,7 +22,7 @@ test("shows the small outside-objective summary and explicit purchase option on 
 
 test("marks a budget item visibly and moves paid amounts out of the main metrics without losing objective amounts", async ({ page }) => {
   await page.goto("/?mode=demo");
-  await page.getByRole("button", { name: /Budget|Presupuesto/, exact: true }).click();
+  await page.getByRole("navigation", { name: "Project sections" }).getByRole("button", { name: /Budget|Presupuesto/ }).click();
   await page.locator(".budget-line-list button").filter({ hasText: "Concrete and reinforcement" }).click();
   const toggle = page.getByRole("checkbox", { name: "Concrete and reinforcement Outside objective", exact: true });
   await expect(toggle).toBeVisible();

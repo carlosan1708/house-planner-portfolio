@@ -610,7 +610,7 @@
   }
 }
 
-/* Simplified Compras/Gastos hierarchy */
+/* Expenses and registered purchases */
 .expense-summary-bar {
   display: flex;
   align-items: center;

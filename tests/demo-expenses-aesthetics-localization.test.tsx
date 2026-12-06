@@ -11,13 +11,13 @@ import type { BudgetLine } from "@/lib/workbook";
 import type { PurchaseRecord } from "@/lib/expense-records";
 let root: Root, host: HTMLDivElement;
 let language: "en" | "es";
-let workspace: "expenses" | "aesthetics";
+let workspace: "expenses" | "inventory" | "aesthetics";
 let mode: "demo" | "real";
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host); window.history.replaceState({}, "", "/"); language = "en"; mode = "demo"; vi.stubGlobal("fetch", vi.fn()); });
 afterEach(() => { act(() => root.unmount()); vi.unstubAllGlobals(); document.body.innerHTML = ""; window.history.replaceState({}, "", "/"); });
 async function render(nextLanguage: "en" | "es" = language) {
   language = nextLanguage;
-  await act(async () => { root.render(workspace === "expenses" ? createElement(ExpensesWorkspace, { mode, language, isOwner: true }) : createElement(AestheticsWorkspace, { mode, language, canEdit: true })); });
+  await act(async () => { root.render(workspace !== "aesthetics" ? createElement(ExpensesWorkspace, { mode, language, isOwner: true, renderInventoryProducts: workspace === "inventory" ? () => null : undefined }) : createElement(AestheticsWorkspace, { mode, language, canEdit: true })); });
 }
 function button(text: string, within: ParentNode = host) { const found = [...within.querySelectorAll("button")].find((item) => item.textContent?.includes(text) || item.getAttribute("aria-label") === text); if (!found) throw new Error(`Missing button: ${text}`); return found; }
 async function click(text: string, within: ParentNode = host) { await act(async () => { button(text, within).click(); }); }
@@ -33,9 +33,9 @@ describe("demo expense and aesthetics language projection", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith("/documents") ? { documents: [], purchases: [] } : url.endsWith("/purchases") ? { purchases: [] } : url.endsWith("/payments") ? { payments: [], completedLineIds: [] } : { currency: "USD", expenses: deriveExpensesFromBudgetLines([line]), budgetLines: [line], summary: { total: line.paid } }))));
     await render();
     await vi.waitFor(() => expect(host.querySelector(".expense-total strong")?.textContent).toBe("$1,250.25"));
-    await click("New purchase");
+    workspace = "inventory"; await render(); await click("New purchase");
     expect(host.querySelector<HTMLSelectElement>('[role="dialog"] .form-pair select')!.value).toBe("USD");
-    await click("Close purchase", host.querySelector('[role="dialog"]')!); await click("Record payment");
+    await click("Close purchase", host.querySelector('[role="dialog"]')!); workspace = "expenses"; await render(); await click("Record payment");
     const dialog = host.querySelector('[role="dialog"]')!;
     const amount = dialog.querySelector<HTMLInputElement>('input[name="expense-payment-usd-amount"]')!;
     expect(amount.inputMode).toBe("decimal"); await input(amount, "12.75");
@@ -46,6 +46,7 @@ describe("demo expense and aesthetics language projection", () => {
   it("uses coherent USD demo totals, payments and purchase balances in both languages", async () => {
     workspace = "expenses"; await render();
     expect(host.querySelector(".expense-total strong")?.textContent).toBe("$1,250.00");
+    workspace = "inventory"; await render();
     const purchase = host.querySelector(".purchase-card")!;
     expect(purchase.querySelector("strong")?.textContent).toBe("$395.00");
     expect(purchase.textContent).toContain("Pending: $200.00");
@@ -66,7 +67,7 @@ describe("demo expense and aesthetics language projection", () => {
     expect(amount.value).toBe("125.75");
     expect(dialog.querySelector(".payment-amount-field b")?.textContent).toBe("USD");
     expect(dialog.querySelector(".payment-amount-field strong")?.textContent).toContain(new Intl.NumberFormat("es-CR", { style: "currency", currency: "USD" }).format(125.75));
-    await click("Cancelar", dialog); await render("en");
+    await click("Cancelar", dialog); workspace = "expenses"; await render("en");
     await click("Documents", host.querySelector(".expense-tabs")!);
     expect(host.querySelector(".document-card strong")?.textContent).toBe("$395.00");
     await click("Link to payment", host.querySelector(".document-card")!);
@@ -81,7 +82,7 @@ describe("demo expense and aesthetics language projection", () => {
   });
 
   it("defaults new demo purchases to USD and preserves explicit currency choices across language switches", async () => {
-    workspace = "expenses"; await render(); await click("New purchase");
+    workspace = "inventory"; await render(); await click("New purchase");
     const dialog = host.querySelector('[role="dialog"]')!;
     const currency = [...dialog.querySelectorAll("select")].find((item) => [...item.options].some((option) => option.value === "USD"))!;
     expect(currency.value).toBe("USD");
@@ -100,9 +101,10 @@ describe("demo expense and aesthetics language projection", () => {
     const request = vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith("/documents") ? { documents: [], purchases: [] } : url.endsWith("/purchases") ? { purchases: [purchase, usdPurchase] } : url.endsWith("/payments") ? { payments: [], completedLineIds: [] } : { expenses: deriveExpensesFromBudgetLines([line]), budgetLines: [line], summary: { total: line.paid } })));
     vi.stubGlobal("fetch", request); await render();
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 35)); });
-    await vi.waitFor(() => expect(host.querySelectorAll(".purchase-card")).toHaveLength(2));
     const crc = (value: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "CRC", maximumFractionDigits: 0 }).format(value);
     expect(host.querySelector(".expense-total strong")?.textContent).toBe(crc(1250000));
+    workspace = "inventory"; await render();
+    await vi.waitFor(() => expect(host.querySelectorAll(".purchase-card")).toHaveLength(2));
     const cards = host.querySelectorAll(".purchase-card");
     expect(cards[0].textContent).toContain(`Pending: ${crc(395000)}`);
     expect(button("Record installment", cards[1]).disabled).toBe(true);
@@ -111,7 +113,7 @@ describe("demo expense and aesthetics language projection", () => {
     await click("Close purchase", host.querySelector('[role="dialog"]')!); await click("New purchase");
     const newCurrency = host.querySelector<HTMLSelectElement>('[role="dialog"] .form-pair select')!;
     expect(newCurrency.value).toBe("CRC"); await choose(newCurrency, "USD"); await render("es"); await render("en"); expect(newCurrency.value).toBe("USD");
-    await click("Close purchase", host.querySelector('[role="dialog"]')!); await click("Record payment");
+    await click("Close purchase", host.querySelector('[role="dialog"]')!); workspace = "expenses"; await render(); await click("Record payment");
     const dialog = host.querySelector('[role="dialog"]')!;
     const amount = dialog.querySelector<HTMLInputElement>('input[name="expense-payment-crc-amount"]')!;
     expect(dialog.querySelector(".payment-amount-field b")?.textContent).toBe("CRC");
@@ -132,10 +134,11 @@ describe("demo expense and aesthetics language projection", () => {
   });
 
   it("localizes expense seeds and document enum labels while keeping filter IDs and paid chapter selection", async () => {
-    workspace = "expenses"; await render();
+    workspace = "inventory"; await render();
     expect(host.querySelector(".purchase-card h3")?.textContent).toBe("Kitchen faucet");
     expect(host.querySelector(".purchase-card")?.textContent).toContain("Demo Store");
     expect(host.querySelector(".purchase-card")?.textContent).toContain("2026-09-12");
+    workspace = "expenses"; await render();
     await click("Documents", host.querySelector(".expense-tabs")!);
     expect(host.querySelector(".document-card h3")?.textContent).toBe("Faucet invoice");
     expect(host.querySelector(".document-type")?.textContent).toBe("Invoice");
@@ -153,7 +156,7 @@ describe("demo expense and aesthetics language projection", () => {
   });
 
   it("keeps open expense drafts, numeric/date values and custom text including text matching another seed language", async () => {
-    workspace = "expenses"; await render(); await click("Edit", host.querySelector(".purchase-card")!);
+    workspace = "inventory"; await render(); await click("Edit", host.querySelector(".purchase-card")!);
     const dialog = host.querySelector('[role="dialog"]')!;
     const title = field("Description", dialog), amount = field("Amount", dialog), date = dialog.querySelector<HTMLInputElement>('input[type="date"]')!;
     expect(title.value).toBe("Kitchen faucet");

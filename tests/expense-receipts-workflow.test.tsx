@@ -51,7 +51,7 @@ function api(options: { failSave?: boolean; failDelete?: boolean; paymentsModelV
   vi.stubGlobal("fetch", request);
   return { request, writes: () => request.mock.calls.filter(([, init]) => init?.method), payments: () => payments };
 }
-async function render(owner = true) { await act(async () => root.render(createElement(ExpensesWorkspace, { mode: "real", language: "es", isOwner: owner }))); await act(async () => { await new Promise((resolve) => setTimeout(resolve, 35)); }); }
+async function render(owner = true, inventory = false) { await act(async () => root.render(createElement(ExpensesWorkspace, { mode: "real", language: "es", isOwner: owner, renderInventoryProducts: inventory ? () => null : undefined }))); await act(async () => { await new Promise((resolve) => setTimeout(resolve, 35)); }); }
 async function renderEmbedded(options: { onPaymentClose?: () => void; onPaymentSaved?: (payment: { budgetLineId: string; amount: number }) => void | Promise<void>; owner?: boolean; paymentId?: string; paymentsModelVersion?: number } = {}) {
   const { owner = true, paymentId, paymentsModelVersion, ...callbacks } = options;
   await act(async () => root.render(createElement(ExpensesWorkspace, { mode: "real", language: "es", isOwner: owner, paymentContext: { budgetLineId: budgetLine.id, item: budgetLine.item, paymentId, paymentsModelVersion }, ...callbacks })));
@@ -92,12 +92,12 @@ describe("independent receipts and real payments", () => {
   });
 
   it("prefills a settlement from its own agreed total and previous payments", async () => {
-    const mock = api(); await render(); await click("Pagar saldo"); expect(dialog().querySelector<HTMLInputElement>('input[name="expense-payment-crc-amount"]')?.value).toBe("600");
+    const mock = api(); await render(true, true); await click("Pagar saldo"); expect(dialog().querySelector<HTMLInputElement>('input[name="expense-payment-crc-amount"]')?.value).toBe("600");
     await click("Guardar pago", dialog()); expect(JSON.parse(String(mock.writes()[0][1]!.body))).toMatchObject({ purchaseId: purchase.id, budgetLineId: null, amount: 600, paymentKind: "settlement" });
   });
 
   it("preserves decimal CRC balances rather than multiplying their digits", async () => {
-    const mock = api({ purchaseAmount: 1000.75 }); await render(); await click("Pagar saldo"); expect(dialog().querySelector<HTMLInputElement>('input[name="expense-payment-crc-amount"]')?.value).toBe("600.75");
+    const mock = api({ purchaseAmount: 1000.75 }); await render(true, true); await click("Pagar saldo"); expect(dialog().querySelector<HTMLInputElement>('input[name="expense-payment-crc-amount"]')?.value).toBe("600.75");
     await value('input[name="expense-payment-crc-amount"]', "600.70");
     await click("Guardar pago", dialog()); expect(JSON.parse(String(mock.writes()[0][1]!.body))).toMatchObject({ amount: 600.7, paymentKind: "partial" });
   });

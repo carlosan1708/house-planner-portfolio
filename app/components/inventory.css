@@ -10,21 +10,9 @@
   gap: 12px;
 }
 
-.inventory-toolbar label {
-  display: grid;
-  gap: 4px;
-  flex: 1 1 220px;
-  max-width: 420px;
-  min-width: 0;
-  font-size: 13px;
-}
-
-.inventory-toolbar input {
-  width: 100%;
-  min-height: 44px;
-  padding: 8px 12px;
-  border: 1px solid #cbd5e1;
-  border-radius: 9px;
+.inventory-section-title {
+  margin: 0 0 10px;
+  font-size: 17px;
 }
 
 .inventory-products {
