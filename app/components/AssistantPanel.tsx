@@ -31,6 +31,7 @@ const stageLabels = {
   thinking: ["Starting your request…", "Iniciando la consulta…"],
   answering: ["Preparing an answer…", "Preparando la respuesta…"],
   documents: ["Searching documents and receipts…", "Buscando en documentos y comprobantes…"],
+  inventory: ["Searching Inventory…", "Buscando en Inventario…"],
   notes: ["Searching project notes…", "Buscando en las notas del proyecto…"],
   budget: ["Checking the budget…", "Consultando el presupuesto…"],
   proposal: ["Preparing a budget proposal…", "Preparando una propuesta de presupuesto…"],
@@ -115,8 +116,9 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     tr(language, "Find the interior doors budget line", "Busca la partida de puertas interiores"),
     tr(language, "How much budget remains?", "¿Cuánto presupuesto queda?"),
     tr(language, "Summarize the contract change rules", "Resume las reglas de cambios del contrato"),
+    ...(canExpenses ? [tr(language, "Are there lights in Inventory?", "¿Hay lámparas en Inventario?")] : []),
     ...(canNotes ? [tr(language, "What information is saved in the project notes?", "¿Qué información hay guardada en las notas del proyecto?")] : []),
-  ], [language, canNotes, canBudget, mode]);
+  ], [language, canNotes, canBudget, canExpenses, mode]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -404,7 +406,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
             <span>{message.role === "assistant" ? "✦" : tr(language, "You", "Tú")}</span>
             <div>
               {message.text ? (message.role === "assistant"
-                ? <AssistantAnswer text={formatAssistantActionFeedback(message.text, language)} citations={message.citations || []} />
+                ? <AssistantAnswer text={formatAssistantActionFeedback(message.text, language)} />
                 : <p>{message.text}</p>) : message.role === "assistant" && stage && <p className="assistant-progress">
                 <span className="assistant-progress-spinner" aria-hidden="true" />
                 {tr(language, ...stageLabels[stage])}

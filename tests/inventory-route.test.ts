@@ -72,7 +72,8 @@ vi.mock("@/lib/rag-sources", async (importOriginal) => ({
 import { DELETE, GET, PATCH, POST } from "@/app/api/inventory/route";
 import { DELETE as deletePhoto, GET as getPhoto, POST as addPhotos } from "@/app/api/inventory/photos/route";
 import { inventoryPhotosUrl, type InventoryReceipt, type InventoryPhoto } from "@/lib/inventory";
-import { DOCUMENTS, EXPENSE_DOCUMENTS, projectStoragePrefix } from "@/lib/project";
+import { DEFAULT_FOLDER_ACCESS, DEFAULT_MEMBER_PERMISSIONS, DOCUMENTS, EXPENSE_DOCUMENTS, PURCHASES, projectStoragePrefix, type MemberRecord } from "@/lib/project";
+import { appToolDeclarations, appView, readAppTool } from "@/lib/assistant-app-tools";
 
 const projectId = "synthetic-project";
 const receiptKey = `${EXPENSE_DOCUMENTS}/receipt`;
@@ -178,6 +179,43 @@ it("lets AI classify new receipt rows using only valid project budget choices", 
   expect(modelRequest.contents[0].parts[1].text).toContain("Muebles de baño");
   expect(modelRequest.contents[0].parts[1].text).not.toContain('"id":"cabinet"');
   expect((await inventory())[0].products.map((item) => item.budgetLineId)).toEqual(["tile", null, "cabinet"]);
+});
+
+it("searches named Inventory products and registered purchases within the current authorized project", async () => {
+  const viewer: MemberRecord = {
+    uid: "fixture-viewer", name: "Viewer", email: "viewer@example.test", projectId, projectName: "Fixture",
+    role: "viewer", status: "approved", isPersonal: false, projectMembershipVerified: true,
+    permissions: { ...DEFAULT_MEMBER_PERMISSIONS, expenses: true }, folderAccess: DEFAULT_FOLDER_ACCESS,
+  };
+  const thread = {} as FirebaseFirestore.DocumentReference;
+  const product = { ...result.products[0], name: "Lámpara de techo", sku: "LED-20" };
+  const inventory = { vendor: "Proveedor", reference: "F-19", date: "2026-10-15", products: [product] };
+  mocks.records.get(receiptKey)!.inventory = inventory;
+  mocks.records.set(`${EXPENSE_DOCUMENTS}/other-project`, { projectId: "different", inventory });
+  mocks.records.set(`${EXPENSE_DOCUMENTS}/deleted`, { projectId, deletedAt: true, inventory });
+  mocks.records.set(`${PURCHASES}/registered`, { projectId, title: "Lámpara de mesa", amount: 1200, currency: "CRC" });
+  mocks.records.set(`${PURCHASES}/void`, { projectId, title: "Lámpara anulada", status: "void" });
+  const file = mocks.records.get(fileKey)!;
+  delete file.expenseDocumentId;
+  delete file.mediaRole;
+  file.inventory = { ...inventory, products: [{ ...product, name: "Lámpara del contenedor" }] };
+  mocks.records.set(`${DOCUMENTS}/encrypted`, { ...file, encrypted: true });
+  const lookup = (query: string, actor = viewer) => readAppTool(actor, thread, [], "findInventoryProducts", { query, projectId: "different" });
+  expect(appToolDeclarations.some((tool) => tool.name === "findInventoryProducts")).toBe(true);
+  expect(await lookup("lampara")).toMatchObject({ count: 3, matches: [
+    { kind: "registeredPurchase", name: "Lámpara de mesa", agreedAmount: 1200 },
+    { kind: "receiptProduct", name: "Lámpara de techo", quantity: 2.5, unitPrice: 100 },
+    { kind: "receiptProduct", name: "Lámpara del contenedor" },
+  ] });
+  const match = await lookup("led20");
+  expect(match).toMatchObject({ count: 2 });
+  expect(await lookup("lamparas de techo")).toMatchObject({ count: 1 });
+  expect(JSON.stringify(match)).not.toContain('"href"');
+  expect(await lookup("sin coincidencia")).toEqual({ count: 0, matches: [] });
+  expect(await lookup(" ")).toEqual({ error: "inventory_query_required" });
+  expect(await lookup("lámpara", { ...viewer, permissions: { ...viewer.permissions, expenses: false } })).toEqual({ error: "expenses_access_required" });
+  expect(await lookup("lámpara", { ...viewer, projectMembershipVerified: false, accessLinkId: "shared-link" })).toEqual({ error: "project_access_required" });
+  expect(await appView(viewer, { section: "inventory" })).toMatchObject({ href: `/projects/${projectId}/inventory` });
 });
 
 it("imports the receipt once, lists its normalized products, and removes them without deleting the source", async () => {

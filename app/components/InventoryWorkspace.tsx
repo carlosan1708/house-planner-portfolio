@@ -5,11 +5,14 @@ import { readJsonResponse } from "@/lib/api-client";
 import { inventoryGroups, inventoryPhotosUrl, type InventoryBudgetLine, type InventoryPhoto, type InventoryReceipt } from "@/lib/inventory";
 import { buildWorkspacePath, workspacePathWithLanguage } from "@/lib/workspace-navigation";
 import ExpensesWorkspace from "./ExpensesWorkspace";
+import InventoryFolders, { InventoryFolderItems } from "./InventoryFolders";
 import InventoryProductPhotos from "./InventoryProductPhotos";
 import "./inventory.css";
 
 type InventoryData = { receipts: InventoryReceipt[]; budgetLines?: InventoryBudgetLine[] };
 type State = InventoryData | { error: true };
+type ProductRow = { receipt: InventoryReceipt; product: InventoryReceipt["products"][number]; index: number };
+const searchable = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 type InventoryProps = {
   projectId: string; mode: "demo" | "real"; language: "en" | "es"; canUpload: boolean;
@@ -100,25 +103,18 @@ function ReceiptInventoryProducts({ projectId, mode, language, canUpload, query,
   const lines = state.budgetLines || [];
   const sortLines = [...lines].sort((a, b) => a.chapter.localeCompare(b.chapter, locale) || a.item.localeCompare(b.item, locale));
   const lineById = new Map(lines.map((line) => [line.id, line]));
-  const search = query.trim().toLocaleLowerCase(locale);
+  const search = searchable(query.trim());
   const receipts = receiptId ? state.receipts.filter((receipt) => receipt.id === receiptId) : state.receipts;
   const rows = receipts.flatMap((receipt) => receipt.products.flatMap((product, index) => {
     const line = product.budgetLineId ? lineById.get(product.budgetLineId) : undefined;
-    return [product.name, product.sku, receipt.vendor, receipt.reference, receipt.title, line?.item || "", line?.chapter || ""].some((value) => value.toLocaleLowerCase(locale).includes(search))
+    return [product.name, product.sku, receipt.vendor, receipt.reference, receipt.title, line?.item || "", line?.chapter || ""].some((value) => searchable(value).includes(search))
       ? [{ receipt, product, index }] : [];
   }));
   const groups = inventoryGroups(rows, ({ product }) => product.budgetLineId || null, lines, locale);
   const visibleGroups = groups.filter(({ line }) => (!budgetLineId || line?.id === budgetLineId) &&
     (linkedFilter === "all" || (linkedFilter === "linked") === Boolean(line)));
   const noPartida = tr("No budget line", "Sin partida");
-
-  return <section className="inventory-workspace" aria-label={tr("Purchased products", "Productos comprados")}>
-    <h2 className="inventory-section-title">{receiptId ? tr("Products from this receipt", "Productos de este comprobante") : tr("Products from receipts", "Productos de comprobantes")}</h2>
-    {receiptId && receipts[0] && <p className="inventory-receipt-title">{receipts[0].title}</p>}
-    {error && <p role="alert" className="warning-banner">{error}</p>}
-    {visibleGroups.length ? visibleGroups.map(({ line, items }) => <section key={line?.id || "unassigned"} className="inventory-group">
-      {lines.length > 0 && <h3>{line?.item || noPartida} <small>{items.length}</small></h3>}
-      <ul className="inventory-products">{items.map(({ receipt, product, index }) => (
+  const renderItems = (items: ProductRow[]) => <ul className="inventory-products">{items.map(({ receipt, product, index }) => (
       <li key={`${receipt.id}-${receipt.revision || ""}-${index}`} className="inventory-product">
         <div>
           <h4>{product.name}</h4>
@@ -145,8 +141,19 @@ function ReceiptInventoryProducts({ projectId, mode, language, canUpload, query,
         </label>}
         <a className="inventory-receipt" href={receiptLink({ expenseRecord: receipt.id })}>{tr("Receipt", "Comprobante")} · {receipt.reference || receipt.title}</a>
       </li>
-      ))}</ul>
-    </section>) : receiptId
+  ))}</ul>;
+
+  return <section className="inventory-workspace" aria-label={tr("Purchased products", "Productos comprados")}>
+    <h2 className="inventory-section-title">{receiptId ? tr("Products from this receipt", "Productos de este comprobante") : tr("Products from receipts", "Productos de comprobantes")}</h2>
+    {receiptId && receipts[0] && <p className="inventory-receipt-title">{receipts[0].title}</p>}
+    {error && <p role="alert" className="warning-banner">{error}</p>}
+    {visibleGroups.length ? receiptId || budgetLineId
+      ? visibleGroups.map(({ line, items }) => <section key={line?.id || "unassigned"} className="inventory-group">
+        {lines.length > 0 && <h3>{line?.item || noPartida} <small>{items.length}</small></h3>}
+        <InventoryFolderItems items={items} language={language} renderItems={renderItems} />
+      </section>)
+      : <InventoryFolders groups={visibleGroups} language={language} reveal={search} renderItems={renderItems} />
+    : receiptId
       ? <p role="status">{tr("No saved products were found for this receipt.", "No se encontraron productos guardados para este comprobante.")}</p>
       : budgetLineId
       ? <p role="status">{tr("No products found for this budget line.", "No se encontraron productos para esta partida.")}</p>

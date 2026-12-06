@@ -9,22 +9,18 @@ function localUrl(href: string) {
   return url.origin === "https://house-planner.invalid" ? url : null;
 }
 
-function inline(text: string, citations: AssistantCitation[]): ReactNode[] {
+function inline(text: string): ReactNode[] {
   const tokens = /\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
   const parts = [];
   let end = 0;
   for (const match of text.matchAll(tokens)) {
-    const [token, bold, label, href] = match;
+    const [token, bold, label] = match;
     const index = match.index;
     parts.push(text.slice(end, index));
     if (bold) {
-      parts.push(<strong key={index}>{inline(bold, citations)}</strong>);
+      parts.push(<strong key={index}>{inline(bold)}</strong>);
     } else {
-      // Only links returned by the app's citation tools become clickable.
-      const citation = citations.find((source) => source.href === href && localUrl(href));
-      parts.push(citation
-        ? <a key={index} href={citation.href} target="_blank" rel="noopener noreferrer">{label}</a>
-        : label);
+      parts.push(label);
     }
     end = index + token.length;
   }
@@ -32,7 +28,7 @@ function inline(text: string, citations: AssistantCitation[]): ReactNode[] {
   return parts;
 }
 
-export function AssistantAnswer({ text, citations }: { text: string; citations: AssistantCitation[] }) {
+export function AssistantAnswer({ text }: { text: string }) {
   const blocks: { kind: "paragraph" | "bullet" | "number"; lines: string[] }[] = [];
   let current: (typeof blocks)[number] | undefined;
   for (const line of text.split(/\r?\n/)) {
@@ -50,9 +46,9 @@ export function AssistantAnswer({ text, citations }: { text: string; citations: 
     current.lines.push(item?.[2] ?? trimmed);
   }
   return <div className="assistant-answer">{blocks.map(({ kind, lines }, index) => {
-    if (kind === "paragraph") return <p key={index}>{inline(lines.join("\n"), citations)}</p>;
+    if (kind === "paragraph") return <p key={index}>{inline(lines.join("\n"))}</p>;
     const List = kind === "number" ? "ol" : "ul";
-    return <List key={index}>{lines.map((line, lineIndex) => <li key={lineIndex}>{inline(line, citations)}</li>)}</List>;
+    return <List key={index}>{lines.map((line, lineIndex) => <li key={lineIndex}>{inline(line)}</li>)}</List>;
   })}</div>;
 }
 
@@ -82,25 +78,27 @@ export function AssistantSources({ citations, language, onOpenBudget }: {
   }
   if (!documents.size && !others.length) return null;
   return <section className="assistant-sources" aria-label={es ? "Fuentes" : "Sources"}>
-    <div className="assistant-source-label">{es ? "Fuentes" : "Sources"}</div>
-    {[...documents].map(([key, document]) => <div key={key} className="assistant-source-file">
-      <b>{document.title}</b>
-      <div className="assistant-source-actions">
-        {document.download && <a className="assistant-source-download" href={document.download} aria-label={(es ? "Descargar " : "Download ") + document.title}>{es ? "Descargar" : "Download"}</a>}
-        {document.pages.map((page) => {
-          const number = page.href?.match(/#page=(\d+)$/)?.[1];
-          return <a key={page.id} href={page.href} aria-label={page.label} target="_blank" rel="noopener noreferrer">
-            {number ? (es ? "Pág. " : "Page ") + number : es ? "Abrir" : "Open"}
-          </a>;
-        })}
-      </div>
-    </div>)}
-    {others.length > 0 && <div className="assistant-citations">
-      {others.map((source) => source.href && localUrl(source.href)
-        ? <a key={source.id} href={source.href} target="_blank" rel="noopener noreferrer">{source.label}</a>
-        : source.kind === "budget"
-          ? <button type="button" key={source.id} onClick={onOpenBudget}>{source.label}</button>
-          : <span key={source.id}>{source.label}</span>)}
-    </div>}
+    <details>
+      <summary className="assistant-source-label">{es ? "Fuentes" : "Sources"} <span>({documents.size + others.length})</span></summary>
+      {[...documents].map(([key, document]) => <div key={key} className="assistant-source-file">
+        <b>{document.title}</b>
+        <div className="assistant-source-actions">
+          {document.download && <a className="assistant-source-download" href={document.download} aria-label={(es ? "Descargar " : "Download ") + document.title}>{es ? "Descargar" : "Download"}</a>}
+          {document.pages.map((page) => {
+            const number = page.href?.match(/#page=(\d+)$/)?.[1];
+            return <a key={page.id} href={page.href} aria-label={page.label} target="_blank" rel="noopener noreferrer">
+              {number ? (es ? "Pág. " : "Page ") + number : es ? "Abrir" : "Open"}
+            </a>;
+          })}
+        </div>
+      </div>)}
+      {others.length > 0 && <div className="assistant-citations">
+        {others.map((source) => source.href && localUrl(source.href)
+          ? <a key={source.id} href={source.href} target="_blank" rel="noopener noreferrer">{source.label}</a>
+          : source.kind === "budget"
+            ? <button type="button" key={source.id} onClick={onOpenBudget}>{source.label}</button>
+            : <span key={source.id}>{source.label}</span>)}
+      </div>}
+    </details>
   </section>;
 }

@@ -10,8 +10,8 @@ import type { InventoryBudgetLine, InventoryReceipt, ReceiptInventory } from "@/
 import { inferInventoryBudgetLine } from "@/lib/inventory-budget";
 import { extractReceiptInventory, InventorySubtotalMismatch } from "@/lib/inventory-extraction";
 import { deleteInventoryPhotos } from "@/lib/inventory-photo-storage";
-import { inventoryReceiptTarget, inventoryReceiptData, liveInventoryReceipt, validInventoryId } from "@/lib/inventory-store";
-import { DOCUMENTS, EXPENSE_DOCUMENTS } from "@/lib/project";
+import { inventoryReceiptTarget, inventoryReceiptData, listInventoryReceiptRecords, validInventoryId } from "@/lib/inventory-store";
+import { DOCUMENTS } from "@/lib/project";
 import { documentKey, ragFolderState, resolveRagSource } from "@/lib/rag-sources";
 import { loadOfficialWorkbook } from "@/lib/workbook-store";
 import { readBudgetLines } from "@/lib/workbook";
@@ -35,16 +35,14 @@ async function inventoryBudgetLines(actor: NonNullable<Awaited<ReturnType<typeof
   return readBudgetLines(workbook).map(({ id, item, chapter }) => ({ id, item, chapter }));
 }
 
-function listEntry(id: string, data: FirebaseFirestore.DocumentData | null, budgetLines: InventoryBudgetLine[]): InventoryReceipt[] {
-  const result = data?.inventory as ReceiptInventory | undefined;
-  if (!data || !result?.products?.length) return [];
+function listEntry({ id, data, inventory }: Awaited<ReturnType<typeof listInventoryReceiptRecords>>[number], budgetLines: InventoryBudgetLine[]): InventoryReceipt {
   const links = receiptBudgetLinks(data);
-  const products = result.products.map((product) => ({
+  const products = inventory.products.map((product) => ({
     ...product,
     budgetLineId: product.budgetLineId === undefined ? inferInventoryBudgetLine(product.name, budgetLines, links)
       : budgetLines.some((line) => line.id === product.budgetLineId) ? product.budgetLineId : null,
   }));
-  return [{ ...result, id, title: String(data.title || data.fileName || "Comprobante"), products }];
+  return { ...inventory, id, title: String(data.title || data.fileName || "Comprobante"), products };
 }
 
 function failure(error: unknown) {
@@ -58,20 +56,12 @@ function failure(error: unknown) {
 export async function GET() {
   const actor = await requireTabAccess("expenses");
   if (!actor || actor.isPersonal) return NextResponse.json({ error: "Expenses access required" }, { status: 403 });
-  const [receipts, folders, budgetLines] = await Promise.all([
-    firestore.collection(EXPENSE_DOCUMENTS).where("projectId", "==", actor.projectId).get(),
-    ragFolderState(actor.projectId),
+  const [receipts, budgetLines] = await Promise.all([
+    listInventoryReceiptRecords(actor.projectId),
     inventoryBudgetLines(actor).catch(() => []),
   ]);
-  const legacy = folders.invoiceFolderId ? await firestore.collection(DOCUMENTS)
-    .where("projectId", "==", actor.projectId).where("folderId", "==", folders.invoiceFolderId).get() : null;
-  const inventory = [
-    ...receipts.docs.flatMap((doc) => listEntry(doc.id, liveInventoryReceipt(doc.data(), actor.projectId), budgetLines)),
-    ...(legacy?.docs.flatMap((doc) => {
-      const id = `legacy:${doc.id}`;
-      return listEntry(id, inventoryReceiptData({ id, legacy: true, ref: doc.ref }, doc.data(), actor.projectId, folders), budgetLines);
-    }) || []),
-  ].sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title));
+  const inventory = receipts.map((receipt) => listEntry(receipt, budgetLines))
+    .sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title));
   return NextResponse.json({ receipts: inventory, budgetLines }, { headers: privateHeaders });
 }
 
