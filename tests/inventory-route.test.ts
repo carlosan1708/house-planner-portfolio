@@ -81,6 +81,20 @@ const result = {
   status: "readable", vendor: "Ferretería", date: "2026-10-15", reference: "F-19",
   products: [{ name: "  Tubo PVC  ", quantity: 2.5, unit: "m", sku: "L-19", unitPrice: 100, lineTotal: 250, currency: "CRC" }],
 };
+const order = {
+  ...result,
+  merchandiseCurrency: "USD",
+  comparableMerchandiseSubtotal: 183.85,
+  products: [
+    { name: "Placa blanca", sku: "A1", quantity: 2, unitPrice: 5.25 },
+    { name: "Placa Decora", sku: "A2", quantity: 4, unitPrice: 8.4 },
+    { name: "Interruptor", sku: "B1", quantity: 6, unitPrice: 5.35 },
+    { name: "Placa negra", sku: "A3", quantity: 2, unitPrice: 4.75 },
+    { name: "Regulador", sku: "C1", quantity: 2, unitPrice: 16.25 },
+    { name: "Placa blanca", sku: "A4", quantity: null, unitPrice: 7.45, singleUnitByLayout: true },
+    { name: "Regulador Wi-Fi", sku: "C2", quantity: 2, unitPrice: 29.1 },
+  ].map((item) => ({ ...item, lineTotal: null, currency: null })),
+};
 const photoRequest = (path: string, method = "GET", body?: FormData) => new Request(`http://localhost${path}`, { method, body });
 const tinyPng = () => sharp({ create: { width: 3, height: 3, channels: 3, background: "red" } }).png().toBuffer();
 function files(...bytes: Buffer[]) {
@@ -125,6 +139,52 @@ it("imports the receipt once, lists its normalized products, and removes them wi
   expect(mocks.records.has(fileKey)).toBe(true);
   expect((await POST(request())).status).toBe(200);
   expect(mocks.generate).toHaveBeenCalledTimes(2);
+});
+
+it("imports seven order lines with their own quantities, prices, and calculated subtotals", async () => {
+  mocks.generate.mockResolvedValueOnce({ text: JSON.stringify(order) });
+  expect(await (await POST(request())).json()).toEqual({ count: 7 });
+  const [receipt] = await inventory();
+  expect(receipt.products.map(({ sku, quantity, unitPrice, lineTotal, currency }) =>
+    [sku, quantity, unitPrice, lineTotal, currency],
+  )).toEqual([
+    ["A1", 2, 5.25, 10.5, "USD"],
+    ["A2", 4, 8.4, 33.6, "USD"],
+    ["B1", 6, 5.35, 32.1, "USD"],
+    ["A3", 2, 4.75, 9.5, "USD"],
+    ["C1", 2, 16.25, 32.5, "USD"],
+    ["A4", 1, 7.45, 7.45, "USD"],
+    ["C2", 2, 29.1, 58.2, "USD"],
+  ]);
+});
+
+it("rejects a partial extraction when the comparable merchandise subtotal exposes a missing row", async () => {
+  mocks.generate.mockResolvedValueOnce({ text: JSON.stringify({ ...order, products: order.products.slice(0, 6) }) });
+  const rejected = await POST(request());
+  expect(rejected.status).toBe(422);
+  expect((await rejected.json()).error).toContain("subtotal del comprobante");
+  expect(await inventory()).toEqual([]);
+  expect(mocks.records.get(receiptKey)).not.toHaveProperty("inventoryImport");
+  expect(mocks.records.has(fileKey)).toBe(true);
+  mocks.generate.mockResolvedValueOnce({ text: JSON.stringify(order) });
+  expect(await (await POST(request())).json()).toEqual({ count: 7 });
+});
+
+it("preserves a printed discounted total and leaves an ambiguous quantity unknown", async () => {
+  mocks.generate.mockResolvedValueOnce({ text: JSON.stringify({
+    ...order, comparableMerchandiseSubtotal: null, products: [
+      { ...order.products[0], lineTotal: 8 },
+      { ...order.products[5], singleUnitByLayout: false },
+      { ...order.products[2], quantity: 0.3, unitPrice: 3.35 },
+    ],
+  }) });
+  expect(await (await POST(request())).json()).toEqual({ count: 3 });
+  const [receipt] = await inventory();
+  expect(receipt.products).toMatchObject([
+    { quantity: 2, unitPrice: 5.25, lineTotal: 8 },
+    { quantity: null, unitPrice: 7.45, lineTotal: null },
+    { quantity: 0.3, unitPrice: 3.35, lineTotal: 1.01 },
+  ]);
 });
 
 it("supports an existing unwrapped invoice in the project's receipt folder", async () => {
