@@ -22,6 +22,7 @@ import "./components/distribution.css";
 import SiteFooter from "./SiteFooter";
 import BudgetWorkspace from "./components/BudgetWorkspace";
 import ExpensesWorkspace from "./components/ExpensesWorkspace";
+import InventoryWorkspace from "./components/InventoryWorkspace";
 import AssistantPanel from "./components/AssistantPanel";
 import AssistantIndexStatus from "./components/AssistantIndexStatus";
 import ActivityWorkspace, { ActivitySummaryCard } from "./components/ActivityWorkspace";
@@ -59,8 +60,8 @@ const DistributionWorkspace = dynamic(() => import("./components/DistributionWor
 
 type Language = "es" | "en";
 type WorkspaceMode = "demo" | "real";
-type NavKey = "overview" | "activity" | "budget" | "quotes" | "expenses" | "documents" | "notes" | "aesthetics" | "distribution" | "furniture" | "approvals" | "plan" | "decisions" | "site" | "access" | "analytics";
-type WorkspaceTab = Exclude<NavKey, "access" | "analytics" | "furniture">;
+type NavKey = WorkspaceDestination["section"];
+type WorkspaceTab = Exclude<NavKey, "access" | "analytics" | "furniture" | "inventory">;
 type MemberPermissions = Record<WorkspaceTab, boolean>;
 type FolderAccess = {
   mode: "all" | "selected";
@@ -460,6 +461,7 @@ const navMeta: Array<{ id: NavKey; icon: string }> = [
   { id: "budget", icon: "▦" },
   { id: "quotes", icon: "⌕" },
   { id: "expenses", icon: "¤" },
+  { id: "inventory", icon: "▤" },
   { id: "documents", icon: "▱" },
   { id: "notes", icon: "✎" },
   { id: "aesthetics", icon: "◈" },
@@ -479,6 +481,7 @@ function navLabel(id: NavKey, language: Language) {
     budget: t(language, "Budget", "Presupuesto"),
     quotes: t(language, "Quotes", "Cotizaciones"),
     expenses: t(language, "Purchases/Expenses", "Compras/Gastos"),
+    inventory: t(language, "Inventory", "Inventario"),
     documents: t(language, "Documents", "Documentos"),
     notes: t(language, "Notes", "Notas"),
     aesthetics: t(language, "Aesthetics", "Estética"),
@@ -605,7 +608,7 @@ export default function HousePlanner({
   const projectDataLoaded = useRef(false);
   const workbookInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const hasTabAccess = (tab: WorkspaceTab | "furniture") =>
+  const hasTabAccess = (tab: Exclude<NavKey, "access" | "analytics">) =>
     mode === "demo" || (user.isPersonal ? tab === "overview" : user.role === "admin" || user.permissions[workspacePermissionTab(tab)]);
   const hasActivityAccess = mode === "demo" || (!user.isPersonal && (user.role === "admin" || user.permissions.activity));
   const enabledNavItems = navMeta.filter((item) => {
@@ -624,10 +627,10 @@ export default function HousePlanner({
   const showingAnalytics = workspaceAvailable && active === "analytics" && user.canViewPlatformAnalytics === true;
 
   useUsageTracking(!loading && !error && workspaceAvailable && active !== "analytics" ? {
-    context: mode === "demo" ? "demo" : "project", section: active === "furniture" ? "distribution" : active,
+    context: mode === "demo" ? "demo" : "project", section: active === "access" ? active : workspacePermissionTab(active),
     ...(mode === "real" ? { projectId: user.projectId } : {}),
     expectedEmail: mode === "real" ? user.email : usageEmail,
-    viewKey: active === "furniture" ? "furniture" : destination.folderId || (destination.budgetScope ? JSON.stringify(destination.budgetScope) : ""),
+    viewKey: active === "furniture" || active === "inventory" ? active : destination.folderId || (destination.budgetScope ? JSON.stringify(destination.budgetScope) : ""),
   } : null);
   const documentFolderUnavailable = mode === "real" && selectedFolder !== "root" && !folders.some(folder => folder.id === selectedFolder);
 
@@ -2557,6 +2560,9 @@ export default function HousePlanner({
           )}
           {!loading && !error && workspaceAvailable && visibleActive === "expenses" && hasTabAccess("expenses") && (
             <ExpensesWorkspace key={`expenses-${captureVersion}`} projectId={user.projectId} mode={mode} language={language} isOwner={user.role === "admin" || user.role === "editor"} canViewBudget={hasTabAccess("budget")} />
+          )}
+          {!loading && !error && workspaceAvailable && visibleActive === "inventory" && (
+            <InventoryWorkspace key={user.projectId} projectId={user.projectId} mode={mode} language={language} canUpload={user.role !== "viewer" && !user.readOnlyLink} />
           )}
           {!loading && !error && workspaceAvailable && visibleActive === "documents" && documentFolderUnavailable && <EmptyState title={t(language, "Folder unavailable", "Carpeta no disponible")} body={t(language, "This folder no longer exists or your current permissions do not include it.", "Esta carpeta ya no existe o tus permisos actuales no incluyen acceso a ella.")} action={<button className="secondary-button" onClick={() => setSelectedFolder("root")}>{t(language, "Open documents", "Abrir documentos")}</button>} />}
           {!loading && !error && workspaceAvailable && visibleActive === "documents" && !documentFolderUnavailable && hasTabAccess("documents") && (

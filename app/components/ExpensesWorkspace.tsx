@@ -29,18 +29,40 @@ type PurchasePayload = { purchases: PurchaseRecord[] };
 type DocumentPayload = { documents: ExpenseDocumentRecord[]; purchases: Array<{ id: string; title: string; budgetLineId: string | null }> };
 type PaymentPayload = { payments: ExpensePaymentRecord[]; completedLineIds: string[]; paymentsModelVersion?: number };
 type PurchaseDraft = { id?: string; title: string; purchaseDate: string; vendor: string; reference: string; notes: string; amount: string; currency: "CRC" | "USD"; budgetLineId: string; coverPhotoId?: string | null };
-type DocumentDraft = { id?: string; title: string; documentType: "invoice" | "receipt" | "payroll" | "other"; documentDate: string; vendor: string; reference: string; notes: string; amount: string; currency: "CRC" | "USD"; purchaseId: string; budgetLineIds: string[] };
-type PaymentDraft = { expectedCurrency: "USD" | "CRC"; id?: string; budgetLineId: string; purchaseId: string; amount: string; paymentDate: string; payee: string; reference: string; notes: string; documentId: string; documentIds: string[]; paymentKind: "partial" | "settlement"; accountingMode: "ledger" | "historical-detail" | ""; clientMutationId: string };
+type DocumentDraft = { id?: string; title: string; documentType: "invoice" | "receipt" | "payroll" | "other"; documentDate: string; vendor: string; reference: string; notes: string; amount: string; currency: "CRC" | "USD"; purchaseId: string; budgetLineIds: string[]; includeInInventory: boolean };
+type PaymentDraft = { expectedCurrency: "USD" | "CRC"; id?: string; budgetLineId: string; purchaseId: string; amount: string; paymentDate: string; payee: string; reference: string; notes: string; documentId: string; documentIds: string[]; paymentKind: "partial" | "settlement"; accountingMode: "ledger" | "historical-detail" | ""; clientMutationId: string; includeInInventory: boolean };
 
 const tx = (language: Language, en: string, es: string) => language === "es" ? es : en;
 const searchKey = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase();
 const requestJson = readJsonResponse;
 const purchaseBlank = (budgetLineId = "", currency: "CRC" | "USD" = "CRC"): PurchaseDraft => ({ title: "", purchaseDate: "", vendor: "", reference: "", notes: "", amount: "", currency, budgetLineId, coverPhotoId: null });
-const documentBlank = (budgetLineId = "", purchaseId = "", currency: "CRC" | "USD" = "CRC"): DocumentDraft => ({ title: "", documentType: "invoice", documentDate: "", vendor: "", reference: "", notes: "", amount: "", currency, purchaseId, budgetLineIds: budgetLineId ? [budgetLineId] : [] });
+const documentBlank = (budgetLineId = "", purchaseId = "", currency: "CRC" | "USD" = "CRC"): DocumentDraft => ({ title: "", documentType: "invoice", documentDate: "", vendor: "", reference: "", notes: "", amount: "", currency, purchaseId, budgetLineIds: budgetLineId ? [budgetLineId] : [], includeInInventory: false });
 const documentLineIds = (item: ExpenseDocumentRecord) => item.budgetLineIds?.length ? item.budgetLineIds : item.budgetLineId ? [item.budgetLineId] : [];
-const paymentBlank = (budgetLineId = "", expectedCurrency: "USD" | "CRC" = "CRC"): PaymentDraft => ({ expectedCurrency, budgetLineId, purchaseId: "", amount: "", paymentDate: new Date().toISOString().slice(0, 10), payee: "", reference: "", notes: "", documentId: "", documentIds: [], paymentKind: "partial", accountingMode: "ledger", clientMutationId: crypto.randomUUID() });
+const paymentBlank = (budgetLineId = "", expectedCurrency: "USD" | "CRC" = "CRC"): PaymentDraft => ({ expectedCurrency, budgetLineId, purchaseId: "", amount: "", paymentDate: new Date().toISOString().slice(0, 10), payee: "", reference: "", notes: "", documentId: "", documentIds: [], paymentKind: "partial", accountingMode: "ledger", clientMutationId: crypto.randomUUID(), includeInInventory: false });
 const paymentDocumentIds = (item: Pick<ExpensePaymentRecord, "documentIds" | "documentId">) => item.documentIds?.length ? item.documentIds : item.documentId ? [item.documentId] : [];
 const paymentFromRecord = (item: ExpensePaymentRecord): PaymentDraft => ({ ...paymentBlank(item.budgetLineId || "", projectCurrency(item.currency)), id: item.id, purchaseId: item.purchaseId || "", amount: String(item.amount), paymentDate: item.paymentDate, payee: item.payee, reference: item.reference, notes: item.notes, documentId: item.documentId || "", documentIds: paymentDocumentIds(item), paymentKind: item.paymentKind || "partial", accountingMode: item.accountingMode === "ledger" ? "ledger" : "historical-detail" });
+
+async function importReceipt(receiptId: string) {
+  return requestJson<{ count: number }>(await fetch("/api/inventory", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ receiptId }),
+  }));
+}
+
+async function removeReceiptFromInventory(receiptId: string) {
+  await requestJson(await fetch(`/api/inventory?receiptId=${encodeURIComponent(receiptId)}`, { method: "DELETE" }));
+}
+
+function confirmInventoryRemoval(language: Language, count: number) {
+  return window.confirm(count === 1
+    ? tx(language, "Delete this receipt’s product from Inventory?", "¿Querés borrar del Inventario el producto de este comprobante?")
+    : tx(language, `Delete this receipt’s ${count} products from Inventory?`, `¿Querés borrar del Inventario los ${count} productos de este comprobante?`));
+}
+
+function inventoryResult(language: Language, count: number) {
+  if (!count) return tx(language, "The AI found no products to add.", "La IA no encontró productos para agregar.");
+  return count === 1 ? tx(language, "1 product added to Inventory.", "Se agregó 1 producto al Inventario.")
+    : tx(language, `${count} products added to Inventory.`, `Se agregaron ${count} productos al Inventario.`);
+}
 function paymentWriteBody(value: Record<string, unknown>, paymentsModelVersion: number, expectedCurrency: "USD" | "CRC") {
   const body: Record<string, unknown> = { ...value, expectedCurrency };
   if (paymentsModelVersion === 2) { delete body.accountingMode; body.paymentsModelVersion = 2; }
@@ -208,8 +230,10 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
   };
   const [purchaseFiles, setPurchaseFiles] = useState<File[]>([]);
   const [documentFiles, setDocumentFiles] = useState<File[]>([]);
+  const [analyzingInventory, setAnalyzingInventory] = useState(false);
   const [paymentFiles, setPaymentFiles] = useState<File[]>([]);
   const paymentSaveInFlight = useRef(false);
+  const newPaymentReceiptIds = useRef<string[]>([]);
   const [receiptToLink, setReceiptToLink] = useState<ExpenseDocumentRecord | null>(null);
   const [linkPaymentQuery, setLinkPaymentQuery] = useState("");
   const [success, setSuccess] = useState("");
@@ -383,11 +407,12 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
   const editDocument = (item?: ExpenseDocumentRecord, ..._legacyScope: Array<string | undefined>) => {
     void _legacyScope;
     setDocumentFields([]); setDocumentFiles([]); setError(""); setUploadProgress(null); setSuccess("");
-    setDocumentDraft(item ? { id: item.id, title: item.title, documentType: item.documentType, documentDate: item.documentDate, vendor: item.vendor, reference: item.reference, notes: item.notes, amount: item.amount === null ? "" : String(item.amount), currency: item.currency, purchaseId: item.purchaseId || "", budgetLineIds: documentLineIds(item) } : {
+    setDocumentDraft(item ? { id: item.id, title: item.title, documentType: item.documentType, documentDate: item.documentDate, vendor: item.vendor, reference: item.reference, notes: item.notes, amount: item.amount === null ? "" : String(item.amount), currency: item.currency, purchaseId: item.purchaseId || "", budgetLineIds: documentLineIds(item), includeInInventory: Boolean(item.inventoryProductCount) } : {
       ...documentBlank("", "", paymentCurrency),
     });
   };
   const editPayment = (lineId = "", item?: ExpensePaymentRecord, receiptId = "", purchase?: PurchaseRecord, settle = false) => {
+    newPaymentReceiptIds.current = [];
     setPaymentFields([]); setPaymentFiles([]); setError(""); setSuccess(""); setReceiptToLink(null);
     const newLineId = lineId || purchase?.budgetLineId || "";
     setPaymentDraft(item ? paymentFromRecord(item) : {
@@ -427,18 +452,90 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
   };
   const saveDocument = async () => {
     if (!documentDraft || busy) return;
+    const { includeInInventory, ...receiptFields } = documentDraft;
+    const productCount = documentData.documents.find((item) => item.id === receiptFields.id)?.inventoryProductCount || 0;
+    const removingFromInventory = !includeInInventory && productCount > 0;
+    if (removingFromInventory && !confirmInventoryRemoval(language, productCount)) {
+      setDocumentDraft({ ...documentDraft, includeInInventory: true });
+      return;
+    }
+    if (mode === "real" && includeInInventory && !receiptFields.id && !documentFiles.length) {
+      setError(tx(language, "Add a file to analyze the receipt.", "Agregá un archivo para analizar el comprobante."));
+      return;
+    }
     setBusy(true); setError(""); setUploadProgress(null);
     try {
-      if (mode === "real" && documentDraft.id) await requestJson(await fetch("/api/expenses/documents", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(documentDraft) }));
-      if (mode === "real" && !documentDraft.id) { const form = new FormData(); Object.entries(documentDraft).forEach(([key, value]) => { if (key !== "budgetLineIds") form.append(key, String(value)); }); documentDraft.budgetLineIds.forEach((id) => form.append("budgetLineIds", id)); documentFiles.forEach((file) => form.append("files", file)); await requestJson(await uploadFormData("/api/expenses/documents", form, { onProgress: setUploadProgress })); }
-      if (mode === "real" && documentDraft.id && documentFiles.length) { const form = new FormData(); form.append("documentId", documentDraft.id); documentFiles.forEach((file) => form.append("files", file)); await requestJson(await uploadFormData("/api/expenses/documents/files", form, { onProgress: setUploadProgress })); }
-      if (mode === "demo") {
+      let inventoryMessage = "";
+      if (mode === "real") {
+        let id = receiptFields.id;
+        if (id) {
+          await requestJson(await fetch("/api/expenses/documents", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(receiptFields) }));
+          if (documentFiles.length) {
+            const form = new FormData();
+            form.append("documentId", id);
+            documentFiles.forEach((file) => form.append("files", file));
+            await requestJson(await uploadFormData("/api/expenses/documents/files", form, { onProgress: setUploadProgress }));
+          }
+        } else {
+          const form = new FormData();
+          Object.entries(receiptFields).forEach(([key, value]) => { if (key !== "budgetLineIds") form.append(key, String(value)); });
+          receiptFields.budgetLineIds.forEach((lineId) => form.append("budgetLineIds", lineId));
+          documentFiles.forEach((file) => form.append("files", file));
+          const saved = await requestJson<{ id: string; document?: ExpenseDocumentRecord }>(await uploadFormData("/api/expenses/documents", form, { onProgress: setUploadProgress }));
+          id = saved.id;
+          if (saved.document) {
+            const document = saved.document;
+            setDocumentData((current) => ({ ...current, documents: [document, ...current.documents.filter((item) => item.id !== document.id)] }));
+          }
+          setDocumentDraft({ ...documentDraft, id, title: saved.document?.title || documentDraft.title || documentFiles[0]?.name || "" });
+        }
+        setDocumentFiles([]); setUploadProgress(null);
+        try {
+          if (includeInInventory && !productCount) {
+            setAnalyzingInventory(true);
+            inventoryMessage = inventoryResult(language, (await importReceipt(id)).count);
+          } else if (removingFromInventory) {
+            await removeReceiptFromInventory(id);
+            inventoryMessage = tx(language, "Products from this receipt were removed from Inventory.", "Se quitaron del Inventario los productos de este comprobante.");
+          }
+        } catch (reason) {
+          const detail = reason instanceof Error ? reason.message : "";
+          const saved = tx(language, "Receipt saved. Inventory could not be updated.", "Comprobante guardado. No se pudo actualizar el inventario.");
+          setError(detail ? `${saved} ${detail}` : saved);
+          await refresh().catch(() => undefined);
+          return;
+        }
+      } else {
         trackDemoAction(documentDraft.id ? "record.update" : "record.create");
         if (documentDraft.id && documentFiles.length) trackDemoAction("file.upload");
       }
       setUploadProgress(null); setDocumentDraft(null); setDocumentFiles([]); setTab("documents"); clearLineScope(); setLinkedFilter("all");
-      setSuccess(tx(language, "Receipt saved. Link it to a payment whenever you are ready. No expense was recorded.", "Comprobante guardado. Podés vincularlo a un pago después. No se registró ningún gasto.")); await refresh();
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "No se pudo guardar"); } finally { setBusy(false); }
+      setSuccess(inventoryMessage ? `${tx(language, "Receipt saved.", "Comprobante guardado.")} ${inventoryMessage}` : tx(language, "Receipt saved. Link it to a payment whenever you are ready. No expense was recorded.", "Comprobante guardado. Podés vincularlo a un pago después. No se registró ningún gasto."));
+      await refresh();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "No se pudo guardar"); } finally { setBusy(false); setAnalyzingInventory(false); }
+  };
+  const toggleSavedReceiptInventory = async (item: ExpenseDocumentRecord, include: boolean) => {
+    if (busy || (!include && !confirmInventoryRemoval(language, item.inventoryProductCount || 0))) return;
+    setBusy(true); setError(""); setSuccess("");
+    setAnalyzingInventory(include);
+    try {
+      let count = 0;
+      if (include) {
+        count = (await importReceipt(item.id)).count;
+        setSuccess(inventoryResult(language, count));
+      }
+      else {
+        await removeReceiptFromInventory(item.id);
+        setSuccess(tx(language, "Products from this receipt were removed from Inventory.", "Se quitaron del Inventario los productos de este comprobante."));
+      }
+      setDocumentData((current) => ({ ...current, documents: current.documents.map((document) =>
+        document.id === item.id ? { ...document, inventoryProductCount: count } : document,
+      ) }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : tx(language, "Inventory could not be updated.", "No se pudo actualizar el inventario."));
+    } finally {
+      setBusy(false); setAnalyzingInventory(false);
+    }
   };
   const savePayment = async (filesToSave = paymentFiles) => {
     if (busy || paymentSaveInFlight.current) return;
@@ -463,6 +560,7 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
           const form = new FormData(); form.append("title", file.name); form.append("files", file);
           const saved = await requestJson<{ id: string }>(await uploadFormData("/api/expenses/documents", form, { onProgress: setUploadProgress }));
           documentIds.push(saved.id);
+          newPaymentReceiptIds.current.push(saved.id);
           setPaymentDraft((current) => current ? { ...current, documentIds: [...new Set([...current.documentIds, saved.id])] } : current);
         }
         setPaymentFiles((current) => current.filter((item) => item !== file));
@@ -473,22 +571,39 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
       } else {
         trackDemoAction(paymentDraft.id ? "record.update" : "record.create");
       }
+      let inventoryMessage = "";
+      const receipts = paymentDraft.includeInInventory ? newPaymentReceiptIds.current.filter((id) => documentIds.includes(id)) : [];
+      newPaymentReceiptIds.current = [];
+      if (receipts.length) {
+        setAnalyzingInventory(true); setUploadProgress(null);
+        let products = 0;
+        let failed = 0;
+        for (const receiptId of receipts) {
+          try { products += (await importReceipt(receiptId)).count; }
+          catch { failed += 1; }
+        }
+        const result = products || !failed ? inventoryResult(language, products) : "";
+        const retry = failed ? tx(language, "Some receipts could not be analyzed. Retry from Receipts.", "Algunos comprobantes no se pudieron analizar. Podés reintentarlo desde Comprobantes.") : "";
+        inventoryMessage = [result, retry].filter(Boolean).join(" ");
+      }
       if (paymentContext) {
         // The payment is committed. A budget refresh failure must never expose
         // the payment form again or make its save button submit a second time.
         setEmbeddedPaymentCommitted(true); setPaymentDraft(null); setPaymentFiles([]);
         try {
           await onPaymentSaved?.({ budgetLineId: paymentContext.budgetLineId, amount: Number(amount) });
-          closeEmbeddedPayment();
+          if (inventoryMessage) setSuccess(inventoryMessage);
+          else closeEmbeddedPayment();
         } catch {
           setError(tx(language, "Payment saved. The budget could not be refreshed; reload it to see the updated paid total.", "Pago guardado. No se pudo actualizar el presupuesto; recargalo para ver el acumulado pagado."));
         }
         return;
       }
-      setPaymentDraft(null); setPaymentFiles([]); setSuccess(tx(language, "Payment saved with its receipts.", "Pago guardado con sus comprobantes."));
+      setPaymentDraft(null); setPaymentFiles([]);
+      setSuccess([tx(language, "Payment saved with its receipts.", "Pago guardado con sus comprobantes."), inventoryMessage].filter(Boolean).join(" "));
       if (recordFilter) clearRecordScope();
       setQuery(""); setTab("payments"); await refresh();
-    } catch (reason) { setError(reason instanceof UnexpectedApiResponseError ? tx(language, "The server is temporarily busy. Retry this form to check the same payment.", "El servidor está temporalmente ocupado. Reintentá este formulario para comprobar el mismo pago.") : reason instanceof Error ? reason.message : "No se pudo guardar el pago"); } finally { paymentSaveInFlight.current = false; setBusy(false); setUploadProgress(null); }
+    } catch (reason) { setError(reason instanceof UnexpectedApiResponseError ? tx(language, "The server is temporarily busy. Retry this form to check the same payment.", "El servidor está temporalmente ocupado. Reintentá este formulario para comprobar el mismo pago.") : reason instanceof Error ? reason.message : "No se pudo guardar el pago"); } finally { paymentSaveInFlight.current = false; setBusy(false); setUploadProgress(null); setAnalyzingInventory(false); }
   };
   const setPaymentComplete = async (budgetLineId: string, complete: boolean) => {
     const previous = paymentData.completedLineIds;
@@ -503,7 +618,9 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
   const remove = async (kind: "purchase" | "document" | "payment", id: string, label = "") => {
     const noun = kind === "purchase" ? tx(language, "purchase", "compra") : kind === "document" ? tx(language, "document", "comprobante") : tx(language, "payment", "pago");
     const preserved = kind === "purchase" || kind === "payment" ? ` ${tx(language, "Its related documents will be preserved.", "Sus comprobantes relacionados se conservarán.")}` : "";
-    if (!window.confirm(`${tx(language, "Delete", "¿Eliminar")} ${noun}${label ? ` “${label}”` : ""}?${preserved}`)) return;
+    const removesProducts = kind === "document" && Boolean(documentData.documents.find((item) => item.id === id)?.inventoryProductCount);
+    const effects = removesProducts ? tx(language, " Its products will also be removed from Inventory.", " También se quitarán sus productos del Inventario.") : preserved;
+    if (!window.confirm(`${tx(language, "Delete", "¿Eliminar")} ${noun}${label ? ` “${label}”` : ""}?${effects}`)) return;
     setBusy(true); setError("");
     try {
       if (mode === "real") await requestJson(await fetch(`${kind === "purchase" ? "/api/expenses/purchases" : kind === "document" ? "/api/expenses/documents" : "/api/expenses/payments"}?id=${encodeURIComponent(id)}`, { method: "DELETE", ...(kind === "payment" && paymentsModelVersion === 2 ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(paymentVersionBody) } : {}) }));
@@ -558,12 +675,12 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
     if (embeddedPaymentClosed) return null;
     const lineAvailable = mode === "demo" || paid?.budgetLines.some((line) => line.id === paymentContext.budgetLineId);
     const paymentUnavailable = Boolean(embeddedPaymentId && paid && !embeddedPayment);
-    if (isOwner && lineAvailable && !paymentUnavailable && !embeddedVersionMismatch && paymentDraft && !embeddedPaymentCommitted) return <PaymentForm currency={paymentDraft.expectedCurrency} draft={paymentDraft} setDraft={updatePaymentDraft} documents={documentData.documents} lines={paidLines} purchases={purchaseData.purchases} paymentsByReceipt={paymentsByReceipt} files={paymentFiles} setFiles={setPaymentFiles} uploadProgress={uploadProgress} purchaseBalance={(purchase) => purchaseBalance(purchase, paymentDraft.id)} language={language} busy={busy} error={error} clearError={() => setError("")} save={savePayment} remove={paymentDraft.id ? () => void remove("payment", paymentDraft.id!, paymentDraft.payee) : undefined} lockedBudgetLine={{ id: paymentContext.budgetLineId, label: paymentContext.item }} accountingPayments={mode === "real" ? paymentData.payments : undefined} paymentsModelVersion={paymentsModelVersion} imported={Boolean(embeddedPayment && isExcelImportedPayment(embeddedPayment))} />;
+    if (isOwner && lineAvailable && !paymentUnavailable && !embeddedVersionMismatch && paymentDraft && !embeddedPaymentCommitted) return <PaymentForm canImportInventory={mode === "real"} analyzingInventory={analyzingInventory} currency={paymentDraft.expectedCurrency} draft={paymentDraft} setDraft={updatePaymentDraft} documents={documentData.documents} lines={paidLines} purchases={purchaseData.purchases} paymentsByReceipt={paymentsByReceipt} files={paymentFiles} setFiles={setPaymentFiles} uploadProgress={uploadProgress} purchaseBalance={(purchase) => purchaseBalance(purchase, paymentDraft.id)} language={language} busy={busy} error={error} clearError={() => setError("")} save={savePayment} remove={paymentDraft.id ? () => void remove("payment", paymentDraft.id!, paymentDraft.payee) : undefined} lockedBudgetLine={{ id: paymentContext.budgetLineId, label: paymentContext.item }} accountingPayments={mode === "real" ? paymentData.payments : undefined} paymentsModelVersion={paymentsModelVersion} imported={Boolean(embeddedPayment && isExcelImportedPayment(embeddedPayment))} />;
     const unavailable = !isOwner ? tx(language, "You cannot record payments with your current access.", "Tu acceso actual no permite registrar pagos.") : embeddedVersionMismatch ? tx(language, "The payment model changed. Close and refresh the budget.", "El modelo de pagos cambió. Cerrá y recargá el presupuesto.") : paymentUnavailable ? tx(language, "This payment is no longer available for this budget item. Close and refresh the history.", "Este pago ya no está disponible en esta partida. Cerrá y recargá el historial.") : paid && !lineAvailable ? tx(language, "This budget item is no longer available. Close and refresh the budget.", "Esta partida ya no está disponible. Cerrá y recargá el presupuesto.") : "";
     return <ExpenseDialog className="detail-backdrop expense-form-backdrop" label={tx(language, "Payment", "Pago")} onClose={closeEmbeddedPayment} busy={busy}><section className="expense-form payment-form">
       <button className="close" aria-label={tx(language, "Close payment", "Cerrar pago")} disabled={busy} onClick={closeEmbeddedPayment}>×</button>
       <h2>{embeddedPaymentDeleted ? tx(language, "Payment deleted", "Pago eliminado") : embeddedPaymentCommitted ? tx(language, "Payment saved", "Pago guardado") : tx(language, "Payment", "Pago")}</h2><p><b>{paymentContext.item}</b></p>
-      {error || unavailable ? <p role="alert" className="payment-form-error">{error || unavailable}</p> : <p role="status">{embeddedPaymentCommitted ? tx(language, "Updating the paid total…", "Actualizando el acumulado pagado…") : tx(language, "Loading payment options…", "Cargando opciones del pago…")}</p>}
+      {error || unavailable ? <p role="alert" className="payment-form-error">{error || unavailable}</p> : <p role="status">{success || (embeddedPaymentCommitted ? tx(language, "Updating the paid total…", "Actualizando el acumulado pagado…") : tx(language, "Loading payment options…", "Cargando opciones del pago…"))}</p>}
       <footer>{error && !embeddedPaymentCommitted && !unavailable && <button className="expense-edit" disabled={busy} onClick={() => { setError(""); setBusy(true); void refresh().catch((reason) => setError(reason instanceof Error ? reason.message : tx(language, "Payment options could not be loaded.", "No se pudieron cargar las opciones del pago."))).finally(() => setBusy(false)); }}>{tx(language, "Retry", "Reintentar")}</button>}<button className="expense-edit" disabled={busy} onClick={closeEmbeddedPayment}>{tx(language, "Close", "Cerrar")}</button></footer>
     </section></ExpenseDialog>;
   }
@@ -574,6 +691,7 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
     {tab !== "pending" && <header className="expense-summary-bar"><div><p>{paymentsModelVersion === 2 ? tx(language, "Save receipts whenever you have them. All payments are listed together; Excel amounts without details appear as editable payments.", "Guardá comprobantes cuando los tengás. Todos los pagos están juntos; los importes de Excel sin detalle aparecen como pagos editables.") : tx(language, "Save receipts whenever you have them. Record each payment separately; the budget includes recorded payments and reconciled Excel history.", "Guardá comprobantes cuando los tengás. Registrá cada pago por separado; el presupuesto incluye los pagos nuevos y el histórico conciliado de Excel.")}</p>{isOwner && <div className="expense-main-actions"><button className="expense-edit" disabled={busy} onClick={() => editDocument()}>{tx(language, "Upload receipts", "Subir comprobantes")}</button><button className="expense-primary" disabled={busy} onClick={() => editPayment(scopedLine?.id || "")}>{tx(language, "Record payment", "Registrar pago")}</button></div>}</div>{paid && <div className="expense-total"><span>{lineFilter ? tx(language, "Paid toward this budget item", "Pagado en esta partida") : tx(language, "Paid in budget", "Pagado en presupuesto")}</span><strong>{cash(lineFilter ? scopedLine?.paid || 0 : paid.summary.total, paymentCurrency, language)}</strong></div>}</header>}
     <nav className="expense-tabs">{(["pending", "purchases", "documents", "payments", "paid"] as Tab[]).map((key) => <button key={key} aria-label={key === "pending" ? tx(language, "Payment reminders", "Recordatorios de pago") : key === "paid" ? tx(language, "Paid lines", "Partidas pagadas") : undefined} className={tab === key ? "active" : ""} onClick={() => { setTab(key); setQuery(""); if (key !== tab && recordFilter) clearRecordScope(); { const url = new URL(window.location.href); url.searchParams.set("expenseTab", key); window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`); } if (mode === "real" && key !== "pending") void refresh().catch((reason) => setError(reason instanceof Error ? reason.message : "Gastos no disponibles")); }}>{key === "pending" ? tx(language, "Reminders", "Pendientes") : key === "purchases" ? tx(language, "Products", "Productos") : key === "documents" ? tx(language, "Documents", "Comprobantes") : key === "payments" ? tx(language, "Payments", "Pagos") : tx(language, "Budget lines", "Partidas")}{(key !== "pending" || pendingCount !== null) && <small>{key === "pending" ? pendingCount : key === "purchases" ? scopedPurchases.length : key === "documents" ? scopedDocuments.length : key === "payments" ? visiblePayments.length : filteredPaidExpenses.length}</small>}</button>)}</nav>
     {success && tab !== "pending" && <p className="expense-success" role="status">{success}</p>}{error && !paymentDraft && tab !== "pending" && <div className="warning-banner" role="alert">{error}</div>}
+    {analyzingInventory && !documentDraft && !paymentDraft && <p role="status">{tx(language, "Analyzing receipt…", "Analizando comprobante…")}</p>}
     {recordFilter && <button type="button" className="expense-edit" onClick={clearRecordScope}>{tx(language, "Show all records", "Mostrar todos los registros")}</button>}
     {tab === "pending" && <PaymentReminders key={`${projectId || ""}:${mode}`} mode={mode} language={language} canEdit={isOwner} recordId={recordFilter} onCount={setPendingCount} />}
     {(tab === "purchases" || tab === "documents") && <section className={`expense-toolbar ${tab === "documents" ? "documents" : ""}`}><input aria-label={tx(language, "Search purchases and receipts", "Buscar compras y comprobantes")} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tx(language, "Search…", "Buscar…")} /><select aria-label={tx(language, "Budget line filter", "Filtrar por partida")} value={lineFilter} onChange={(event) => { const id = event.target.value; setLineFilter(id); const url = new URL(window.location.href); if (id) url.searchParams.set("budgetLine", id); else url.searchParams.delete("budgetLine"); window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`); }}><option value="">{tx(language, "All budget lines", "Todas las partidas")}</option>{lineFilter && !paidLines.some((line) => line.id === lineFilter) && <option value={lineFilter}>{scopedLine?.item || tx(language, "Unavailable item", "Partida no disponible")}</option>}{paidLines.map((line) => <option key={line.id} value={line.id}>{line.label}</option>)}</select>{tab === "documents" && <select aria-label={tx(language, "Document type", "Tipo de comprobante")} value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}><option value="">{tx(language, "All types", "Todos los tipos")}</option>{Object.entries(documentLabels(language)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>}<select aria-label={tx(language, "Link status", "Estado de vinculación")} value={linkedFilter} onChange={(event) => setLinkedFilter(event.target.value)}><option value="all">{tab === "purchases" ? tx(language, "With or without budget line", "Con o sin partida") : tx(language, "All receipts", "Todos los comprobantes")}</option><option value="linked">{tab === "purchases" ? tx(language, "With budget line", "Con partida") : tx(language, "Linked to payments", "Vinculados a pagos")}</option><option value="unlinked">{tab === "purchases" ? tx(language, "Without budget line", "Sin partida") : tx(language, "Pending link", "Pendientes de vincular")}</option></select>{isOwner && canCreateScoped && <button className="expense-primary" onClick={() => tab === "purchases" ? editPurchase() : editDocument()}>＋ {tab === "purchases" ? tx(language, "New purchase", "Nueva compra") : tx(language, "New document", "Nuevo comprobante")}</button>}</section>}
@@ -598,7 +716,9 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
           {item.outsideObjective && <small className="expense-outside-objective">{tx(language, "Outside objective", "Fuera de objetivo")}</small>}
           {secondary && <p>{secondary}</p>}
           {item.amount !== null && <strong>{cash(item.amount, item.currency, language)}</strong>}
+          {mode === "real" && isOwner && (item.files.length > 0 || Boolean(item.inventoryProductCount)) && <InventoryCheckbox language={language} checked={Boolean(item.inventoryProductCount)} disabled={busy} onChange={(include) => void toggleSavedReceiptInventory(item, include)} />}
           <div className="expense-chip-row">
+            {Boolean(item.inventoryProductCount) && projectId && <a href={workspacePathWithLanguage(buildWorkspacePath({ projectId, section: "inventory", budgetScope: null }), language)}>{tx(language, "View inventory", "Ver inventario")}</a>}
             {item.purchaseId && (purchase && projectId
               ? <a href={expenseHref({ expenseTab: "purchases", expenseRecord: purchase.id })}>{tx(language, "Purchase", "Compra")} · {purchase.title}</a>
               : <span>{item.purchaseTitle}</span>)}
@@ -652,9 +772,9 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
     {detail && <ExpenseDialog className="detail-backdrop" label={detail.title} onClose={() => setDetail(null)} closeOnBackdrop><section className="purchase-detail"><button className="close" aria-label={tx(language, "Close purchase", "Cerrar compra")} onClick={() => setDetail(null)}>×</button><span className="overline">{tx(language, "PURCHASE", "COMPRA")}</span><h2>{detail.title}</h2>{detail.photos.length ? <div className="purchase-carousel">{detail.photos.map((photo) => <button key={photo.id} onClick={() => openMedia(photo)}><Image unoptimized src={photo.thumbnailUrl || photo.previewUrl} width={600} height={440} alt={photo.name} /></button>)}</div> : <div className="purchase-placeholder">▧ {tx(language, "No product photos", "Sin fotos del producto")}</div>}<dl><dt>{tx(language, "Vendor", "Proveedor")}</dt><dd>{detail.vendor || "—"}</dd><dt>{tx(language, "Date", "Fecha")}</dt><dd>{detail.purchaseDate || "—"}</dd><dt>{tx(language, "Reference", "Referencia")}</dt><dd>{detail.reference || "—"}</dd><dt>{tx(language, "Budget line", "Partida")}</dt><dd>{detail.outsideObjective ? tx(language, "Outside objective", "Fuera de objetivo") : detail.budgetLineLabel || "—"}</dd></dl>{detail.notes && <div className="expense-note"><b>{tx(language, "Notes", "Notas")}</b><p>{detail.notes}</p></div>}<h3>{tx(language, "Related documents", "Comprobantes relacionados")}</h3><div className="linked-document-list">{documentData.documents.filter((item) => item.purchaseId === detail.id || paymentData.payments.some((payment) => payment.purchaseId === detail.id && paymentDocumentIds(payment).includes(item.id))).map((item) => <button key={item.id} onClick={() => item.files[0] && openMedia(item.files[0])}>{documentLabels(language)[item.documentType]} · {item.title}</button>)}</div>{isOwner && <footer><button onClick={() => editPurchase(detail)}>{tx(language, "Edit purchase", "Editar compra")}</button><button disabled={detail.currency !== paymentCurrency} onClick={() => { setDetail(null); editPayment("", undefined, "", detail); }}>{tx(language, "Record installment", "Registrar abono")}</button>{purchaseBalance(detail) !== null && <button disabled={!purchaseBalance(detail)} onClick={() => { setDetail(null); editPayment("", undefined, "", detail, true); }}>{tx(language, "Pay balance", "Pagar saldo")}</button>}<button className="expense-delete" onClick={() => void remove("purchase", detail.id, detail.title)}>{tx(language, "Delete purchase", "Eliminar compra")}</button></footer>}</section></ExpenseDialog>}
 
     {purchaseDraft && <PurchaseForm draft={purchaseDraft} setDraft={updatePurchaseDraft} lines={paidLines} existing={purchaseDraft.id ? purchaseMap.get(purchaseDraft.id) : undefined} language={language} busy={busy} uploadProgress={uploadProgress} error={error} files={purchaseFiles} setFiles={setPurchaseFiles} photosRef={photosRef} cameraRef={cameraRef} save={savePurchase} remove={() => purchaseDraft.id && void remove("purchase", purchaseDraft.id)} removePhoto={(fileId) => purchaseDraft.id && void removeMedia("photo", purchaseDraft.id, fileId)} />}
-    {documentDraft && <DocumentForm draft={documentDraft} setDraft={updateDocumentDraft} lines={paidLines} purchases={purchaseData.purchases} existing={documentDraft.id ? documentData.documents.find((item) => item.id === documentDraft.id) : undefined} language={language} busy={busy} uploadProgress={uploadProgress} error={error} files={documentFiles} setFiles={setDocumentFiles} fileRef={documentsRef} save={saveDocument} remove={() => documentDraft.id && void remove("document", documentDraft.id)} removeFile={(fileId) => documentDraft.id && void removeMedia("document", documentDraft.id, fileId)} />}
+    {documentDraft && <DocumentForm canImportInventory={mode === "real"} analyzingInventory={analyzingInventory} draft={documentDraft} setDraft={updateDocumentDraft} existing={documentDraft.id ? documentData.documents.find((item) => item.id === documentDraft.id) : undefined} language={language} busy={busy} uploadProgress={uploadProgress} error={error} files={documentFiles} setFiles={setDocumentFiles} fileRef={documentsRef} save={saveDocument} remove={() => documentDraft.id && void remove("document", documentDraft.id)} removeFile={(fileId) => documentDraft.id && void removeMedia("document", documentDraft.id, fileId)} />}
     {selectedPayment && <ExpensePaymentDetails payment={selectedPayment} language={language} paymentsModelVersion={paymentsModelVersion} onClose={() => setSelectedPaymentId(null)} onEdit={isOwner && !busy ? () => { setSelectedPaymentId(null); editPayment("", selectedPayment); } : undefined} />}
-    {paymentDraft && <PaymentForm currency={paymentDraft.expectedCurrency} draft={paymentDraft} setDraft={updatePaymentDraft} documents={documentData.documents} lines={paidLines} purchases={purchaseData.purchases} paymentsByReceipt={paymentsByReceipt} files={paymentFiles} setFiles={setPaymentFiles} uploadProgress={uploadProgress} purchaseBalance={(purchase) => purchaseBalance(purchase, paymentDraft.id)} language={language} busy={busy} error={error} clearError={() => setError("")} save={savePayment} remove={() => paymentDraft.id && void remove("payment", paymentDraft.id)} accountingPayments={mode === "real" ? paymentData.payments : undefined} paymentsModelVersion={paymentsModelVersion} imported={Boolean(paymentDraft.id && paymentData.payments.some((item) => item.id === paymentDraft.id && isExcelImportedPayment(item)))} />}
+    {paymentDraft && <PaymentForm canImportInventory={mode === "real"} analyzingInventory={analyzingInventory} currency={paymentDraft.expectedCurrency} draft={paymentDraft} setDraft={updatePaymentDraft} documents={documentData.documents} lines={paidLines} purchases={purchaseData.purchases} paymentsByReceipt={paymentsByReceipt} files={paymentFiles} setFiles={setPaymentFiles} uploadProgress={uploadProgress} purchaseBalance={(purchase) => purchaseBalance(purchase, paymentDraft.id)} language={language} busy={busy} error={error} clearError={() => setError("")} save={savePayment} remove={() => paymentDraft.id && void remove("payment", paymentDraft.id)} accountingPayments={mode === "real" ? paymentData.payments : undefined} paymentsModelVersion={paymentsModelVersion} imported={Boolean(paymentDraft.id && paymentData.payments.some((item) => item.id === paymentDraft.id && isExcelImportedPayment(item)))} />}
     {receiptToLink && <ExpenseDialog className="detail-backdrop expense-form-backdrop" label={tx(language, "Link receipt to a payment", "Vincular comprobante a un pago")} onClose={() => setReceiptToLink(null)} busy={busy}><section className="expense-form receipt-payment-picker"><button className="close" aria-label={tx(language, "Close", "Cerrar")} disabled={busy} onClick={() => setReceiptToLink(null)}>×</button><h2>{tx(language, "Link receipt to a payment", "Vincular comprobante a un pago")}</h2><p>{receiptToLink.title}</p><p className="form-help">{tx(language, "Choose a saved payment. Its amount and budget assignment will stay the same.", "Elegí un pago guardado. Su monto y asignación al presupuesto se conservan.")}</p><input type="search" aria-label={tx(language, "Search saved payments", "Buscar pagos guardados")} value={linkPaymentQuery} onChange={(event) => setLinkPaymentQuery(event.target.value)} /><div className="receipt-payment-options">{paymentData.payments.filter((item) => searchKey(`${paymentRecordTitle(item, language)} ${item.payee} ${item.reference} ${item.budgetLineLabel}`).includes(searchKey(linkPaymentQuery))).map((item) => <button key={item.id} disabled={busy || paymentDocumentIds(item).includes(receiptToLink.id)} onClick={() => void linkReceiptToPayment(item)}><span><b>{paymentRecordTitle(item, language)}</b><small>{item.paymentDate} · {item.budgetLineLabel || tx(language, "Unassigned", "Sin asignar")}</small></span><strong>{cash(item.amount, paymentCurrency, language)}</strong>{paymentDocumentIds(item).includes(receiptToLink.id) && <small>{tx(language, "Already linked", "Ya vinculado")}</small>}</button>)}</div>{!paymentData.payments.length && <p>{tx(language, "There are no saved payments yet.", "Aún no hay pagos guardados.")}</p>}<footer><button className="expense-primary" disabled={busy} onClick={() => editPayment("", undefined, receiptToLink.id)}>{tx(language, "Record payment", "Registrar pago")}</button></footer></section></ExpenseDialog>}
     {preview && <MediaPreview media={preview} language={language} close={() => setPreview(null)} />}
   </div>;
@@ -761,7 +881,7 @@ function PaidLineCard({
   </details>;
 }
 
-function PaymentForm({ draft, setDraft, documents, lines, purchases, paymentsByReceipt, files, setFiles, uploadProgress, purchaseBalance, language, busy, error, clearError, save, remove, lockedBudgetLine, accountingPayments, paymentsModelVersion = 1, imported = false, currency = "CRC" }: {
+function PaymentForm({ draft, setDraft, documents, lines, purchases, paymentsByReceipt, files, setFiles, uploadProgress, purchaseBalance, language, busy, error, clearError, save, remove, lockedBudgetLine, accountingPayments, paymentsModelVersion = 1, imported = false, currency = "CRC", canImportInventory, analyzingInventory }: {
   draft: PaymentDraft; setDraft: (value: PaymentDraft | null) => void; documents: ExpenseDocumentRecord[]; lines: PaidLine[]; purchases: PurchaseRecord[];
   paymentsByReceipt: Map<string, ExpensePaymentRecord[]>; files: File[]; setFiles: (files: File[]) => void; uploadProgress: UploadProgressState | null;
   purchaseBalance: (purchase: PurchaseRecord) => number | null; language: Language; busy: boolean; error: string; clearError: () => void; save: (files?: File[]) => void; remove?: () => void;
@@ -770,6 +890,8 @@ function PaymentForm({ draft, setDraft, documents, lines, purchases, paymentsByR
   paymentsModelVersion?: number;
   imported?: boolean;
   currency?: "CRC" | "USD";
+  canImportInventory: boolean;
+  analyzingInventory: boolean;
 }) {
   const field = (key: keyof PaymentDraft, value: string) => setDraft({ ...draft, [key]: value });
   const fileRef = useRef<HTMLInputElement>(null);
@@ -836,13 +958,15 @@ function PaymentForm({ draft, setDraft, documents, lines, purchases, paymentsByR
       <label>{tx(language, "Description (optional)", "Descripción (opcional)")}<input value={draft.payee} onChange={(event) => field("payee", event.target.value)} placeholder={tx(language, "Vendor, first installment…", "Proveedor, primer abono…")} /></label>
       <label>{tx(language, "Purchase (optional)", "Compra (opcional)")}<select value={draft.purchaseId} onChange={(event) => { const next = purchases.find((item) => item.id === event.target.value); setDraft({ ...draft, purchaseId: event.target.value, budgetLineId: lockedBudgetLine?.id || next?.budgetLineId || draft.budgetLineId, payee: draft.payee || next?.vendor || "", amount: draft.paymentKind === "settlement" && next && purchaseBalance(next) !== null ? String(purchaseBalance(next)) : draft.amount }); }}><option value="">{tx(language, "Independent payment", "Pago independiente")}</option>{purchases.filter((item) => item.currency === currency && (!lockedBudgetLine || !item.outsideObjective)).map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select>{balance !== null && <small>{tx(language, "Pending for this purchase", "Pendiente de esta compra")}: {cash(balance, currency, language)}</small>}</label>
       {!lockedBudgetLine && <label>{tx(language, "Budget line (optional)", "Partida (opcional)")}<select value={draft.budgetLineId} onChange={(event) => field("budgetLineId", event.target.value)}><option value="">{tx(language, "Unassigned", "Sin asignar")}</option>{lines.map((line) => <option key={line.id} value={line.id}>{line.label}</option>)}</select></label>}
-      <div className="payment-form-receipts"><h3>{tx(language, "Receipts (optional)", "Comprobantes (opcional)")}</h3><p>{tx(language, "Choose existing receipts or upload new files. They will support this payment.", "Elegí comprobantes existentes o subí archivos nuevos. Respaldarán este pago.")}</p>{!draft.id && <p>{tx(language, "Once you enter the required details, uploading new receipts saves the payment automatically. You can edit it afterward.", "Con los datos requeridos completos, subir comprobantes nuevos guarda el pago automáticamente. Podés editarlo después.")}</p>}<div className="expense-main-actions"><button type="button" className="expense-edit" onClick={() => setShowPicker((value) => !value)}>{tx(language, "Choose existing receipts", "Elegir comprobantes existentes")}</button><button type="button" className="expense-edit" onClick={() => fileRef.current?.click()}>{tx(language, "Upload new receipts", "Subir comprobantes nuevos")}</button></div><input ref={fileRef} hidden type="file" accept="image/*,application/pdf" multiple onChange={(event) => { addFiles(Array.from(event.target.files || [])); event.target.value = ""; }} />
+      <div className="payment-form-receipts"><h3>{tx(language, "Receipts (optional)", "Comprobantes (opcional)")}</h3><p>{tx(language, "Choose existing receipts or upload new files. They will support this payment.", "Elegí comprobantes existentes o subí archivos nuevos. Respaldarán este pago.")}</p>{!draft.id && <p>{tx(language, "Once you enter the required details, uploading new receipts saves the payment automatically. You can edit it afterward.", "Con los datos requeridos completos, subir comprobantes nuevos guarda el pago automáticamente. Podés editarlo después.")}</p>}
+        {canImportInventory && <InventoryCheckbox language={language} checked={draft.includeInInventory} onChange={(includeInInventory) => setDraft({ ...draft, includeInInventory })} newReceipts />}
+        <div className="expense-main-actions"><button type="button" className="expense-edit" onClick={() => setShowPicker((value) => !value)}>{tx(language, "Choose existing receipts", "Elegir comprobantes existentes")}</button><button type="button" className="expense-edit" onClick={() => fileRef.current?.click()}>{tx(language, "Upload new receipts", "Subir comprobantes nuevos")}</button></div><input ref={fileRef} hidden type="file" accept="image/*,application/pdf" multiple onChange={(event) => { addFiles(Array.from(event.target.files || [])); event.target.value = ""; }} />
         {(draft.documentIds.length > 0 || files.length > 0) && <ul className="expense-pending-receipts" aria-label={tx(language, "Receipts for this payment", "Comprobantes de este pago")}>{draft.documentIds.map((id) => <li key={id}><span>{documents.find((item) => item.id === id)?.title || tx(language, "Uploaded receipt", "Comprobante subido")}</span><button type="button" aria-label={tx(language, "Remove receipt", "Quitar comprobante")} onClick={() => toggleReceipt(id)}>×</button></li>)}{files.map((file, index) => <li key={`${file.name}-${index}`}><span>{file.name}<small>{tx(language, "New file · uploaded on save", "Archivo nuevo · se sube al guardar")}</small></span><button type="button" aria-label={tx(language, `Remove ${file.name}`, `Quitar ${file.name}`)} onClick={() => setFiles(files.filter((item) => item !== file))}>×</button></li>)}</ul>}
         {showPicker && <ExpenseReceiptPicker documents={documents} selectedIds={draft.documentIds} onToggle={toggleReceipt} language={language} busy={busy} paymentsByReceipt={paymentsByReceipt} />}
       </div>
       <details className="expense-more-details"><summary>{tx(language, "More optional details", "Más detalles opcionales")}</summary><label>{tx(language, "Transfer / invoice reference", "Referencia de transferencia / factura")}<input value={draft.reference} onChange={(event) => field("reference", event.target.value)} /></label><label>{tx(language, "Payment notes", "Notas del pago")}<textarea value={draft.notes} onChange={(event) => field("notes", event.target.value)} /></label></details>
     </fieldset><UploadProgress progress={uploadProgress} language={language} error={Boolean(error)} fileCount={files.length} /></div>
-    <footer><button type="button" className="expense-edit" disabled={busy} onClick={() => setDraft(null)}>{tx(language, "Cancel", "Cancelar")}</button><button className="expense-primary" disabled={busy} onClick={() => save()}>{busy ? tx(language, "Saving…", "Guardando…") : tx(language, "Save payment", "Guardar pago")}</button>{draft.id && remove && <button className="danger-text" disabled={busy} onClick={remove}>{tx(language, "Delete", "Eliminar")}</button>}</footer>
+    <footer><button type="button" className="expense-edit" disabled={busy} onClick={() => setDraft(null)}>{tx(language, "Cancel", "Cancelar")}</button><button className="expense-primary" disabled={busy} onClick={() => save()}>{analyzingInventory ? tx(language, "Analyzing receipts…", "Analizando comprobantes…") : busy ? tx(language, "Saving…", "Guardando…") : tx(language, "Save payment", "Guardar pago")}</button>{draft.id && remove && <button className="danger-text" disabled={busy} onClick={remove}>{tx(language, "Delete", "Eliminar")}</button>}</footer>
   </section></ExpenseDialog>;
 }
 
@@ -851,10 +975,22 @@ function PurchaseForm({ draft, setDraft, lines, existing, language, busy, upload
   return <ExpenseDialog className="detail-backdrop expense-form-backdrop" label={tx(language, "Purchase", "Compra")} onClose={() => setDraft(null)} busy={busy}><section className="expense-form"><button className="close" aria-label={tx(language, "Close purchase", "Cerrar compra")} disabled={busy} onClick={() => setDraft(null)}>×</button><span className="overline">{draft.id ? tx(language, "EDIT PURCHASE", "EDITAR COMPRA") : tx(language, "NEW PURCHASE", "NUEVA COMPRA")}</span><h2>{tx(language, "Purchase", "Compra")}</h2><label>{tx(language, "Description (optional)", "Descripción (opcional)")}<input value={draft.title} placeholder={tx(language, "What did you buy?", "¿Qué compraste?")} onChange={(e) => field("title", e.target.value)} /></label><AmountFields amount={draft.amount} currency={draft.currency} language={language} change={(amount, currency) => setDraft({ ...draft, amount, currency })} /><label>{tx(language, "Budget line (optional)", "Partida (opcional)")}<select value={draft.budgetLineId} onChange={(e) => field("budgetLineId", e.target.value)}><option value="">{tx(language, "No budget line", "Sin partida")}</option><option value="outside-objective">{tx(language, "Outside objective (e.g. gifts)", "Fuera de objetivo (p. ej., regalos)")}</option>{lines.map((line) => <option key={line.id} value={line.id}>{line.label}</option>)}</select></label><div className="media-field"><b>{tx(language, "Product photos (optional)", "Fotos del producto (opcional)")}</b><p>JPEG, PNG, WebP, AVIF · 15 MB</p><input hidden ref={photosRef} type="file" accept="image/jpeg,image/png,image/webp,image/avif" multiple onChange={(e) => setFiles(Array.from(e.target.files || []))} /><input hidden ref={cameraRef} type="file" accept="image/*" capture="environment" onChange={(e) => setFiles([...files, ...Array.from(e.target.files || [])])} /><div><button onClick={() => photosRef.current?.click()}>▧ {tx(language, "Choose photos", "Elegir fotos")}</button><button onClick={() => cameraRef.current?.click()}>◉ {tx(language, "Take photo", "Tomar foto")}</button></div>{files.length > 0 && <small>{files.map((file) => file.name).join(", ")}</small>}</div>{existing?.photos.length ? <div className="cover-picker"><b>{tx(language, "Cover", "Portada")}</b>{existing.photos.map((photo) => <span key={photo.id}><button className={draft.coverPhotoId === photo.id ? "selected" : ""} onClick={() => setDraft({ ...draft, coverPhotoId: photo.id })}><Image unoptimized src={photo.thumbnailUrl || photo.previewUrl} width={90} height={68} alt={photo.name} /></button><button className="media-remove" disabled={busy} onClick={() => removePhoto(photo.id)}>×</button></span>)}</div> : null}<details className="expense-more-details"><summary>{tx(language, "More optional details", "Más detalles opcionales")}</summary><div className="form-pair"><label>{tx(language, "Date", "Fecha")}<input type="date" value={draft.purchaseDate} onChange={(e) => field("purchaseDate", e.target.value)} /></label><label>{tx(language, "Vendor", "Proveedor")}<input value={draft.vendor} onChange={(e) => field("vendor", e.target.value)} /></label></div><label>{tx(language, "Reference / order", "Referencia / orden")}<input value={draft.reference} onChange={(e) => field("reference", e.target.value)} /></label><label>{tx(language, "Notes", "Notas")}<textarea value={draft.notes} onChange={(e) => field("notes", e.target.value)} placeholder={tx(language, "Finish, size, delivery, warranty…", "Acabado, medida, entrega, garantía…")} /></label></details><UploadProgress progress={uploadProgress} language={language} error={Boolean(error)} fileCount={files.length} /><footer><button className="expense-primary" disabled={busy} onClick={save}>{busy ? tx(language, "Saving…", "Guardando…") : tx(language, "Save purchase", "Guardar compra")}</button>{draft.id && <button className="danger-text" disabled={busy} onClick={remove}>{tx(language, "Delete", "Eliminar")}</button>}</footer></section></ExpenseDialog>;
 }
 
-function DocumentForm({ draft, setDraft, existing, language, busy, uploadProgress, error, files, setFiles, fileRef, save, remove, removeFile }: { draft: DocumentDraft; setDraft: (value: DocumentDraft | null) => void; lines: PaidLine[]; purchases: PurchaseRecord[]; existing?: ExpenseDocumentRecord; language: Language; busy: boolean; uploadProgress: UploadProgressState | null; error: string; files: File[]; setFiles: (files: File[]) => void; fileRef: React.RefObject<HTMLInputElement | null>; save: () => void; remove: () => void; removeFile: (id: string) => void }) {
+function InventoryCheckbox({ language, checked, disabled, onChange, newReceipts = false }: {
+  language: Language; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void; newReceipts?: boolean;
+}) {
+  return <label className="expense-inventory-check">
+    <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+    {newReceipts ? tx(language, "Add products from new receipts to inventory with AI", "Agregar al inventario con IA los productos de comprobantes nuevos")
+      : tx(language, "Add to inventory with AI", "Agregar al inventario con IA")}
+  </label>;
+}
+
+function DocumentForm({ draft, setDraft, existing, language, busy, uploadProgress, error, files, setFiles, fileRef, save, remove, removeFile, canImportInventory, analyzingInventory }: { draft: DocumentDraft; setDraft: (value: DocumentDraft | null) => void; existing?: ExpenseDocumentRecord; language: Language; busy: boolean; uploadProgress: UploadProgressState | null; error: string; files: File[]; setFiles: (files: File[]) => void; fileRef: React.RefObject<HTMLInputElement | null>; save: () => void; remove: () => void; removeFile: (id: string) => void; canImportInventory: boolean; analyzingInventory: boolean }) {
   const field = (key: keyof DocumentDraft, value: string) => setDraft({ ...draft, [key]: value });
   return <ExpenseDialog className="detail-backdrop expense-form-backdrop" label={tx(language, "Document", "Comprobante")} onClose={() => setDraft(null)} busy={busy}><section className="expense-form document-upload-form"><button className="close" aria-label={tx(language, "Close document", "Cerrar comprobante")} disabled={busy} onClick={() => setDraft(null)}>×</button><span className="overline">{draft.id ? tx(language, "EDIT DOCUMENT", "EDITAR COMPROBANTE") : tx(language, "UPLOAD RECEIPTS", "SUBIR COMPROBANTES")}</span><h2>{tx(language, "Document", "Comprobante")}</h2><p className="receipt-upload-help">{tx(language, "Upload now and link to a payment later. No amount, installment or budget line is needed; this does not change expenses or Excel.", "Subí ahora y vinculá a un pago después. No hace falta indicar monto, abono ni partida; esto no cambia los gastos ni el Excel.")}</p>
     {error && <p role="alert" className="payment-form-error">{error}</p>}
+    {canImportInventory && <InventoryCheckbox language={language} checked={draft.includeInInventory} disabled={busy} onChange={(includeInInventory) => setDraft({ ...draft, includeInInventory })} />}
+    {analyzingInventory && <p role="status">{tx(language, "Analyzing receipt…", "Analizando comprobante…")}</p>}
     <div className="media-field"><b>{tx(language, "Images or PDFs", "Imágenes o PDF")}</b><p>{tx(language, "One or several files · 25 MB each", "Uno o varios archivos · 25 MB cada uno")}</p><input hidden ref={fileRef} type="file" accept="image/*,application/pdf" multiple onChange={(event) => setFiles(Array.from(event.target.files || []))} /><button disabled={busy} onClick={() => fileRef.current?.click()}>＋ {draft.id ? tx(language, "Add files", "Agregar archivos") : tx(language, "Choose files", "Elegir archivos")}</button>{files.length > 0 && <small>{files.map((file) => file.name).join(", ")}</small>}{existing?.files.map((file) => <span className="existing-media" key={file.id}>{file.name}{existing.files.length > 1 && <button disabled={busy} onClick={() => removeFile(file.id)}>×</button>}</span>)}</div>
     <label>{tx(language, "Description (optional)", "Descripción (opcional)")}<input value={draft.title} placeholder={tx(language, "Invoice, receipt, payroll…", "Factura, recibo, planilla…")} onChange={(event) => field("title", event.target.value)} /></label><details className="expense-more-details"><summary>{tx(language, "More optional details", "Más detalles opcionales")}</summary><div className="form-pair"><label>{tx(language, "Type", "Tipo")}<select value={draft.documentType} onChange={(event) => field("documentType", event.target.value)}>{Object.entries(documentLabels(language)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>{tx(language, "Date", "Fecha")}<input type="date" value={draft.documentDate} onChange={(event) => field("documentDate", event.target.value)} /></label></div><label>{tx(language, "Vendor / payee", "Proveedor / beneficiario")}<input value={draft.vendor} onChange={(event) => field("vendor", event.target.value)} /></label><label>{tx(language, "Invoice / reference number", "Factura / referencia")}<input value={draft.reference} onChange={(event) => field("reference", event.target.value)} /></label><label>{tx(language, "Notes", "Notas")}<textarea value={draft.notes} onChange={(event) => field("notes", event.target.value)} /></label></details><UploadProgress progress={uploadProgress} language={language} error={Boolean(error)} fileCount={files.length} /><footer><button className="expense-primary" disabled={busy} onClick={save}>{busy ? tx(language, "Saving…", "Guardando…") : tx(language, "Save document", "Guardar comprobante")}</button>{draft.id && <button className="danger-text" disabled={busy} onClick={remove}>{tx(language, "Delete", "Eliminar")}</button>}</footer></section></ExpenseDialog>;
 }

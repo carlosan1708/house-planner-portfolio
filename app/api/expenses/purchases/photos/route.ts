@@ -1,14 +1,12 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
-import sharp from "sharp";
 import { requireTabAccess } from "@/lib/auth";
 import { commitActivity } from "@/lib/activity";
 import { firestore, projectBucket } from "@/lib/firebase-admin";
 import { ensureExpensePurchaseFolder } from "@/lib/folders";
 import { mediaJson } from "@/lib/expense-api";
+import { EXPENSE_PHOTO_TYPES, MAX_EXPENSE_PHOTO_BYTES, expensePhotoThumbnail } from "@/lib/expense-photo";
 import { DOCUMENTS, PURCHASES, projectStoragePrefix } from "@/lib/project";
-
-const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
 
 export async function POST(request: Request) {
   const actor = await requireTabAccess("expenses", ["admin", "editor"]);
@@ -22,8 +20,8 @@ export async function POST(request: Request) {
   if (!files.length) return NextResponse.json({ error: "Seleccioná al menos una foto" }, { status: 400 });
   if (files.length > 20) return NextResponse.json({ error: "Podés subir hasta 20 fotos a la vez" }, { status: 400 });
   for (const file of files) {
-    if (!IMAGE_TYPES.has(file.type.toLowerCase())) return NextResponse.json({ error: "Las fotos deben ser JPEG, PNG, WebP o AVIF" }, { status: 415 });
-    if (file.size <= 0 || file.size > 15 * 1024 * 1024) return NextResponse.json({ error: "Cada foto puede pesar hasta 15 MB" }, { status: 413 });
+    if (!EXPENSE_PHOTO_TYPES.has(file.type.toLowerCase())) return NextResponse.json({ error: "Las fotos deben ser JPEG, PNG, WebP o AVIF" }, { status: 415 });
+    if (file.size <= 0 || file.size > MAX_EXPENSE_PHOTO_BYTES) return NextResponse.json({ error: "Cada foto puede pesar hasta 15 MB" }, { status: 413 });
   }
   const folder = await ensureExpensePurchaseFolder(actor.projectId, actor.email);
   const uploaded = [];
@@ -35,7 +33,7 @@ export async function POST(request: Request) {
     const bytes = Buffer.from(await file.arrayBuffer());
     await projectBucket.file(objectKey).save(bytes, { contentType: file.type, resumable: false, metadata: { metadata: { uploadedBy: actor.email, originalName: file.name } } });
     try {
-      const thumb = await sharp(bytes, { limitInputPixels: 50_000_000 }).rotate().resize(720, 540, { fit: "inside", withoutEnlargement: true }).webp({ quality: 82 }).toBuffer();
+      const thumb = await expensePhotoThumbnail(bytes);
       await projectBucket.file(thumbnailObjectKey).save(thumb, { contentType: "image/webp", resumable: false });
       await commitActivity(actor, { category: "expense", action: "expense.purchase_photo_added", target: { type: "purchase", id: purchaseId, label: String(purchase.data()?.title || "Compra"), section: "expenses" }, summaryParams: { fileName: file.name }, changes: [{ field: "photo", before: null, after: file.name }] }, (transaction) => {
         transaction.set(ref, { projectId: actor.projectId, purchaseId, mediaRole: "product_photo", source: "expense_purchase", objectKey, thumbnailObjectKey, fileName: file.name, contentType: file.type, size: file.size, folderId: folder.id, uploadedBy: actor.email, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), deletedAt: null });

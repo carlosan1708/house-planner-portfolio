@@ -1,0 +1,238 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import sharp from "sharp";
+
+type Data = Record<string, unknown>;
+type Ref = { name: string; id: string };
+type Transaction = { get: (ref: Ref) => Promise<ReturnType<typeof mocks.snapshot>>; update: (ref: Ref, changes: Data) => void };
+
+const mocks = vi.hoisted(() => {
+  const records = new Map<string, Data>();
+  const objects = new Map<string, Buffer>();
+  const deleted = Symbol("deleted");
+  const key = (ref: Ref) => `${ref.name}/${ref.id}`;
+  const snapshot = (ref: Ref) => ({ id: ref.id, ref, data: () => records.get(key(ref)) });
+  function query(name: string, filters: Array<[string, string]> = []) {
+    return {
+      doc: (id: string) => ({ id, name, get: async () => snapshot({ id, name }) }),
+      where: (field: string, _operator: string, value: string) => query(name, [...filters, [field, value]]),
+      get: async () => ({ docs: [...records.entries()].flatMap(([id, data]) =>
+        id.startsWith(`${name}/`) && filters.every(([field, value]) => data[field] === value)
+          ? [snapshot({ name, id: id.slice(name.length + 1) })] : []) }),
+    };
+  }
+  async function transact<T>(run: (transaction: Transaction) => Promise<T>) {
+    const writes: Array<[Ref, Data]> = [];
+    const result = await run({
+      get: async (ref) => snapshot(ref),
+      update: (ref, changes) => writes.push([ref, changes]),
+    });
+    for (const [ref, changes] of writes) {
+      const value = { ...records.get(key(ref)) };
+      for (const [field, change] of Object.entries(changes)) {
+        if (change === deleted) delete value[field];
+        else value[field] = change;
+      }
+      records.set(key(ref), value);
+    }
+    return result;
+  }
+  const storageFile = (key: string) => ({
+    save: async (bytes: Buffer) => { objects.set(key, bytes); },
+    download: async () => [objects.get(key)],
+    delete: async () => { objects.delete(key); },
+  });
+  return { records, objects, storageFile, deleted, query, snapshot, transact, actor: vi.fn(), generate: vi.fn(), configured: vi.fn() };
+});
+
+vi.mock("firebase-admin/firestore", () => ({ FieldValue: { delete: () => mocks.deleted } }));
+vi.mock("@/lib/auth", () => ({ requireTabAccess: mocks.actor }));
+vi.mock("@/lib/firebase-admin", () => ({
+  firestore: {
+    collection: mocks.query, runTransaction: mocks.transact,
+    getAll: async (...refs: Ref[]) => refs.map(mocks.snapshot),
+  },
+  projectBucket: { name: "synthetic-receipts", file: mocks.storageFile },
+}));
+vi.mock("@/lib/gemini", () => ({ geminiConfigured: mocks.configured }));
+vi.mock("@/lib/model-router", () => ({ generateForTask: mocks.generate }));
+vi.mock("@/lib/workbook-store", () => ({ budgetPayload: vi.fn() }));
+vi.mock("@/lib/rag-sources", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/rag-sources")>(),
+  ragFolderState: async () => ({
+    invoiceFolderId: "invoices",
+    topLevels: new Map([["invoices", "invoices"]]),
+    encrypted: new Set<string>(),
+  }),
+}));
+
+import { DELETE, GET, POST } from "@/app/api/inventory/route";
+import { DELETE as deletePhoto, GET as getPhoto, POST as addPhotos } from "@/app/api/inventory/photos/route";
+import { inventoryPhotosUrl, type InventoryReceipt, type InventoryPhoto } from "@/lib/inventory";
+import { DOCUMENTS, EXPENSE_DOCUMENTS, projectStoragePrefix } from "@/lib/project";
+
+const projectId = "synthetic-project";
+const receiptKey = `${EXPENSE_DOCUMENTS}/receipt`;
+const fileKey = `${DOCUMENTS}/file`;
+const request = (id = "receipt") => new Request("http://localhost/api/inventory", {
+  method: "POST", body: JSON.stringify({ receiptId: id }),
+});
+const removal = (id = "receipt") => new Request(`http://localhost/api/inventory?receiptId=${id}`, { method: "DELETE" });
+const result = {
+  status: "readable", vendor: "Ferretería", date: "2026-10-15", reference: "F-19",
+  products: [{ name: "  Tubo PVC  ", quantity: 2.5, unit: "m", sku: "L-19", unitPrice: 100, lineTotal: 250, currency: "CRC" }],
+};
+const photoRequest = (path: string, method = "GET", body?: FormData) => new Request(`http://localhost${path}`, { method, body });
+const tinyPng = () => sharp({ create: { width: 3, height: 3, channels: 3, background: "red" } }).png().toBuffer();
+function files(...bytes: Buffer[]) {
+  const form = new FormData();
+  bytes.forEach((value, index) => form.append("files", new Blob([new Uint8Array(value)], { type: "image/png" }), `Foto ${index + 1}.png`));
+  return form;
+}
+
+async function inventory() {
+  const body = await (await GET()).json() as { receipts: InventoryReceipt[] };
+  return body.receipts;
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.records.clear();
+  mocks.objects.clear();
+  mocks.actor.mockResolvedValue({ projectId, role: "editor" });
+  mocks.configured.mockReturnValue(true);
+  mocks.generate.mockResolvedValue({ text: JSON.stringify(result) });
+  mocks.records.set(receiptKey, { projectId, fileIds: ["file"], title: "Factura" });
+  mocks.records.set(fileKey, {
+    projectId, expenseDocumentId: "receipt", folderId: "invoices", mediaRole: "financial_document",
+    fileName: "Factura.pdf", contentType: "application/pdf", size: 1200,
+    objectKey: `${projectStoragePrefix(projectId)}/invoices/file-Factura.pdf`,
+  });
+});
+
+it("imports the receipt once, lists its normalized products, and removes them without deleting the source", async () => {
+  expect(await (await POST(request())).json()).toEqual({ count: 1 });
+  expect(await (await POST(request())).json()).toEqual({ count: 1 });
+  expect(mocks.generate).toHaveBeenCalledTimes(1);
+  expect(mocks.generate.mock.calls[0][1].contents[0].parts[1]).toMatchObject({
+    fileData: { mimeType: "application/pdf", fileUri: `gs://synthetic-receipts/${projectStoragePrefix(projectId)}/invoices/file-Factura.pdf` },
+  });
+  const response = await GET();
+  expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  expect(await response.json()).toMatchObject({ receipts: [{ id: "receipt", products: [{ name: "Tubo PVC", quantity: 2.5, lineTotal: 250 }] }] });
+  expect((await DELETE(removal())).status).toBe(200);
+  expect(await (await GET()).json()).toEqual({ receipts: [] });
+  expect(mocks.records.get(receiptKey)).toMatchObject({ fileIds: ["file"], title: "Factura" });
+  expect(mocks.records.has(fileKey)).toBe(true);
+  expect((await POST(request())).status).toBe(200);
+  expect(mocks.generate).toHaveBeenCalledTimes(2);
+});
+
+it("supports an existing unwrapped invoice in the project's receipt folder", async () => {
+  const data = mocks.records.get(fileKey)!;
+  delete data.expenseDocumentId;
+  delete data.mediaRole;
+  expect(await (await POST(request("legacy:file"))).json()).toEqual({ count: 1 });
+  expect(await (await GET()).json()).toMatchObject({ receipts: [{ id: "legacy:file", title: "Factura.pdf" }] });
+  expect((await DELETE(removal("legacy:file"))).status).toBe(200);
+  expect(mocks.records.get(fileKey)).not.toHaveProperty("inventory");
+});
+
+it("keeps service-only receipts out of inventory and releases the receipt after unreadable AI output", async () => {
+  mocks.generate.mockResolvedValueOnce({ text: JSON.stringify({ status: "unreadable" }) });
+  expect((await POST(request())).status).toBe(422);
+  expect(mocks.records.get(receiptKey)).not.toHaveProperty("inventoryImport");
+  mocks.generate.mockResolvedValueOnce({ text: JSON.stringify({ ...result, products: [] }) });
+  expect(await (await POST(request())).json()).toEqual({ count: 0 });
+  expect(await (await GET()).json()).toEqual({ receipts: [] });
+  expect(mocks.records.get(receiptKey)).not.toHaveProperty("inventory");
+});
+
+it("rejects writes from read links, cross-project receipts and attachments, and encrypted sources", async () => {
+  mocks.actor.mockResolvedValueOnce(null);
+  expect((await GET()).status).toBe(403);
+  mocks.actor.mockResolvedValueOnce(null);
+  expect((await POST(request())).status).toBe(403);
+  expect(mocks.actor).toHaveBeenLastCalledWith("expenses", ["admin", "editor"]);
+  mocks.actor.mockResolvedValueOnce({ projectId, role: "viewer", accessLinkId: "read-only" });
+  expect((await DELETE(removal())).status).toBe(403);
+  mocks.actor.mockResolvedValueOnce({ projectId: "elsewhere", role: "editor" });
+  expect((await POST(request())).status).toBe(404);
+  const data = mocks.records.get(fileKey)!;
+  data.projectId = "elsewhere";
+  expect((await POST(request())).status).toBe(409);
+  data.projectId = projectId;
+  data.encrypted = true;
+  expect((await POST(request())).status).toBe(409);
+  expect(mocks.generate).not.toHaveBeenCalled();
+  expect(mocks.records.get(receiptKey)).not.toHaveProperty("inventory");
+});
+
+it("does not recreate products if an in-flight import is canceled", async () => {
+  mocks.generate.mockImplementationOnce(async () => {
+    expect((await POST(request())).status).toBe(409);
+    expect((await DELETE(removal())).status).toBe(200);
+    return { text: JSON.stringify(result) };
+  });
+  expect((await POST(request())).status).toBe(409);
+  expect(mocks.generate).toHaveBeenCalledTimes(1);
+  expect(await (await GET()).json()).toEqual({ receipts: [] });
+});
+
+it("supports products with zero or several photos and preserves the other product when removing photos", async () => {
+  mocks.generate.mockResolvedValueOnce({ text: JSON.stringify({ ...result, products: [
+    result.products[0], { ...result.products[0], name: "Unión" },
+  ] }) });
+  await POST(request());
+  const [receipt] = await inventory();
+  expect(receipt.products.every((product) => !product.photos?.length)).toBe(true);
+  const path = inventoryPhotosUrl(receipt.id, 1, receipt.revision);
+  const png = await tinyPng();
+  const response = await addPhotos(photoRequest(path, "POST", files(png, png)));
+  expect(response.status).toBe(201);
+  const { photos } = await response.json() as { photos: InventoryPhoto[] };
+  expect(photos.map((photo) => photo.name)).toEqual(["Foto 1.png", "Foto 2.png"]);
+  expect(mocks.objects.size).toBe(4);
+  expect((await inventory())[0].products.map((product) => product.photos?.length || 0)).toEqual([0, 2]);
+  mocks.actor.mockResolvedValueOnce({ projectId, role: "viewer" });
+  const thumb = await getPhoto(photoRequest(`${path}&photoId=${photos[0].id}&preview=thumb`));
+  expect(thumb.headers.get("content-type")).toBe("image/webp");
+  expect(thumb.headers.get("cache-control")).toBe("private, no-store");
+  expect(await getPhoto(photoRequest(`${inventoryPhotosUrl(receipt.id, 0, receipt.revision)}&photoId=${photos[0].id}`)).then((result) => result.status)).toBe(404);
+  for (const photo of photos) {
+    expect((await deletePhoto(photoRequest(`${path}&photoId=${photo.id}`, "DELETE"))).status).toBe(200);
+  }
+  expect(mocks.objects.size).toBe(0);
+  expect((await inventory())[0].products).toEqual([
+    expect.objectContaining({ name: "Tubo PVC" }), expect.objectContaining({ name: "Unión", photos: [] }),
+  ]);
+});
+
+it("rolls back staged photos if one file fails and clears linked images when removing inventory products", async () => {
+  // A previously saved inventory has no revision or photo metadata.
+  const [product] = result.products;
+  mocks.records.get(receiptKey)!.inventory = { vendor: result.vendor, date: result.date, reference: result.reference, products: [product] };
+  const path = inventoryPhotosUrl("receipt", 0);
+  const png = await tinyPng();
+  expect((await addPhotos(photoRequest(path, "POST", files(png, Buffer.from("not an image"))))).status).toBe(415);
+  expect(mocks.objects.size).toBe(0);
+  expect((await inventory())[0].products[0]).not.toHaveProperty("photos");
+  expect((await addPhotos(photoRequest(path, "POST", files(png)))).status).toBe(201);
+  expect((await DELETE(removal())).status).toBe(200);
+  expect(mocks.objects.size).toBe(0);
+  expect(await inventory()).toEqual([]);
+  expect(mocks.records.has(fileKey)).toBe(true);
+});
+
+it("keeps photo writes isolated from other projects, read links, and stale receipt revisions", async () => {
+  await POST(request());
+  const [receipt] = await inventory();
+  const path = inventoryPhotosUrl(receipt.id, 0, receipt.revision);
+  mocks.actor.mockResolvedValueOnce({ projectId, role: "viewer", accessLinkId: "read-only" });
+  expect((await addPhotos(photoRequest(path, "POST"))).status).toBe(403);
+  mocks.actor.mockResolvedValueOnce({ projectId: "another-project", role: "editor" });
+  expect((await getPhoto(photoRequest(`${path}&photoId=other`))).status).toBe(404);
+  expect((await DELETE(removal())).status).toBe(200);
+  await POST(request());
+  expect((await addPhotos(photoRequest(path, "POST", files(await tinyPng())))).status).toBe(404);
+  expect(mocks.objects.size).toBe(0);
+});

@@ -270,6 +270,21 @@ for (const [section, label] of Object.entries(sections)) {
   });
 }
 
+test("Inventory opens from the project menu and follows the expenses permission", async ({ page }) => {
+  const calls = await mockProject(page, { apiFixtures: { "/api/inventory": { receipts: [] } } });
+  await page.goto(`${address}/projects/sample-house/overview?role=viewer`);
+  const navigation = page.locator(".sidebar nav");
+  await navigation.getByRole("button", { name: "Inventario" }).click();
+  await expect(page).toHaveURL(/\/projects\/sample-house\/inventory/);
+  await expect(page.locator(".topbar h1")).toHaveText("Inventario");
+  await expect(page.getByText("Todavía no hay productos en el inventario de este proyecto.")).toBeVisible();
+  const reads = calls.filter(call => call.path === "/api/inventory").length;
+  await page.goto(`${address}/projects/sample-house/inventory?role=viewer&deny=expenses`);
+  await expect(page.getByText("No tienes acceso a esta sección", { exact: true })).toBeVisible();
+  await expect(navigation.getByRole("button", { name: "Inventario" })).toHaveCount(0);
+  expect(calls.filter(call => call.path === "/api/inventory")).toHaveLength(reads);
+});
+
 test("Furniture stays under Distribution for a permitted viewer across nested routes, reload and legacy links", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
