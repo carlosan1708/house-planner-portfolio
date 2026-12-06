@@ -37,6 +37,7 @@ export type PurchaseRecord = {
 };
 
 export type ExpenseDocumentRecord = {
+  inventoryProductCount?: number;
   paymentIds?: string[];
   paymentCount?: number;
   outsideObjective?: boolean;

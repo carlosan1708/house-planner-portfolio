@@ -965,3 +965,24 @@ details.paid-line {
 @media (pointer: coarse) {
   .expense-chip-row a { min-height: 44px; }
 }
+.expense-inventory-check,
+.expense-form .expense-inventory-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.expense-inventory-check input[type="checkbox"],
+.expense-form .expense-inventory-check input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  flex: 0 0 18px;
+  accent-color: #1d4ed8;
+}

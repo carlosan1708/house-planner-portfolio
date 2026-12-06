@@ -75,6 +75,7 @@ export async function legacyExpenseDocuments(projectId: string, media?: Awaited<
     const data = file.data();
     if (data.projectId !== projectId || data.deletedAt || data.folderId !== invoiceFolder.id || data.expenseDocumentId || data.mediaRole === "financial_document" || data.source === "expense_purchase" || !/^(image\/|application\/pdf$)/.test(String(data.contentType || ""))) return [];
     return [{ id: `legacy:${file.id}`, title: String(data.fileName || "Comprobante"), documentType: "receipt" as const,
+      inventoryProductCount: Array.isArray(data.inventory?.products) ? data.inventory.products.length : 0,
       documentDate: "", vendor: "", reference: "", notes: "", amount: null, currency: "CRC" as const,
       purchaseId: null, purchaseTitle: "", budgetLineIds: [], budgetLines: [], budgetLineId: null, budgetLineLabel: "",
       files: [mediaJson(file)], createdAt: expenseIso(data.createdAt), updatedAt: expenseIso(data.updatedAt) }];

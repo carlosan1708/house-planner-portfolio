@@ -3,6 +3,7 @@ import { build } from "esbuild";
 import { createServer, type Server } from "node:http";
 import { readFile } from "node:fs/promises";
 import type { ExpenseDocumentRecord } from "../lib/expense-records";
+import type { InventoryPhoto } from "../lib/inventory";
 
 // Browser coverage uses the real component with isolated in-memory API data.
 let server: Server, address: string;
@@ -13,7 +14,18 @@ const purchase = { id: "purchase", title: "Materiales para pisos", purchaseDate:
 const payment = { id: "old-payment", budgetLineId: null, budgetLineLabel: "", purchaseId: "purchase", amount: 400, paymentDate: "2026-10-15", payee: "Primer abono", reference: "", notes: "", documentId: null, documentTitle: "", documentType: null, documentIds: [] as string[], accountingMode: "ledger", paymentKind: "partial", createdAt: "", updatedAt: "" };
 
 test.beforeAll(async () => {
-  const bundle = await build({ stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import ExpensesWorkspace from './app/components/ExpensesWorkspace'; createRoot(document.getElementById('root')).render(<main style={{padding:16}}><ExpensesWorkspace mode="real" language="es" isOwner={new URLSearchParams(location.search).get("role")!=="viewer"} projectId="synthetic-project"/></main>);`, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, outfile: "receipt-ui.js", platform: "browser", define: { "process.env.NODE_ENV": '"production"' }, plugins: [{ name: "receipt-image", setup(builder) { builder.onResolve({ filter: /^next\/image$/ }, () => ({ path: "next/image", namespace: "receipt-mock" })); builder.onLoad({ filter: /.*/, namespace: "receipt-mock" }, () => ({ contents: "import React from 'react'; export default function Image({unoptimized,fill,priority,...props}){return <img {...props}/>;}", loader: "tsx", resolveDir: process.cwd() })); } }] });
+  const bundle = await build({ stdin: { contents: `
+    import React from 'react';
+    import {createRoot} from 'react-dom/client';
+    import ExpensesWorkspace from './app/components/ExpensesWorkspace';
+    import InventoryWorkspace from './app/components/InventoryWorkspace';
+    const editor = new URLSearchParams(location.search).get("role") !== "viewer";
+    createRoot(document.getElementById('root')).render(<main style={{padding:16}}>{
+      location.pathname.endsWith('/inventory')
+        ? <InventoryWorkspace mode="real" language="es" canUpload={editor} projectId="synthetic-project"/>
+        : <ExpensesWorkspace mode="real" language="es" isOwner={editor} projectId="synthetic-project"/>
+    }</main>);
+  `, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, outfile: "receipt-ui.js", platform: "browser", define: { "process.env.NODE_ENV": '"production"' }, plugins: [{ name: "receipt-image", setup(builder) { builder.onResolve({ filter: /^next\/image$/ }, () => ({ path: "next/image", namespace: "receipt-mock" })); builder.onLoad({ filter: /.*/, namespace: "receipt-mock" }, () => ({ contents: "import React from 'react'; export default function Image({unoptimized,fill,priority,...props}){return <img {...props}/>;}", loader: "tsx", resolveDir: process.cwd() })); } }] });
   const css = await readFile("app/globals.css", "utf8") + (bundle.outputFiles.find((file) => file.path.endsWith(".css"))?.text || "");
   const javascript = bundle.outputFiles.find((file) => file.path.endsWith(".js"))!.text;
   server = createServer((request, response) => { if (request.url === "/receipt-ui.js") { response.setHeader("content-type", "text/javascript"); response.end(javascript); } else { response.setHeader("content-type", "text/html"); response.end(`<html lang="es"><meta name="viewport" content="width=device-width,initial-scale=1"><style>:root{--font-geist-sans:Arial;--font-geist-mono:monospace}${css}</style><div id="root"></div><script src="/receipt-ui.js"></script></html>`); } });
@@ -21,12 +33,14 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { if (server) await new Promise<void>((done) => server.close(() => done())); });
 
-async function mockApi(page: Page, agreedTotal = 1000, options: { paymentsModelVersion?: 2; excelImport?: boolean; history?: boolean; linkedAmounts?: boolean } = {}) {
+async function mockApi(page: Page, agreedTotal = 1000, options: { paymentsModelVersion?: 2; excelImport?: boolean; history?: boolean; linkedAmounts?: boolean; failFirstAnalysis?: boolean } = {}) {
   const calls: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
   let payments: Array<Omit<typeof payment, "budgetLineId" | "purchaseId" | "documentId"> & {
     budgetLineId: string | null; purchaseId: string | null; documentId: string | null; currency?: "CRC" | "USD";
   }> = [structuredClone(payment)];
   let documents = Array.from({ length: 18 }, (_, index) => ({ ...receipt, id: `receipt-${index + 1}`, title: index ? `Comprobante de materiales con nombre largo ${index + 1}` : receipt.title }));
+  let photos: InventoryPhoto[] = [];
+  let failAnalysis = options.failFirstAnalysis;
   if (options.excelImport) Object.assign(payments[0], { source: "excel-import", accountingMode: "historical-detail", budgetLineId: "import-line", purchaseId: null, payee: "", paymentDate: "", documentIds: [receipt.id] });
   if (options.history) payments = [
     { ...payment, id: "history-a", amount: 800, paymentDate: "2026-10-16", payee: "Anticipo municipal" },
@@ -47,8 +61,44 @@ async function mockApi(page: Page, agreedTotal = 1000, options: { paymentsModelV
     if (path === "/api/files") return route.fulfill({ contentType: "image/png", body: image });
     const json = request.headers()["content-type"]?.includes("application/json") ? request.postDataJSON() : undefined;
     if (request.method() !== "GET") calls.push({ path, method: request.method(), body: json });
+    if (path === "/api/inventory/photos") {
+      if (request.method() === "POST") {
+        const names = [...(request.postDataBuffer()?.toString().matchAll(/filename="([^"]+)"/g) || [])];
+        photos = [...photos, ...names.map(([, name]) => ({
+          id: name, name, size: image.length, contentType: "image/png", createdAt: "2026-10-15",
+        }))];
+        return route.fulfill({ status: 201, json: { photos } });
+      }
+      if (request.method() === "DELETE") {
+        const id = new URL(request.url()).searchParams.get("photoId");
+        photos = photos.filter((photo) => photo.id !== id);
+        return route.fulfill({ json: { photos } });
+      }
+      return route.fulfill({ contentType: "image/png", body: image });
+    }
+    if (path === "/api/inventory") {
+      if (request.method() === "POST") {
+        if (failAnalysis) { failAnalysis = false; return route.fulfill({ status: 503, json: { error: "Análisis no disponible" } }); }
+        documents = documents.map((item) => item.id === json.receiptId ? { ...item, inventoryProductCount: 1 } : item);
+        return route.fulfill({ json: { count: 1 } });
+      }
+      if (request.method() === "DELETE") {
+        const id = new URL(request.url()).searchParams.get("receiptId");
+        documents = documents.map((item) => item.id === id ? { ...item, inventoryProductCount: 0 } : item);
+        return route.fulfill({ json: { ok: true } });
+      }
+      return route.fulfill({ json: { receipts: documents.filter((item) => item.inventoryProductCount).map((item) => ({
+        id: item.id, title: item.title, reference: "FAC-19", vendor: "Ferretería", date: "2026-10-15",
+        products: [{ name: "Junta de PVC", sku: "PVC-19", quantity: 3, unit: "unidades", unitPrice: 450, lineTotal: 1350, currency: "CRC", photos }],
+      })) } });
+    }
     if (path === "/api/expenses/documents") {
-      if (request.method() === "POST") { documents = [...documents, { ...receipt, id: "uploaded", title: "Comprobante nuevo.png" }]; return route.fulfill({ json: { id: "uploaded" } }); }
+      if (request.method() === "POST") {
+        const document = { ...receipt, id: "uploaded", title: "Comprobante nuevo.png" };
+        documents = [...documents, document];
+        return route.fulfill({ json: { id: document.id, document } });
+      }
+      if (request.method() === "PATCH") return route.fulfill({ json: { ok: true } });
       return route.fulfill({ json: { documents, purchases: [purchase] } });
     }
     if (path === "/api/expenses/purchases") return route.fulfill({ json: { purchases: [{ ...purchase, amount: agreedTotal }] } });
@@ -63,6 +113,121 @@ async function mockApi(page: Page, agreedTotal = 1000, options: { paymentsModelV
   });
   return calls;
 }
+
+test("activates inventory on a saved receipt and confirms removal of its products", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const calls = await mockApi(page);
+  await page.goto(`${address}/projects/synthetic-project/expenses?expenseTab=documents&expenseRecord=receipt-1`);
+  const card = page.locator(".document-card");
+  const check = card.getByRole("checkbox", { name: "Agregar al inventario con IA" });
+  await expect(check).not.toBeChecked();
+  await check.click();
+  await expect(page.getByRole("status").filter({ hasText: "Se agregó 1 producto al Inventario." })).toBeVisible();
+  await expect(check).toBeChecked();
+
+  await card.getByRole("link", { name: "Ver inventario" }).click();
+  await expect(page.getByRole("heading", { name: "Junta de PVC" })).toBeVisible();
+  await expect(page.getByText("3 unidades")).toBeVisible();
+  await expect(page.getByText("Precio unitario")).toBeVisible();
+  await assertNoOverflow(page);
+  await page.reload();
+  await page.getByRole("link", { name: "Comprobante · FAC-19" }).click();
+  await expect(check).toBeChecked();
+
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("borrar del Inventario el producto");
+    await dialog.dismiss();
+  });
+  await check.click();
+  await expect(check).toBeChecked();
+  expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(0);
+  page.once("dialog", (dialog) => dialog.accept());
+  await check.click();
+  await expect(check).not.toBeChecked();
+  await expect(card.getByRole("heading", { name: receipt.title })).toBeVisible();
+  await page.goto(`${address}/projects/synthetic-project/inventory`);
+  await expect(page.getByText(/Marcá «Agregar al inventario con IA»/)).toBeVisible();
+});
+
+test("adds multiple product photos, previews them on mobile and can leave the product without photos", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const calls = await mockApi(page);
+  await page.goto(`${address}/projects/synthetic-project/expenses?expenseTab=documents&expenseRecord=receipt-1`);
+  const card = page.locator(".document-card");
+  await card.getByRole("checkbox", { name: "Agregar al inventario con IA" }).click();
+  await card.getByRole("link", { name: "Ver inventario" }).click();
+  const gallery = page.getByRole("region", { name: "Fotos de Junta de PVC" });
+  await expect(gallery.getByRole("button", { name: "Agregar fotos" })).toBeVisible();
+  await expect(gallery.getByRole("img")).toHaveCount(0);
+  await gallery.locator('input[type="file"]').setInputFiles(
+    ["frente.png", "lateral.png"].map((name) => ({ name, mimeType: "image/png", buffer: image })),
+  );
+  await expect(gallery.getByRole("img")).toHaveCount(2);
+  expect(calls.filter((call) => call.path === "/api/inventory/photos" && call.method === "POST")).toHaveLength(1);
+  await page.reload();
+  await gallery.getByRole("button", { name: "Ver lateral.png" }).click();
+  const preview = page.getByRole("dialog", { name: "lateral.png" });
+  await expect(preview.getByRole("img", { name: "lateral.png" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(preview).toHaveCount(0);
+  await assertNoOverflow(page);
+  const readerUrl = new URL(page.url());
+  readerUrl.searchParams.set("role", "viewer");
+  const editorUrl = page.url();
+  await page.goto(readerUrl.href);
+  await expect(gallery.getByRole("img")).toHaveCount(2);
+  await expect(gallery.getByRole("button", { name: /Agregar fotos|Quitar/ })).toHaveCount(0);
+  await page.goto(editorUrl);
+  for (const name of ["frente.png", "lateral.png"]) {
+    page.once("dialog", (dialog) => dialog.accept());
+    const remove = gallery.getByRole("button", { name: `Quitar ${name}` });
+    await remove.click();
+    await expect(remove).toHaveCount(0);
+  }
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Junta de PVC" })).toBeVisible();
+  await expect(gallery.getByRole("img")).toHaveCount(0);
+});
+
+test("retries analysis of an uploaded receipt without uploading it again", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  const calls = await mockApi(page, 1000, { failFirstAnalysis: true });
+  await page.goto(`${address}/projects/synthetic-project/inventory`);
+  await page.getByRole("link", { name: "Subir comprobante" }).click();
+  const dialog = page.getByRole("dialog", { name: "Comprobante" });
+  const check = dialog.getByRole("checkbox", { name: "Agregar al inventario con IA" });
+  await expect(check).not.toBeChecked();
+  await check.check();
+  await dialog.locator('input[type="file"]').setInputFiles({ name: "Factura.png", mimeType: "image/png", buffer: image });
+  await dialog.getByRole("button", { name: "Guardar comprobante" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Comprobante guardado.");
+  await expect(check).toBeChecked();
+  await dialog.getByRole("button", { name: "Guardar comprobante" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: "Se agregó 1 producto al Inventario." })).toBeVisible();
+  expect(calls.filter((call) => call.path === "/api/expenses/documents" && call.method === "POST")).toHaveLength(1);
+  expect(calls.filter((call) => call.path === "/api/inventory" && call.method === "POST").map((call) => call.body)).toEqual([
+    { receiptId: "uploaded" }, { receiptId: "uploaded" },
+  ]);
+  await assertNoOverflow(page);
+});
+
+test("adds only the newly uploaded receipt to inventory when recording a payment", async ({ page }) => {
+  const calls = await mockApi(page);
+  await page.goto(address);
+  await page.getByRole("button", { name: "Registrar pago", exact: true }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Pago", exact: true });
+  await dialog.locator('input[name="expense-payment-crc-amount"]').fill("250");
+  await dialog.getByRole("button", { name: "Elegir comprobantes existentes" }).click();
+  await dialog.getByRole("button", { name: receipt.title, exact: true }).click();
+  await dialog.getByRole("checkbox", { name: "Agregar al inventario con IA los productos de comprobantes nuevos" }).check();
+  await dialog.locator('input[type="file"]').setInputFiles({ name: "Factura.png", mimeType: "image/png", buffer: image });
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: "Se agregó 1 producto al Inventario." })).toBeVisible();
+  expect(calls.map((call) => call.path)).toEqual(["/api/expenses/documents", "/api/expenses/payments", "/api/inventory"]);
+  expect(calls[1].body).toMatchObject({ amount: 250, documentIds: [receipt.id, "uploaded"] });
+  expect(calls[2].body).toEqual({ receiptId: "uploaded" });
+});
 
 test("keeps imported v2 payments visible and edits or deletes the same record from the combined view", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

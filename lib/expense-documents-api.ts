@@ -63,6 +63,7 @@ async function payload(projectId: string) {
       : [];
     const budgetLines = budgetLineIds.map((id) => storedBudgetLines.find((line) => line.id === id) || { id, label: id === data.budgetLineId ? String(data.budgetLineLabel || "") : "" });
     return {
+      inventoryProductCount: Array.isArray(data.inventory?.products) ? data.inventory.products.length : 0,
       id: item.id, paymentIds, paymentCount: paymentIds.length, outsideObjective: relatedPurchase?.data().outsideObjective === true, title: String(data.title || "Comprobante"), documentType: cleanExpenseDocumentType(data.documentType), documentDate: String(data.documentDate || ""),
       vendor: String(data.vendor || ""), reference: String(data.reference || ""), notes: String(data.notes || ""), amount: typeof data.amount === "number" ? data.amount : null,
       currency: data.currency === "USD" ? "USD" : "CRC", purchaseId: nullableId(data.purchaseId), purchaseTitle: String(data.purchaseTitle || ""),
@@ -74,7 +75,7 @@ async function payload(projectId: string) {
   const legacy = await legacyExpenseDocuments(projectId, media);
   for (const document of legacy) {
     const paymentIds = payments.docs.filter((payment) => !payment.data().deletedAt && expensePaymentDocumentIds(payment.data()).includes(document.id)).map((payment) => payment.id);
-    documents.push({ ...document, outsideObjective: false, paymentIds, paymentCount: paymentIds.length });
+    documents.push({ ...document, outsideObjective: false, paymentIds, paymentCount: paymentIds.length, inventoryProductCount: document.inventoryProductCount || 0 });
   }
   return { documents, purchases: purchases.docs.filter((item) => !item.data().deletedAt).map((item) => ({ id: item.id, title: String(item.data().title || "Compra"), budgetLineId: nullableId(item.data().budgetLineId) })) };
 }

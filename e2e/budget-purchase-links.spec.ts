@@ -311,7 +311,10 @@ test("opens an independent receipt and consumes the action so reload does not re
   await fixtures(page); await page.goto(scopedUrl("&newDocument=1"));
   const form = page.getByRole("dialog", { name: "Comprobante", exact: true });
   await expect(form.getByRole("textbox").first()).toHaveValue("");
-  await expect(form.getByRole("checkbox")).toHaveCount(0);
+  const inventory = form.getByRole("checkbox", { name: "Agregar al inventario con IA" });
+  await expect(inventory).toBeVisible();
+  await expect(inventory).not.toBeChecked();
+  await expect(form.getByRole("checkbox")).toHaveCount(1);
   await expect(form).toContainText("No hace falta indicar monto, abono ni partida");
   await page.keyboard.press("Escape"); await expect(form).toHaveCount(0); await page.reload(); await expect(form).toHaveCount(0);
 });

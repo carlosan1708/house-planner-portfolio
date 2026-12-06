@@ -1,0 +1,94 @@
+.inventory-workspace {
+  display: grid;
+  gap: 16px;
+}
+
+.inventory-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+
+.inventory-toolbar label {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 220px;
+  max-width: 420px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.inventory-toolbar input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+}
+
+.inventory-products {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.inventory-product {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+  color: #172033;
+  overflow-wrap: anywhere;
+}
+
+.inventory-product h3 { margin: 0 0 4px; font-size: 16px; }
+.inventory-product p,
+.inventory-product time { margin: 4px 0; color: #475569; font-size: 13px; }
+.inventory-product dl { display: grid; gap: 6px; margin: 0; font-size: 13px; }
+.inventory-product dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 10px; }
+.inventory-product dd { margin: 0; font-weight: 600; }
+.inventory-product dt { color: #475569; }
+.inventory-receipt { display: flex; align-items: center; min-height: 44px; color: #1d4ed8; font-size: 13px; }
+.inventory-toolbar .link-button { min-height: 44px; }
+
+.inventory-photo-gallery { display: grid; justify-items: start; gap: 8px; min-width: 0; }
+.inventory-photo-gallery ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.inventory-photo-gallery li { display: grid; gap: 4px; min-width: 0; }
+.inventory-photo-gallery .secondary-button,
+.inventory-photo-gallery .inventory-photo-remove { min-height: 44px; }
+.inventory-photo-preview {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  padding: 0;
+  background: #f1f5f9;
+  overflow: hidden;
+}
+.inventory-photo-preview img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; }
+.inventory-photo-remove {
+  justify-self: end;
+  min-width: 44px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  color: #991b1b;
+  font-size: 18px;
+}
+.inventory-photo-gallery [role="alert"] { color: #991b1b; }

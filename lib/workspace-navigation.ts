@@ -1,11 +1,12 @@
 import { WORKSPACE_TABS, type WorkspaceTab } from "./project";
 
-export const WORKSPACE_SECTIONS = [...WORKSPACE_TABS, "furniture", "access", "analytics"] as const;
+export const WORKSPACE_SECTIONS = [...WORKSPACE_TABS, "inventory", "furniture", "access", "analytics"] as const;
 export type WorkspaceSection = (typeof WORKSPACE_SECTIONS)[number];
 
-/** Furniture uses the same model and source-document access as Distribution. */
 export function workspacePermissionTab(section: Exclude<WorkspaceSection, "access" | "analytics">): WorkspaceTab {
-  return section === "furniture" ? "distribution" : section;
+  if (section === "furniture") return "distribution";
+  if (section === "inventory") return "expenses";
+  return section;
 }
 
 export type BudgetRouteScope = {
