@@ -92,12 +92,12 @@ describe("independent receipts and real payments", () => {
   });
 
   it("prefills a settlement from its own agreed total and previous payments", async () => {
-    const mock = api(); await render(true, true); await click("Pagar saldo"); expect(dialog().querySelector<HTMLInputElement>('input[name="expense-payment-crc-amount"]')?.value).toBe("600");
+    const mock = api(); await render(true, true); await click("Sin partida, 1 registro"); await click("Pagar saldo"); expect(dialog().querySelector<HTMLInputElement>('input[name="expense-payment-crc-amount"]')?.value).toBe("600");
     await click("Guardar pago", dialog()); expect(JSON.parse(String(mock.writes()[0][1]!.body))).toMatchObject({ purchaseId: purchase.id, budgetLineId: null, amount: 600, paymentKind: "settlement" });
   });
 
   it("preserves decimal CRC balances rather than multiplying their digits", async () => {
-    const mock = api({ purchaseAmount: 1000.75 }); await render(true, true); await click("Pagar saldo"); expect(dialog().querySelector<HTMLInputElement>('input[name="expense-payment-crc-amount"]')?.value).toBe("600.75");
+    const mock = api({ purchaseAmount: 1000.75 }); await render(true, true); await click("Sin partida, 1 registro"); await click("Pagar saldo"); expect(dialog().querySelector<HTMLInputElement>('input[name="expense-payment-crc-amount"]')?.value).toBe("600.75");
     await value('input[name="expense-payment-crc-amount"]', "600.70");
     await click("Guardar pago", dialog()); expect(JSON.parse(String(mock.writes()[0][1]!.body))).toMatchObject({ amount: 600.7, paymentKind: "partial" });
   });

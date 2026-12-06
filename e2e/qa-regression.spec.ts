@@ -1143,6 +1143,7 @@ test(`on-demand QA regression · ${suite}`, async ({ browser }) => {
         await purchaseForm.getByLabel(/Amount.*optional|Monto.*opcional/).fill("900");
         await purchaseForm.getByRole("button", { name: /Save purchase|Guardar compra/ }).click();
         const purchaseCard = owner.page.locator(".purchase-card").filter({ hasText: purchaseTitle });
+        await owner.page.getByRole("searchbox", { name: /Search inventory|Buscar en Inventario/ }).fill(purchaseTitle);
         await expect(purchaseCard).toBeVisible();
         const purchasePayload = await json<{ purchases: Array<{ id: string; title: string; amount: number; budgetLineId: string | null }> }>(await owner.page.request.get("/api/expenses/purchases"));
         const purchase = purchasePayload.purchases.find((item) => item.title === purchaseTitle)!;
@@ -1165,6 +1166,7 @@ test(`on-demand QA regression · ${suite}`, async ({ browser }) => {
         expect((await json<BudgetState>(await owner.page.request.get("/api/budget"))).spent).toBe(baseline.spent);
 
         await openSection(owner.page, "Inventory", "Inventario");
+        await owner.page.getByRole("searchbox", { name: /Search inventory|Buscar en Inventario/ }).fill(purchaseTitle);
         await purchaseCard.getByRole("button", { name: /Record installment|Register installment|Register partial payment|Registrar abono/ }).click();
         const partialForm = owner.page.locator(".payment-form");
         await partialForm.getByLabel(/Amount paid|Monto pagado/).fill("300");
@@ -1184,6 +1186,7 @@ test(`on-demand QA regression · ${suite}`, async ({ browser }) => {
         }));
         expect(invalidSettlement.status()).toBe(409);
         expect((await payments()).filter((item) => item.purchaseId === purchase.id)).toHaveLength(1);
+        await owner.page.getByRole("searchbox", { name: /Search inventory|Buscar en Inventario/ }).fill(purchaseTitle);
         await purchaseCard.getByRole("button", { name: /Pay balance|Pagar saldo/ }).click();
         const settlementForm = owner.page.locator(".payment-form");
         await expect(settlementForm.getByLabel(/Amount paid|Monto pagado/)).toHaveValue("600");

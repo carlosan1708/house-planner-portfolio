@@ -8,7 +8,7 @@ export const ASSISTANT_EDITABLE_FIELDS = [
 
 export type AssistantEditableField = (typeof ASSISTANT_EDITABLE_FIELDS)[number];
 export type AssistantLanguage = "en" | "es";
-export type AssistantStage = "thinking" | "answering" | "documents" | "notes" | "budget" | "proposal" | "verifying";
+export type AssistantStage = "thinking" | "answering" | "documents" | "notes" | "budget" | "inventory" | "proposal" | "verifying";
 export type AssistantCitation = {
   id: string;
   kind: "budget" | "document" | "note";

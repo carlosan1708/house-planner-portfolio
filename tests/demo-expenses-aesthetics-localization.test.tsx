@@ -104,6 +104,7 @@ describe("demo expense and aesthetics language projection", () => {
     const crc = (value: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "CRC", maximumFractionDigits: 0 }).format(value);
     expect(host.querySelector(".expense-total strong")?.textContent).toBe(crc(1250000));
     workspace = "inventory"; await render();
+  await click("No budget line", host.querySelector(".inventory-purchases")!);
     await vi.waitFor(() => expect(host.querySelectorAll(".purchase-card")).toHaveLength(2));
     const cards = host.querySelectorAll(".purchase-card");
     expect(cards[0].textContent).toContain(`Pending: ${crc(395000)}`);

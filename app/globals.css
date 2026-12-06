@@ -379,8 +379,10 @@ html,body{background:var(--paper);color:var(--ink)}.sidebar{background:linear-gr
 .assistant-answer :is(ul,ol) { padding-inline-start:1.25rem; }
 .assistant-answer li + li { margin-top:4px; }
 .assistant-answer a,.assistant-action-results a { color:#205b42; text-underline-offset:3px; }
-.assistant-sources { margin-top:14px; padding-top:9px; border-top:1px solid var(--line); }
-.assistant-source-label { margin-bottom:7px; color:#52635a; font-size:12px; font-weight:700; }
+.assistant-sources { margin-top:10px; border-top:1px solid var(--line); }
+.assistant-source-label { width:fit-content; min-height:44px; line-height:44px; color:#52635a; font-size:13px; font-weight:700; cursor:pointer; }
+.assistant-source-label span { color:#52635a; font-weight:500; }
+.assistant-source-label:focus-visible { outline:2px solid #205b42; outline-offset:3px; border-radius:4px; }
 .assistant-source-file { padding:9px 10px 5px; margin-top:6px; border:1px solid #dee8df; border-radius:10px; background:#f6f9f5; }
 .assistant-source-file b { display:block; font-size:13px; line-height:1.4; }
 .assistant-source-actions,.assistant-citations { display:flex; flex-wrap:wrap; gap:4px 8px; }

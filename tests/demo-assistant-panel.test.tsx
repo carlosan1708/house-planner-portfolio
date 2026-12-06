@@ -44,6 +44,10 @@ describe("scripted demo in the actual assistant panel", () => {
     expect(container.querySelector(".assistant-message.assistant")?.textContent).toContain("$55,000");
     expect(container.querySelector(".assistant-message.assistant")?.textContent).toContain("$6,200");
     expect(container.querySelector(".assistant-message.assistant")?.textContent).toContain("$500 excess");
+    const sources = container.querySelector<HTMLDetailsElement>(".assistant-sources details")!;
+    expect(sources.open).toBe(false);
+    await act(async () => sources.querySelector<HTMLElement>("summary")!.click());
+    expect(sources.open).toBe(true);
     await click("Fictional demo budget"); expect(props.onOpenBudget).toHaveBeenCalledWith(undefined);
     expect(container.querySelector(".assistant-proposal")).toBeNull();
 

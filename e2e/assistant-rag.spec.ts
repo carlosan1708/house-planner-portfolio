@@ -200,6 +200,7 @@ test("discards a pending response on project change and opens only the new proje
   expect(await ask()).toMatchObject({ projectId: "beta" });
   await expect(page.getByText("Private Beta amount")).toBeVisible();
   await expect(page.getByText("Private Alpha amount")).toHaveCount(0);
+  await page.locator(".assistant-sources summary").click();
   await expect(page.getByRole("link", { name: /Factura · p. 2/ })).toHaveAttribute("href", /project=beta#page=2$/);
 });
 
@@ -259,7 +260,7 @@ test("explains a saved reminder's email failure and keeps English on saved actio
   await expect(page.getByRole("link", { name: "Payment", exact: true })).toHaveAttribute("href", "/projects/alpha/expenses?expenseTab=payments&expenseRecord=first-payment&lang=en");
 });
 
-test("renders readable document answers and groups preview pages with one download", async ({ page }, testInfo) => {
+test("keeps the answer free of inline links and folds document pages under Sources", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const file = "/api/files?id=plans&preview=pdf&project=alpha";
   const title = "Planos municipales de Casa Mirador.pdf";
@@ -278,11 +279,16 @@ test("renders readable document answers and groups preview pages with one downlo
   await panel.getByRole("button", { name: "Enviar mensaje" }).click();
 
   await expect(panel.getByText("Versión municipal", { exact: true })).toBeVisible();
-  await expect(panel.getByRole("link", { name: "Abrir página" })).toHaveAttribute("href", file + "#page=2");
+  await expect(panel.getByText("Abrir página", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("link", { name: "Abrir página" })).toHaveCount(0);
   await expect(panel.getByRole("link", { name: "Enlace no verificado" })).toHaveCount(0);
   const sources = panel.getByRole("region", { name: "Fuentes" });
+  await expect(sources.locator("summary")).toHaveText("Fuentes (1)");
+  await expect(sources.getByRole("link")).toHaveCount(0);
+  await sources.locator("summary").click();
   await expect(sources.getByText(title, { exact: true })).toHaveCount(1);
   await expect(sources.getByRole("link", { name: "Descargar " + title })).toHaveAttribute("href", "/api/files?id=plans&project=alpha");
+  await expect(sources.getByRole("link", { name: title + " · p. 2", exact: true })).toHaveAttribute("href", file + "#page=2");
   await expect(sources.getByRole("link", { name: title + " · p. 22" })).toHaveAttribute("href", file + "#page=22");
   await expect(panel.getByRole("button", { name: "Adjuntar factura o comprobante" })).toBeVisible();
 

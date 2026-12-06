@@ -1,4 +1,5 @@
 import { firestore } from "./firebase-admin";
+import type { ReceiptInventory } from "./inventory";
 import { DOCUMENTS, EXPENSE_DOCUMENTS } from "./project";
 import { documentKey, ragFolderState, resolveRagSource } from "./rag-sources";
 
@@ -24,4 +25,24 @@ export function inventoryReceiptData(target: ReceiptTarget, data: FirebaseFirest
   if (!folders?.invoiceFolderId || receipt.folderId !== folders.invoiceFolderId) return null;
   const source = resolveRagSource(projectId, documentKey(target.ref.id), receipt, folders);
   return source?.section === "expenses" && source.expenseReceiptId === target.id ? receipt : null;
+}
+
+export async function listInventoryReceiptRecords(projectId: string) {
+  const [receipts, folders] = await Promise.all([
+    firestore.collection(EXPENSE_DOCUMENTS).where("projectId", "==", projectId).get(),
+    ragFolderState(projectId),
+  ]);
+  const legacy = folders.invoiceFolderId ? await firestore.collection(DOCUMENTS)
+    .where("projectId", "==", projectId).where("folderId", "==", folders.invoiceFolderId).get() : null;
+  const records = [
+    ...receipts.docs.map((doc) => ({ id: doc.id, data: liveInventoryReceipt(doc.data(), projectId) })),
+    ...(legacy?.docs.map((doc) => {
+      const id = `legacy:${doc.id}`;
+      return { id, data: inventoryReceiptData({ id, legacy: true, ref: doc.ref }, doc.data(), projectId, folders) };
+    }) || []),
+  ];
+  return records.flatMap(({ id, data }) => {
+    const inventory = data?.inventory as ReceiptInventory | undefined;
+    return data && inventory && Array.isArray(inventory.products) && inventory.products.length ? [{ id, data, inventory }] : [];
+  });
 }
