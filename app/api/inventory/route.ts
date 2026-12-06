@@ -7,7 +7,7 @@ import { requireTabAccess } from "@/lib/auth";
 import { firestore, projectBucket } from "@/lib/firebase-admin";
 import { geminiConfigured } from "@/lib/gemini";
 import type { InventoryReceipt, ReceiptInventory } from "@/lib/inventory";
-import { extractReceiptInventory } from "@/lib/inventory-extraction";
+import { extractReceiptInventory, InventorySubtotalMismatch } from "@/lib/inventory-extraction";
 import { deleteInventoryPhotos } from "@/lib/inventory-photo-storage";
 import { inventoryReceiptTarget, inventoryReceiptData, liveInventoryReceipt, validInventoryId } from "@/lib/inventory-store";
 import { DOCUMENTS, EXPENSE_DOCUMENTS } from "@/lib/project";
@@ -29,6 +29,9 @@ function listEntry(id: string, data: FirebaseFirestore.DocumentData | null): Inv
 
 function failure(error: unknown) {
   if (error instanceof InventoryError) return NextResponse.json({ error: error.message }, { status: error.status });
+  if (error instanceof InventorySubtotalMismatch) {
+    return NextResponse.json({ error: "La suma de los productos no coincide con el subtotal del comprobante. Revisá si se ven todos los artículos y volvé a analizarlo." }, { status: 422 });
+  }
   return NextResponse.json({ error: "No se pudo analizar el comprobante. Intentá de nuevo." }, { status: 503 });
 }
 
