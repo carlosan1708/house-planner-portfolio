@@ -307,7 +307,7 @@ test("preselects an editor's purchase and offers its receipt after saving", asyn
   await expect(form.getByRole("textbox").first()).toHaveValue(line.item);
   await expect(form.locator("select").filter({ has: page.locator(`option[value="${line.id}"]`) })).toHaveValue(line.id);
   await form.getByRole("button", { name: /^Guardar/ }).click();
-  await expect(page.getByRole("status")).toContainText("Compra guardada");
+  await expect(page.getByRole("status").filter({ hasText: "Compra guardada" })).toBeVisible();
   expect(writes[0]).toMatchObject({ budgetLineId: line.id, title: line.item, vendor: line.supplier });
   await page.getByRole("button", { name: "Agregar comprobante" }).click();
   await expect(page.getByRole("dialog", { name: "Comprobante", exact: true })).toBeVisible();

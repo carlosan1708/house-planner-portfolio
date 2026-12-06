@@ -37,7 +37,7 @@
   overflow-wrap: anywhere;
 }
 
-.inventory-product h3 { margin: 0 0 4px; font-size: 16px; }
+.inventory-product h4 { margin: 0 0 4px; font-size: 16px; }
 .inventory-product p,
 .inventory-product time { margin: 4px 0; color: #475569; font-size: 13px; }
 .inventory-product dl { display: grid; gap: 6px; margin: 0; font-size: 13px; }
@@ -46,6 +46,22 @@
 .inventory-product dt { color: #475569; }
 .inventory-receipt { display: flex; align-items: center; min-height: 44px; color: #1d4ed8; font-size: 13px; }
 .inventory-toolbar .link-button { min-height: 44px; }
+.inventory-receipt-title { margin: 0; color: #475569; overflow-wrap: anywhere; }
+.inventory-group { min-width: 0; }
+.inventory-purchase-group + .inventory-purchase-group { margin-top: 16px; }
+.inventory-group > h3 { margin: 0 0 10px; font-size: 15px; overflow-wrap: anywhere; }
+.inventory-group > h3 small { margin-inline-start: 6px; color: #475569; }
+.inventory-line-picker { display: grid; gap: 4px; min-width: 0; color: #475569; font-size: 13px; }
+.inventory-line-picker select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #172033;
+  padding: 6px 10px;
+}
 
 .inventory-photo-gallery { display: grid; justify-items: start; gap: 8px; min-width: 0; }
 .inventory-photo-gallery ul {

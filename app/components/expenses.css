@@ -986,3 +986,31 @@ details.paid-line {
   flex: 0 0 18px;
   accent-color: #1d4ed8;
 }
+
+.document-card .receipt-inventory-status {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 0;
+  color: #314765;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.document-card .receipt-inventory-status[data-phase="failed"] { color: #9f1239; }
+.receipt-inventory-spinner {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  align-self: center;
+  border: 2px solid #a5b8ce;
+  border-top-color: #1d4ed8;
+  border-radius: 50%;
+  animation: receipt-inventory-spin .8s linear infinite;
+}
+
+@keyframes receipt-inventory-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .receipt-inventory-spinner { animation: none; }
+}
