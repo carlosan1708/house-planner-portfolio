@@ -234,7 +234,7 @@ async function waitForProjectReady(page: Page) {
 
 async function verifyNavigation(page: Page) {
   const sections = [
-    ["overview", "Overview", "Resumen"], ["activity", "Activity", "Actividad"], ["budget", "Budget", "Presupuesto"], ["quotes", "Quotes", "Cotizaciones"], ["expenses", "Purchases/Expenses", "Compras/Gastos"],
+    ["overview", "Overview", "Resumen"], ["activity", "Activity", "Actividad"], ["budget", "Budget", "Presupuesto"], ["quotes", "Quotes", "Cotizaciones"], ["expenses", "Expenses", "Gastos"],
     ["documents", "Documents", "Documentos"], ["notes", "Notes", "Notas"], ["aesthetics", "Aesthetics", "Estética"], ["approvals", "Approvals", "Aprobaciones"], ["plan", "Plan & schedule", "Plan y cronograma"],
     ["decisions", "Decisions", "Decisiones"], ["site", "Site progress", "Progreso de obra"], ["access", "Access", "Acceso"],
   ];
@@ -1106,7 +1106,7 @@ test(`on-demand QA regression · ${suite}`, async ({ browser }) => {
           await expect(option).toHaveAttribute("aria-pressed", "true");
         };
 
-        await openSection(owner.page, "Purchases/Expenses", "Compras/Gastos");
+        await openSection(owner.page, "Expenses", "Gastos");
         await owner.page.getByRole("button", { name: /^(Upload receipts|Subir comprobantes)$/ }).click();
         const documentForm = owner.page.locator(".expense-form");
         await documentForm.getByLabel(/Description.*optional|Descripción.*opcional/).fill(receiptTitle);
@@ -1136,7 +1136,7 @@ test(`on-demand QA regression · ${suite}`, async ({ browser }) => {
         expect((await json<BudgetState>(await owner.page.request.get("/api/budget"))).spent).toBe(baseline.spent);
 
         // A total agreed for a purchase is separate from the actual payments.
-        await owner.page.locator(".expense-tabs").getByRole("button", { name: /Products|Productos/ }).click();
+        await openSection(owner.page, "Inventory", "Inventario");
         await owner.page.getByRole("button", { name: /New purchase|Nueva compra/ }).click();
         const purchaseForm = owner.page.locator(".expense-form");
         await purchaseForm.getByLabel(/Description.*optional|Descripción.*opcional/).fill(purchaseTitle);
@@ -1149,6 +1149,7 @@ test(`on-demand QA regression · ${suite}`, async ({ browser }) => {
         expect(purchase).toMatchObject({ amount: 900, budgetLineId: null });
         expect((await json<BudgetState>(await owner.page.request.get("/api/budget"))).spent).toBe(baseline.spent);
 
+        await openSection(owner.page, "Expenses", "Gastos");
         await owner.page.getByRole("button", { name: /^(Record payment|Register payment|Registrar pago)$/ }).first().click();
         const unassignedForm = owner.page.locator(".payment-form");
         await unassignedForm.getByLabel(/Amount paid|Monto pagado/).fill("100");
@@ -1163,7 +1164,7 @@ test(`on-demand QA regression · ${suite}`, async ({ browser }) => {
         expect(unassigned.documentIds.sort()).toEqual([receipt.id, payroll.id].sort());
         expect((await json<BudgetState>(await owner.page.request.get("/api/budget"))).spent).toBe(baseline.spent);
 
-        await owner.page.locator(".expense-tabs").getByRole("button", { name: /Products|Productos/ }).click();
+        await openSection(owner.page, "Inventory", "Inventario");
         await purchaseCard.getByRole("button", { name: /Record installment|Register installment|Register partial payment|Registrar abono/ }).click();
         const partialForm = owner.page.locator(".payment-form");
         await partialForm.getByLabel(/Amount paid|Monto pagado/).fill("300");
@@ -1183,7 +1184,6 @@ test(`on-demand QA regression · ${suite}`, async ({ browser }) => {
         }));
         expect(invalidSettlement.status()).toBe(409);
         expect((await payments()).filter((item) => item.purchaseId === purchase.id)).toHaveLength(1);
-        await owner.page.locator(".expense-tabs").getByRole("button", { name: /Products|Productos/ }).click();
         await purchaseCard.getByRole("button", { name: /Pay balance|Pagar saldo/ }).click();
         const settlementForm = owner.page.locator(".payment-form");
         await expect(settlementForm.getByLabel(/Amount paid|Monto pagado/)).toHaveValue("600");
@@ -1237,7 +1237,7 @@ test(`on-demand QA regression · ${suite}`, async ({ browser }) => {
 
         await owner.page.setViewportSize({ width: 390, height: 844 });
         await owner.page.reload(); await waitForProjectReady(owner.page);
-        await openSection(owner.page, "Purchases/Expenses", "Compras/Gastos");
+        await openSection(owner.page, "Expenses", "Gastos");
         await expect(owner.page.getByRole("button", { name: /^(Record payment|Register payment|Registrar pago)$/ }).first()).toBeVisible();
         await expect.poll(() => owner.page.locator(".expenses-page").evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
         await owner.page.locator(".expense-tabs").getByRole("button", { name: /Payments|Pagos/ }).click();
@@ -1707,7 +1707,7 @@ test(`on-demand QA regression · ${suite}`, async ({ browser }) => {
       expect(capturedFiles).toHaveLength(1);
       expect(capturedFiles[0].contentType).toBe("image/jpeg");
       await owner.page.setViewportSize({ width: 1280, height: 900 });
-      await expect(owner.page.locator(".topbar h1")).toHaveText(/Purchases\/Expenses|Compras\/Gastos/);
+      await expect(owner.page.locator(".topbar h1")).toHaveText(/^(Expenses|Gastos)$/);
       await expect(owner.page.getByRole("button", { name: /New field capture|Nueva captura de obra/ })).toHaveCount(0);
       await owner.page.locator(".site-footer").scrollIntoViewIfNeeded();
       const footerLink = await owner.page.locator(".site-footer a").boundingBox();

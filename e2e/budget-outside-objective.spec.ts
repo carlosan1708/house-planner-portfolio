@@ -12,7 +12,7 @@ test("shows the small outside-objective summary and explicit purchase option on 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: "test-results/budget-outside-mobile.png", fullPage: true });
   await page.locator(".mobile-workspace-nav").getByRole("button", { name: /Sections|Secciones/, exact: true }).click();
-  await page.getByRole("dialog", { name: /Sections|Secciones/, exact: true }).getByRole("button", { name: /Purchases\/Expenses|Compras\/Gastos/ }).click();
+  await page.getByRole("dialog", { name: /Sections|Secciones/, exact: true }).getByRole("button", { name: /^(Expenses|Gastos)$/ }).click();
   await page.getByRole("button", { name: /New purchase|Nueva compra/ }).click();
   const picker = page.locator(".expense-form").getByLabel(/Budget line \(optional\)|Partida \(opcional\)/);
   await expect(picker).toHaveValue("");

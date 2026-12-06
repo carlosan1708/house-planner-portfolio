@@ -8,7 +8,7 @@ import { legacyExpenseDocuments } from "./expense-api";
 import { readPaymentLedgerState } from "./expense-ledger";
 import { expensePaymentDocumentIds } from "./expense-records";
 import { budgetPayload } from "./workbook-store";
-import { buildWorkspacePath } from "./workspace-navigation";
+import { buildWorkspacePath, workspaceDestinationForQuery } from "./workspace-navigation";
 import { createExpensePurchase } from "./expense-purchases-api";
 import { createExpensePayment, updateExpensePayment } from "./expense-payments-api";
 import { createExpenseDocument } from "./expense-documents-api";
@@ -97,7 +97,9 @@ const expenseTabFor = { createPurchase: "purchases", recordPayment: "payments", 
 
 function appPath(actor: MemberRecord, section: "expenses" | "budget" | "quotes" | "documents", query: Record<string, string> = {}) {
   const params = new URLSearchParams(Object.entries(query).filter(([, value]) => value));
-  const path = buildWorkspacePath({ projectId: actor.projectId, section, budgetScope: null });
+  const destination = workspaceDestinationForQuery({ projectId: actor.projectId, section, budgetScope: null }, params);
+  if (destination.section === "inventory") params.delete("expenseTab");
+  const path = buildWorkspacePath(destination);
   return params.size ? `${path}?${params}` : path;
 }
 

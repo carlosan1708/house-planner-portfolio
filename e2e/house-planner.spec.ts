@@ -91,13 +91,14 @@ test.describe("public demo", () => {
     await expect(page.getByText("Demo_Invoice.txt")).toHaveCount(0);
   });
 
-  test("shows products and independent documents inside Purchases/Expenses", async ({ page }) => {
-    await page.getByRole("button", { name: /Purchases\/Expenses/ }).click();
-    await expect(page.locator(".expense-tabs").getByRole("button", { name: /Products/ })).toHaveClass(/active/);
+  test("shows purchases in Inventory and independent documents in Expenses", async ({ page }) => {
+    await page.getByRole("button", { name: "Inventory", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Kitchen faucet" })).toBeVisible();
     await page.locator(".purchase-cover").click();
     await expect(page.locator(".purchase-detail")).toContainText("Kitchen faucet");
     await page.locator(".purchase-detail > .close").click();
+    await page.getByRole("button", { name: "Expenses", exact: true }).click();
+    await expect(page.locator(".expense-tabs").getByRole("button", { name: /Products/ })).toHaveCount(0);
     await page.getByRole("button", { name: "Upload receipts", exact: true }).click();
     const independentDocument = page.locator(".expense-form");
     await expect(independentDocument.getByLabel(/Description.*optional/)).toHaveValue("");
@@ -112,7 +113,7 @@ test.describe("public demo", () => {
   });
 
   test("keeps Excel history alongside independent payment capture", async ({ page }) => {
-    await page.getByRole("button", { name: /Purchases\/Expenses/ }).click();
+    await page.getByRole("button", { name: "Expenses", exact: true }).click();
     await expect(page.getByText("Save receipts whenever you have them.", { exact: false })).toBeVisible();
     await expect(page.getByRole("button", { name: "Record payment", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Add expense" })).toHaveCount(0);

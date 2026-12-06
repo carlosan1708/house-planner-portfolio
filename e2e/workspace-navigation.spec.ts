@@ -34,7 +34,7 @@ function multipartUpload(body: string) {
 
 const sections = {
   overview: "Resumen", activity: "Actividad", budget: "Presupuesto", quotes: "Cotizaciones",
-  expenses: "Compras/Gastos", documents: "Documentos", notes: "Notas", aesthetics: "Estética",
+  expenses: "Gastos", documents: "Documentos", notes: "Notas", aesthetics: "Estética",
   distribution: "Distribución 3D", approvals: "Aprobaciones", plan: "Plan y cronograma",
   decisions: "Decisiones", site: "Progreso de obra", access: "Acceso",
 };
@@ -109,7 +109,7 @@ test.beforeAll(async () => {
                 // Keep shared dialogs real for Budget payment details while
                 // replacing only the unrelated top-level expenses workspace.
                 // The extension bypasses this plugin's extensionless leaf rule.
-                ? "export {ExpenseDialog,MediaPreview} from './app/components/ExpensesWorkspace.tsx'; export default function Leaf(){return null;}"
+                ? "export {ExpenseDialog,MediaPreview} from './app/components/ExpensesWorkspace.tsx'; export default function Leaf({renderInventoryProducts}){return renderInventoryProducts?.('') ?? null;}"
               : "export default function Leaf(){return null;}";
         return { contents: `import React from 'react';${content}`, loader: "tsx", resolveDir: process.cwd() };
       });
@@ -277,7 +277,14 @@ test("Inventory opens from the project menu and follows the expenses permission"
   await navigation.getByRole("button", { name: "Inventario" }).click();
   await expect(page).toHaveURL(/\/projects\/sample-house\/inventory/);
   await expect(page.locator(".topbar h1")).toHaveText("Inventario");
-  await expect(page.getByText("Todavía no hay productos en el inventario de este proyecto.")).toBeVisible();
+  await expect(page.getByText("Todavía no hay productos de comprobantes en este proyecto.")).toBeVisible();
+  await page.goto(`${address}/projects/sample-house/expenses?role=viewer&expenseTab=purchases&expenseRecord=old-purchase&lang=es`);
+  await expect(page).toHaveURL(/\/projects\/sample-house\/inventory/);
+  await expect(page.locator(".topbar h1")).toHaveText("Inventario");
+  const params = new URL(page.url()).searchParams;
+  expect(params.get("expenseRecord")).toBe("old-purchase");
+  expect(params.get("lang")).toBe("es");
+  expect(params.has("expenseTab")).toBe(false);
   const reads = calls.filter(call => call.path === "/api/inventory").length;
   await page.goto(`${address}/projects/sample-house/inventory?role=viewer&deny=expenses`);
   await expect(page.getByText("No tienes acceso a esta sección", { exact: true })).toBeVisible();

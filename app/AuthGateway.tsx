@@ -245,7 +245,7 @@ export default function AuthGateway({ initialUser, initialMode, initialInvite, i
   }
 
   if (view === "demo") {
-    return <HousePlanner key="demo" mode="demo" initialLanguage={hydrated ? language : initialLanguage} user={{ name: t(language, "Demo visitor", "Visitante Demo"), email: "demo@houseplanner.app", projectId: "demo", projectCurrency: "USD", projectName: t(language, "Mirador House", "Casa Mirador"), isPersonal: false, role: "admin", permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: true, documents: true, notes: false, aesthetics: true, distribution: false, approvals: true, plan: true, decisions: true, site: true }, folderAccess: { mode: "all", folderIds: [], allowUnfiled: true } }} usageEmail={initialUser?.email || null} onSwitchMode={openProject} onSignOut={openProject} />;
+    return <HousePlanner key="demo" mode="demo" initialDestination={initialDestination?.projectId === "demo" ? initialDestination : null} initialLanguage={hydrated ? language : initialLanguage} user={{ name: t(language, "Demo visitor", "Visitante Demo"), email: "demo@houseplanner.app", projectId: "demo", projectCurrency: "USD", projectName: t(language, "Mirador House", "Casa Mirador"), isPersonal: false, role: "admin", permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: true, documents: true, notes: false, aesthetics: true, distribution: false, approvals: true, plan: true, decisions: true, site: true }, folderAccess: { mode: "all", folderIds: [], allowUnfiled: true } }} usageEmail={initialUser?.email || null} onSwitchMode={openProject} onSignOut={openProject} />;
   }
 
   if (!initialUser && (view === "credentials" || initialInvite || initialAccessLink)) return authPanel;

@@ -24,16 +24,18 @@ test.beforeAll(async () => {
   const bundle = await build({ stdin: { contents: `
     import React from 'react';import {createRoot} from 'react-dom/client';
     import BudgetWorkspace from './app/components/BudgetWorkspace';import ExpensesWorkspace from './app/components/ExpensesWorkspace';
-    import {parseWorkspacePath,buildWorkspacePath} from './lib/workspace-navigation';
+    import InventoryWorkspace from './app/components/InventoryWorkspace';
+    import {readWorkspaceDestination,buildWorkspacePath} from './lib/workspace-navigation';
     const params=new URLSearchParams(location.search),role=params.get('role')||'admin';
     function FixtureApp(){
-      const [route,setRoute]=React.useState(parseWorkspacePath(location.pathname));
+      const [route,setRoute]=React.useState(readWorkspaceDestination(location.href));
       const changeScope=(budgetScope)=>{
         const next={projectId:'house',section:'budget',budgetScope};
         history.pushState({},'',buildWorkspacePath(next)+location.search);setRoute(next);
       };
       return route?.section==='budget'
         ? <BudgetWorkspace mode="real" language="es" projectId="house" canEdit={role==='admin'||role==='editor'||role==='budget-only'} canReplace={false} isOwner={role==='admin'} canViewPurchases={role!=='restricted'&&role!=='budget-only'} onReplace={()=>{}} routeScope={route.budgetScope} onRouteScopeChange={changeScope}/>
+        : route?.section==='inventory' ? <InventoryWorkspace mode="real" language="es" projectId="house" canUpload={role==='admin'||role==='editor'} canViewBudget={role!=='restricted'}/>
         : <ExpensesWorkspace mode="real" language="es" projectId="house" isOwner={role==='admin'||role==='editor'} canViewBudget={role!=='restricted'}/>;
     }
     createRoot(document.getElementById('root')).render(<FixtureApp/>);
@@ -125,6 +127,7 @@ async function fixtures(page: Page, options: { currency?: "USD" | "CRC"; payment
     }
     if (path === "/api/workbook/editor") return route.fulfill({ json: { workbook: draftWorkbook, rowMaps: { Pisos: { 4: 4 } } } });
     if (path === "/api/expenses") return route.fulfill({ json: { currency: canonical.currency, expenses: canonical.lines.filter((item) => item.paid > 0).map((item) => ({ id: item.id, budgetLineId: item.id, description: item.item, vendor: item.supplier, chapter: item.chapter, subcategory: item.subcategory, amount: item.paid, attachments: [] })), budgetLines: canonical.lines, summary: { total: canonical.spent } } });
+    if (path === "/api/inventory") return route.fulfill({ json: { receipts: [] } });
     if (path === "/api/expenses/purchases") {
       if (body) { purchases.push({ ...purchase, ...body, id: "purchase-new", documentCount: 0 }); return route.fulfill({ json: { id: "purchase-new" } }); }
       return route.fulfill({ json: { purchases } });
@@ -193,6 +196,7 @@ test("opens the exact payment, purchase and budget line from receipt links", asy
   await receipt.getByRole("link", { name: `Compra · ${purchase.title}` }).click();
   await expect(page.locator(".purchase-card")).toHaveCount(1);
   await expect(page.locator(".purchase-card")).toContainText(purchase.title);
+  await expect(page).toHaveURL(/\/inventory\?expenseRecord=/);
   await page.goBack();
   await receipt.getByRole("link", { name: `Partida · ${line.item}` }).click();
   const card = page.locator(".budget-line-card").filter({ hasText: line.item });
@@ -286,9 +290,11 @@ test("keeps the same scope across products, documents, paid lines, and reload", 
   await expect(page.locator(".payment-item")).toHaveCount(1);
   await page.locator(".expense-tabs").getByRole("button", { name: /Comprobantes/ }).click();
   await expect(page.locator(".document-card")).toHaveCount(1);
-  await page.locator(".expense-tabs").getByRole("button", { name: /Productos/ }).click();
+  await expect(page.locator(".expense-tabs").getByRole("button", { name: /Productos/ })).toHaveCount(0);
+  await page.goto(scopedUrl("&expenseTab=purchases"));
   await expect(page.locator(".purchase-card")).toHaveCount(1); await page.reload();
   await expect(page.locator(".purchase-card")).toHaveCount(1);
+  await page.goto(scopedUrl());
   await page.getByRole("button", { name: "Partidas pagadas", exact: true }).click();
   await expect(page.locator(".paid-line")).toHaveCount(1);
   await page.getByRole("link", { name: "Volver a presupuesto" }).click();
@@ -321,7 +327,7 @@ test("opens an independent receipt and consumes the action so reload does not re
 
 test("viewers cannot create even through a creation URL, and restricted users have no payment controls", async ({ page }) => {
   await fixtures(page); await page.goto(scopedUrl("&newExpense=1&role=viewer"));
-  await expect(page.locator(".payment-item")).toHaveCount(1); await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".purchase-card")).toHaveCount(1); await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Nuevo comprobante/ })).toHaveCount(0);
   await page.goto(`${address}/projects/house/budget?role=restricted`);
   await expect(page.locator(".budget-line-card")).toHaveCount(3); await expect(page.locator(".budget-line-purchases")).toHaveCount(0);
@@ -1075,12 +1081,11 @@ test("retries payment receipt details while retaining the selected payment", asy
   expect(writes).toHaveLength(0);
 });
 
-test("retains the complete collection in Compras y gastos", async ({ page }) => {
+test("retains the complete payment collection in Gastos", async ({ page }) => {
   await fixtures(page, { paymentHistory: true });
   await page.goto(`${address}/projects/house/budget`);
-  await page.getByRole("link", { name: "Todas las compras y pagos", exact: true }).click();
-  await expect(page).toHaveURL(`${address}/projects/house/expenses`);
-  await page.locator(".expense-tabs").getByRole("button", { name: /^Pagos/ }).click();
+  await page.getByRole("link", { name: "Ver gastos del proyecto", exact: true }).click();
+  await expect(page).toHaveURL(`${address}/projects/house/expenses?expenseTab=payments`);
   const ledger = page.getByRole("region", { name: "Historial de pagos", exact: true });
   await expect(ledger.locator(".payment-item")).toHaveCount(3);
   await expect(ledger).toContainText(floorPayment.payee);

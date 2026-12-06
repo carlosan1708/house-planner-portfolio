@@ -480,7 +480,7 @@ function navLabel(id: NavKey, language: Language) {
     activity: t(language, "Activity", "Actividad"),
     budget: t(language, "Budget", "Presupuesto"),
     quotes: t(language, "Quotes", "Cotizaciones"),
-    expenses: t(language, "Purchases/Expenses", "Compras/Gastos"),
+    expenses: t(language, "Expenses", "Gastos"),
     inventory: t(language, "Inventory", "Inventario"),
     documents: t(language, "Documents", "Documentos"),
     notes: t(language, "Notes", "Notas"),
@@ -663,12 +663,15 @@ export default function HousePlanner({
 
   function routeUrl(next: WorkspaceDestination, source = window.location.href) {
     const url = new URL(source);
+    const linked = readWorkspaceDestination(url, user.projectId);
+    const preservesPurchaseLink = next.section === "inventory" && linked?.section === "inventory" && linked.projectId === next.projectId;
     for (const key of ["project", "section", "group", "label", "all", "mode"]) url.searchParams.delete(key);
     // Record references belong to their original section and must not leak into a new section.
     if (next.section !== destinationRef.current.section || next.projectId !== destinationRef.current.projectId) {
       url.searchParams.delete("item"); url.searchParams.delete("countdown");
-      for (const key of ["budgetLine", "expenseTab", "expenseRecord", "newExpense", "newDocument"]) url.searchParams.delete(key);
+      if (!preservesPurchaseLink) for (const key of ["budgetLine", "expenseTab", "expenseRecord", "newExpense", "newDocument", "newPayment", "paymentKind", "purchaseId"]) url.searchParams.delete(key);
     }
+    if (preservesPurchaseLink) url.searchParams.delete("expenseTab");
     return `${buildWorkspacePath(next)}${url.search}${url.hash}`;
   }
 
@@ -2562,7 +2565,7 @@ export default function HousePlanner({
             <ExpensesWorkspace key={`expenses-${captureVersion}`} projectId={user.projectId} mode={mode} language={language} isOwner={user.role === "admin" || user.role === "editor"} canViewBudget={hasTabAccess("budget")} />
           )}
           {!loading && !error && workspaceAvailable && visibleActive === "inventory" && (
-            <InventoryWorkspace key={user.projectId} projectId={user.projectId} mode={mode} language={language} canUpload={user.role !== "viewer" && !user.readOnlyLink} />
+            <InventoryWorkspace key={user.projectId} projectId={user.projectId} mode={mode} language={language} canUpload={user.role !== "viewer" && !user.readOnlyLink} canViewBudget={hasTabAccess("budget")} />
           )}
           {!loading && !error && workspaceAvailable && visibleActive === "documents" && documentFolderUnavailable && <EmptyState title={t(language, "Folder unavailable", "Carpeta no disponible")} body={t(language, "This folder no longer exists or your current permissions do not include it.", "Esta carpeta ya no existe o tus permisos actuales no incluyen acceso a ella.")} action={<button className="secondary-button" onClick={() => setSelectedFolder("root")}>{t(language, "Open documents", "Abrir documentos")}</button>} />}
           {!loading && !error && workspaceAvailable && visibleActive === "documents" && !documentFolderUnavailable && hasTabAccess("documents") && (

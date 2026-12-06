@@ -41,7 +41,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => { if (server) await new Promise<void>(done => server.close(() => done())); });
 
 const menus = {
-  overview: ["Overview", "Resumen"], budget: ["Budget", "Presupuesto"], expenses: ["Purchases/Expenses", "Compras/Gastos"],
+  overview: ["Overview", "Resumen"], budget: ["Budget", "Presupuesto"], expenses: ["Expenses", "Gastos"], inventory: ["Inventory", "Inventario"],
   documents: ["Documents", "Documentos"], approvals: ["Approvals", "Aprobaciones"], plan: ["Plan & schedule", "Plan y cronograma"],
   decisions: ["Decisions", "Decisiones"], site: ["Site progress", "Progreso de obra"], activity: ["Activity", "Actividad"], aesthetics: ["Aesthetics", "Estética"],
 } as const;
@@ -182,14 +182,16 @@ test("budget row values stay intact when category labels change language", async
   await locale(page, "en"); await expect(objective).toHaveValue("123456");
 });
 
-test("expense tabs localize the same purchases, documents and paid-line relationships", async ({ page }) => {
-  await openDemo(page); await section(page, "expenses", "en");
+test("Inventory and Expenses localize purchases, documents and paid-line relationships", async ({ page }) => {
+  await openDemo(page);
   for (const language of ["en", "es", "en"] as const) {
     await locale(page, language);
-    await page.locator(".expense-tabs").getByRole("button", { name: language === "es" ? "Productos" : "Products", exact: false }).click();
+    await section(page, "inventory", language);
     await expect(page.locator(".purchase-card")).toHaveCount(1);
     await expect(page.locator(".purchase-card")).toContainText(language === "es" ? "Grifería para cocina" : "Kitchen faucet");
-    await page.locator(".expense-tabs").getByRole("button", { name: language === "es" ? "Comprobantes" : "Documents", exact: false }).click();
+    await section(page, "expenses", language);
+    await expect(page.locator(".expense-tabs").getByRole("button", { name: /Productos|Products/ })).toHaveCount(0);
+    await page.locator(".expense-tabs").getByRole("button", { name: language === "es" ? "Comprobantes" : "Documents" }).click();
     await expect(page.locator(".document-card")).toHaveCount(1);
     await expect(page.locator(".document-card")).toContainText(language === "es" ? "Factura grifería" : "Faucet invoice");
     await page.locator(".expense-tabs").getByRole("button", { name: language === "es" ? "Partidas pagadas" : "Paid lines", exact: false }).click();

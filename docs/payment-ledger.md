@@ -11,8 +11,8 @@ In Budget, select **View payments** beside an item's paid amount to open a compa
 history of dates, concepts and amounts. Receipt and purchase links open the
 selected payment's detail. **Add payment** opens the payment form for that item,
 where a new or existing receipt can be attached before saving. On mobile the
-history opens as a scrollable bottom sheet. The combined Purchases/Expenses
-section remains available for the complete collection.
+history opens as a scrollable bottom sheet. Open **Expenses** for the complete payment and receipt history. Find registered
+purchases and products imported from receipts in **Inventory**.
 
 Use **Record payment** for an amount and date. A payment can have several receipts,
 and the same receipt can support several payments. Its budget item is optional;

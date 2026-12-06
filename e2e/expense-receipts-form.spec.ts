@@ -120,6 +120,7 @@ test("activates inventory on a saved receipt and confirms removal of its product
   await page.goto(`${address}/projects/synthetic-project/expenses?expenseTab=documents&expenseRecord=receipt-1`);
   const card = page.locator(".document-card");
   const check = card.getByRole("checkbox", { name: "Agregar al inventario con IA" });
+  await expect(page.locator(".expense-tabs").getByRole("button", { name: /Productos/ })).toHaveCount(0);
   await expect(check).not.toBeChecked();
   await check.click();
   await expect(page.getByRole("status").filter({ hasText: "Se agregó 1 producto al Inventario." })).toBeVisible();
@@ -127,6 +128,12 @@ test("activates inventory on a saved receipt and confirms removal of its product
 
   await card.getByRole("link", { name: "Ver inventario" }).click();
   await expect(page.getByRole("heading", { name: "Junta de PVC" })).toBeVisible();
+  await expect(page.locator(".purchase-card")).toContainText(purchase.title);
+  const search = page.getByRole("textbox", { name: "Buscar en Inventario" });
+  await search.fill("Junta");
+  await expect(page.locator(".purchase-card")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Junta de PVC" })).toBeVisible();
+  await search.clear();
   await expect(page.getByText("3 unidades")).toBeVisible();
   await expect(page.getByText("Precio unitario")).toBeVisible();
   await assertNoOverflow(page);
@@ -326,7 +333,7 @@ test("uploads without a payment and links the pending receipt to an existing una
 });
 
 test("settles a purchase with its own remaining balance", async ({ page }) => {
-  const calls = await mockApi(page); await page.goto(address); await page.locator(".purchase-card").getByRole("button", { name: "Pagar saldo", exact: true }).click(); const dialog = page.getByRole("dialog", { name: "Pago", exact: true });
+  const calls = await mockApi(page); await page.goto(`${address}/projects/synthetic-project/inventory`); await page.locator(".purchase-card").getByRole("button", { name: "Pagar saldo", exact: true }).click(); const dialog = page.getByRole("dialog", { name: "Pago", exact: true });
   await expect(dialog.locator('input[name="expense-payment-crc-amount"]')).toHaveValue("600"); await expect(dialog.getByLabel("Partida (opcional)")).toHaveValue(""); await dialog.getByRole("button", { name: "Guardar pago", exact: true }).click();
   expect(calls[0].body).toMatchObject({ purchaseId: purchase.id, amount: 600, budgetLineId: null, paymentKind: "settlement" });
 });
@@ -412,14 +419,13 @@ async function assertNoOverflow(page: Page) {
 }
 
 test("preserves an exact decimal settlement and turns a smaller edited amount into an installment", async ({ page }) => {
-  const calls = await mockApi(page, 1000.75); await page.goto(address);
+  const calls = await mockApi(page, 1000.75); await page.goto(`${address}/projects/synthetic-project/inventory`);
   await page.locator(".purchase-card").getByRole("button", { name: "Pagar saldo", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Pago", exact: true });
   await expect(dialog.locator('input[name="expense-payment-crc-amount"]')).toHaveValue("600.75");
   await dialog.getByRole("button", { name: "Guardar pago", exact: true }).click();
   expect(calls[0].body).toMatchObject({ purchaseId: purchase.id, amount: 600.75, paymentKind: "settlement" });
 
-  await page.reload(); await page.locator(".expense-tabs").getByRole("button", { name: /Productos/ }).click();
   // A new isolated API fixture gives the second scenario its original balance.
   await page.unroute("**/api/**"); const partialCalls = await mockApi(page, 1000.75); await page.reload();
   await page.locator(".purchase-card").getByRole("button", { name: "Pagar saldo", exact: true }).click();

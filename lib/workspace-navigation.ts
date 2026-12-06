@@ -22,6 +22,14 @@ export type WorkspaceDestination = {
   folderId?: string | null;
 };
 
+export function workspaceDestinationForQuery(destination: WorkspaceDestination, params: Pick<URLSearchParams, "get">): WorkspaceDestination {
+  const tab = params.get("expenseTab");
+  const startsPurchase = params.get("newExpense") === "1" && tab !== "pending"
+    && params.get("newPayment") !== "1" && params.get("newDocument") !== "1";
+  return destination.section === "expenses" && (tab === "purchases" || startsPurchase)
+    ? { ...destination, section: "inventory" } : destination;
+}
+
 const BUDGET_SCOPE_KEYS = ["chapter", "type", "subcategory"] as const;
 
 function isWorkspaceSection(value: string): value is WorkspaceSection {
@@ -95,11 +103,15 @@ export function readWorkspaceDestination(url: URL | string, fallbackProjectId?: 
   } catch {
     return null;
   }
-  if (parsed.pathname !== "/") return parseWorkspacePath(parsed.pathname);
+  if (parsed.pathname !== "/") {
+    const destination = parseWorkspacePath(parsed.pathname);
+    return destination && workspaceDestinationForQuery(destination, parsed.searchParams);
+  }
   const projectId = parsed.searchParams.get("project") || fallbackProjectId;
   if (!projectId) return null;
   const section = parsed.searchParams.get("section");
-  return parseWorkspaceRoute(projectId, section === null ? undefined : [section]);
+  const destination = parseWorkspaceRoute(projectId, section === null ? undefined : [section]);
+  return destination && workspaceDestinationForQuery(destination, parsed.searchParams);
 }
 
 /** Shared links only contain the destination, never draft or invitation tokens. */
