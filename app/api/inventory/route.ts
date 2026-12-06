@@ -6,12 +6,15 @@ import sharp from "sharp";
 import { requireTabAccess } from "@/lib/auth";
 import { firestore, projectBucket } from "@/lib/firebase-admin";
 import { geminiConfigured } from "@/lib/gemini";
-import type { InventoryReceipt, ReceiptInventory } from "@/lib/inventory";
+import type { InventoryBudgetLine, InventoryReceipt, ReceiptInventory } from "@/lib/inventory";
+import { inferInventoryBudgetLine } from "@/lib/inventory-budget";
 import { extractReceiptInventory, InventorySubtotalMismatch } from "@/lib/inventory-extraction";
 import { deleteInventoryPhotos } from "@/lib/inventory-photo-storage";
 import { inventoryReceiptTarget, inventoryReceiptData, liveInventoryReceipt, validInventoryId } from "@/lib/inventory-store";
 import { DOCUMENTS, EXPENSE_DOCUMENTS } from "@/lib/project";
 import { documentKey, ragFolderState, resolveRagSource } from "@/lib/rag-sources";
+import { loadOfficialWorkbook } from "@/lib/workbook-store";
+import { readBudgetLines } from "@/lib/workbook";
 
 const privateHeaders = { "Cache-Control": "private, no-store" };
 const maxBytes = 50 * 1024 * 1024;
@@ -22,9 +25,26 @@ class InventoryError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-function listEntry(id: string, data: FirebaseFirestore.DocumentData | null): InventoryReceipt[] {
+function receiptBudgetLinks(data: FirebaseFirestore.DocumentData): string[] {
+  return [data.budgetLineId, ...(Array.isArray(data.budgetLineIds) ? data.budgetLineIds : [])].filter((id): id is string => typeof id === "string" && Boolean(id));
+}
+
+async function inventoryBudgetLines(actor: NonNullable<Awaited<ReturnType<typeof requireTabAccess>>>): Promise<InventoryBudgetLine[]> {
+  if (actor.role !== "admin" && !actor.permissions?.budget) return [];
+  const { workbook } = await loadOfficialWorkbook(actor.projectId, { skipGoogleSync: true });
+  return readBudgetLines(workbook).map(({ id, item, chapter }) => ({ id, item, chapter }));
+}
+
+function listEntry(id: string, data: FirebaseFirestore.DocumentData | null, budgetLines: InventoryBudgetLine[]): InventoryReceipt[] {
   const result = data?.inventory as ReceiptInventory | undefined;
-  return result?.products?.length ? [{ ...result, id, title: String(data?.title || data?.fileName || "Comprobante") }] : [];
+  if (!data || !result?.products?.length) return [];
+  const links = receiptBudgetLinks(data);
+  const products = result.products.map((product) => ({
+    ...product,
+    budgetLineId: product.budgetLineId === undefined ? inferInventoryBudgetLine(product.name, budgetLines, links)
+      : budgetLines.some((line) => line.id === product.budgetLineId) ? product.budgetLineId : null,
+  }));
+  return [{ ...result, id, title: String(data.title || data.fileName || "Comprobante"), products }];
 }
 
 function failure(error: unknown) {
@@ -38,20 +58,21 @@ function failure(error: unknown) {
 export async function GET() {
   const actor = await requireTabAccess("expenses");
   if (!actor || actor.isPersonal) return NextResponse.json({ error: "Expenses access required" }, { status: 403 });
-  const [receipts, folders] = await Promise.all([
+  const [receipts, folders, budgetLines] = await Promise.all([
     firestore.collection(EXPENSE_DOCUMENTS).where("projectId", "==", actor.projectId).get(),
     ragFolderState(actor.projectId),
+    inventoryBudgetLines(actor).catch(() => []),
   ]);
   const legacy = folders.invoiceFolderId ? await firestore.collection(DOCUMENTS)
     .where("projectId", "==", actor.projectId).where("folderId", "==", folders.invoiceFolderId).get() : null;
   const inventory = [
-    ...receipts.docs.flatMap((doc) => listEntry(doc.id, liveInventoryReceipt(doc.data(), actor.projectId))),
+    ...receipts.docs.flatMap((doc) => listEntry(doc.id, liveInventoryReceipt(doc.data(), actor.projectId), budgetLines)),
     ...(legacy?.docs.flatMap((doc) => {
       const id = `legacy:${doc.id}`;
-      return listEntry(id, inventoryReceiptData({ id, legacy: true, ref: doc.ref }, doc.data(), actor.projectId, folders));
+      return listEntry(id, inventoryReceiptData({ id, legacy: true, ref: doc.ref }, doc.data(), actor.projectId, folders), budgetLines);
     }) || []),
   ].sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title));
-  return NextResponse.json({ receipts: inventory }, { headers: privateHeaders });
+  return NextResponse.json({ receipts: inventory, budgetLines }, { headers: privateHeaders });
 }
 
 async function receiptParts(projectId: string, receiptId: string, fileIds: string[]): Promise<Part[]> {
@@ -114,12 +135,15 @@ export async function POST(request: Request) {
       }
       if (!projectBucket || !geminiConfigured()) throw new InventoryError("El análisis con IA no está disponible en este entorno.", 503);
       transaction.update(ref, { inventoryImport: { attempt, expiresAt: Date.now() + 180_000 } });
-      return { fileIds };
+      return { fileIds, budgetLinks: receiptBudgetLinks(receipt) };
     });
     if (!claim.fileIds) return NextResponse.json({ count: claim.count });
     reserved = true;
-    const parts = await receiptParts(actor.projectId, target.id, claim.fileIds);
-    const inventory = await extractReceiptInventory(parts, AbortSignal.timeout(100_000));
+    const [parts, budgetLines] = await Promise.all([
+      receiptParts(actor.projectId, target.id, claim.fileIds),
+      inventoryBudgetLines(actor).catch(() => []),
+    ]);
+    const inventory = await extractReceiptInventory(parts, AbortSignal.timeout(100_000), budgetLines, claim.budgetLinks);
     if (!inventory) throw new InventoryError("La IA no pudo leer los productos. Revisá la imagen o el PDF e intentá de nuevo.", 422);
     await firestore.runTransaction(async (transaction) => {
       const receipt = inventoryReceiptData(target, (await transaction.get(ref)).data(), actor.projectId, folders);
@@ -136,6 +160,41 @@ export async function POST(request: Request) {
       }
     }).catch(() => undefined);
     return failure(error);
+  }
+}
+
+export async function PATCH(request: Request) {
+  const actor = await requireTabAccess("expenses", ["admin", "editor"]);
+  if (!actor || actor.isPersonal || actor.accessLinkId || (actor.role !== "admin" && !actor.permissions?.budget)) {
+    return NextResponse.json({ error: "Expenses editor and budget access required" }, { status: 403 });
+  }
+  const body = await request.json().catch(() => null);
+  const target = inventoryReceiptTarget(body?.receiptId);
+  const index = body?.product;
+  const budgetLineId = body?.budgetLineId;
+  const revision = body?.revision;
+  if (!target || !Number.isInteger(index) || index < 0 || typeof revision !== "string" || (revision && !validInventoryId(revision))
+    || (budgetLineId !== null && (typeof budgetLineId !== "string" || !budgetLineId))) {
+    return failure(new InventoryError("Seleccioná un producto y una partida válidos.", 400));
+  }
+  try {
+    const folders = target.legacy ? await ragFolderState(actor.projectId) : undefined;
+    if (budgetLineId !== null && !(await inventoryBudgetLines(actor)).some((line) => line.id === budgetLineId)) {
+      throw new InventoryError("La partida ya no está disponible en este proyecto.", 400);
+    }
+    await firestore.runTransaction(async (transaction) => {
+      const receipt = inventoryReceiptData(target, (await transaction.get(target.ref)).data(), actor.projectId, folders);
+      const current = receipt?.inventory as ReceiptInventory | undefined;
+      if (!current || (current.revision || "") !== revision || !current.products[index]) {
+        throw new InventoryError("El producto cambió. Actualizá el inventario.", 404);
+      }
+      const products = [...current.products];
+      products[index] = { ...products[index], budgetLineId };
+      transaction.update(target.ref, { inventory: { ...current, products } });
+    });
+    return NextResponse.json({ budgetLineId }, { headers: privateHeaders });
+  } catch (error) {
+    return error instanceof InventoryError ? failure(error) : NextResponse.json({ error: "No se pudo guardar la partida del producto." }, { status: 503 });
   }
 }
 

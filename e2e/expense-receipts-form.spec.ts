@@ -33,7 +33,10 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { if (server) await new Promise<void>((done) => server.close(() => done())); });
 
-async function mockApi(page: Page, agreedTotal = 1000, options: { paymentsModelVersion?: 2; excelImport?: boolean; history?: boolean; linkedAmounts?: boolean; failFirstAnalysis?: boolean } = {}) {
+async function mockApi(page: Page, agreedTotal = 1000, options: {
+  paymentsModelVersion?: 2; excelImport?: boolean; history?: boolean; linkedAmounts?: boolean; failFirstAnalysis?: boolean;
+  beforeAnalysis?: (receiptId: string) => Promise<void>; loseFirstAnalysisResponse?: boolean; inventoryBudget?: boolean;
+} = {}) {
   const calls: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
   let payments: Array<Omit<typeof payment, "budgetLineId" | "purchaseId" | "documentId"> & {
     budgetLineId: string | null; purchaseId: string | null; documentId: string | null; currency?: "CRC" | "USD";
@@ -41,6 +44,12 @@ async function mockApi(page: Page, agreedTotal = 1000, options: { paymentsModelV
   let documents = Array.from({ length: 18 }, (_, index) => ({ ...receipt, id: `receipt-${index + 1}`, title: index ? `Comprobante de materiales con nombre largo ${index + 1}` : receipt.title }));
   let photos: InventoryPhoto[] = [];
   let failAnalysis = options.failFirstAnalysis;
+  let loseAnalysisResponse = options.loseFirstAnalysisResponse;
+  const inventoryLines = [
+    { id: "bath", item: "Muebles de baño", chapter: "Baños" },
+    { id: "tile", item: "Porcelanato / cerámica", chapter: "Pisos" },
+  ];
+  const assignments = new Map<string, string | null>();
   if (options.excelImport) Object.assign(payments[0], { source: "excel-import", accountingMode: "historical-detail", budgetLineId: "import-line", purchaseId: null, payee: "", paymentDate: "", documentIds: [receipt.id] });
   if (options.history) payments = [
     { ...payment, id: "history-a", amount: 800, paymentDate: "2026-10-16", payee: "Anticipo municipal" },
@@ -77,9 +86,18 @@ async function mockApi(page: Page, agreedTotal = 1000, options: { paymentsModelV
       return route.fulfill({ contentType: "image/png", body: image });
     }
     if (path === "/api/inventory") {
+      if (request.method() === "PATCH") {
+        assignments.set(`${json.receiptId}:${json.product}`, json.budgetLineId);
+        return route.fulfill({ json: { budgetLineId: json.budgetLineId } });
+      }
       if (request.method() === "POST") {
+        await options.beforeAnalysis?.(json.receiptId);
         if (failAnalysis) { failAnalysis = false; return route.fulfill({ status: 503, json: { error: "Análisis no disponible" } }); }
         documents = documents.map((item) => item.id === json.receiptId ? { ...item, inventoryProductCount: 1 } : item);
+        if (loseAnalysisResponse) {
+          loseAnalysisResponse = false;
+          return route.fulfill({ status: 504, contentType: "text/html", body: "<h1>Gateway timeout</h1>" });
+        }
         return route.fulfill({ json: { count: 1 } });
       }
       if (request.method() === "DELETE") {
@@ -87,9 +105,14 @@ async function mockApi(page: Page, agreedTotal = 1000, options: { paymentsModelV
         documents = documents.map((item) => item.id === id ? { ...item, inventoryProductCount: 0 } : item);
         return route.fulfill({ json: { ok: true } });
       }
-      return route.fulfill({ json: { receipts: documents.filter((item) => item.inventoryProductCount).map((item) => ({
+      return route.fulfill({ json: { budgetLines: options.inventoryBudget ? inventoryLines : [], receipts: documents.filter((item) => item.inventoryProductCount).map((item) => ({
         id: item.id, title: item.title, reference: "FAC-19", vendor: "Ferretería", date: "2026-10-15",
-        products: [{ name: "Junta de PVC", sku: "PVC-19", quantity: 3, unit: "unidades", unitPrice: 450, lineTotal: 1350, currency: "CRC", photos }],
+        products: options.inventoryBudget
+          ? [
+            { name: "Gabinete con lavabo", sku: "G-1", quantity: 1, unit: "", unitPrice: 450, lineTotal: 450, currency: "CRC", budgetLineId: assignments.has(`${item.id}:0`) ? assignments.get(`${item.id}:0`) : "bath" },
+            { name: "Porcelanato blanco", sku: "P-1", quantity: 3, unit: "", unitPrice: 100, lineTotal: 300, currency: "CRC", budgetLineId: "tile" },
+          ]
+          : [{ name: "Junta de PVC", sku: "PVC-19", quantity: 3, unit: "unidades", unitPrice: 450, lineTotal: 1350, currency: "CRC", photos }],
       })) } });
     }
     if (path === "/api/expenses/documents") {
@@ -114,6 +137,80 @@ async function mockApi(page: Page, agreedTotal = 1000, options: { paymentsModelV
   return calls;
 }
 
+test("keeps Expenses usable and tracks each receipt during slow Inventory analysis", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const analysis = Promise.withResolvers<void>();
+  const calls = await mockApi(page, 1000, { beforeAnalysis: (id) => id === receipt.id ? analysis.promise : Promise.resolve() });
+  await page.goto(address);
+  const card = page.locator(".document-card").filter({ hasText: receipt.title });
+  const otherCard = page.locator(".document-card").filter({ has: page.getByRole("heading", { name: "Comprobante de materiales con nombre largo 2", exact: true }) });
+  const check = card.getByRole("checkbox", { name: "Agregar al inventario con IA" });
+  try {
+    await check.click();
+    await expect(card.getByRole("status")).toContainText("La IA está analizando este comprobante");
+    await expect(check).toBeChecked();
+    await expect(check).toBeDisabled();
+    await expect(card.getByRole("button", { name: "Editar", exact: true })).toBeDisabled();
+    const actions = page.locator(".expense-main-actions");
+    await expect(actions.getByRole("button", { name: "Subir comprobantes" })).toBeEnabled();
+    await actions.getByRole("button", { name: "Registrar pago" }).click();
+    await expect(page.getByRole("dialog", { name: "Pago", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.locator(".expense-tabs").getByRole("button", { name: "Pagos" }).click();
+    await page.locator(".expense-tabs").getByRole("button", { name: "Comprobantes" }).click();
+    await expect(card.getByRole("status")).toContainText("La IA está analizando este comprobante");
+    await otherCard.getByRole("checkbox").click();
+    await expect(otherCard.getByRole("status")).toContainText("Se agregó 1 producto al Inventario.");
+    await expect(card.getByRole("status")).toContainText("La IA está analizando este comprobante");
+    await assertNoOverflow(page);
+  } finally {
+    analysis.resolve();
+  }
+  await expect(card.getByRole("status")).toContainText("Se agregó 1 producto al Inventario.");
+  await expect(check).toBeEnabled();
+  await expect(check).toBeChecked();
+  await expect(card.getByRole("link", { name: "Ver inventario" })).toBeVisible();
+  expect(calls.filter((call) => call.path === "/api/inventory" && call.method === "POST").map((call) => call.body?.receiptId)).toEqual([receipt.id, "receipt-2"]);
+});
+
+test("opens the exact receipt and groups mixed products by their own budget line", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const calls = await mockApi(page, 1000, { inventoryBudget: true });
+  await page.goto(`${address}/projects/synthetic-project/expenses?expenseTab=documents&expenseRecord=receipt-1`);
+  const card = page.locator(".document-card");
+  await card.getByRole("checkbox", { name: "Agregar al inventario con IA" }).click();
+  await card.getByRole("link", { name: "Ver inventario" }).click();
+  const group = (name: string) => page.locator(".inventory-group").filter({ has: page.getByRole("heading", { name }) });
+  const cabinet = page.locator(".inventory-product").filter({ hasText: "Gabinete con lavabo" });
+  await expect(group("Muebles de baño 1").locator(".inventory-product")).toContainText("Gabinete con lavabo");
+  await expect(group("Porcelanato / cerámica 1").locator(".inventory-product")).toContainText("Porcelanato blanco");
+  await cabinet.getByRole("combobox", { name: "Partida del producto" }).selectOption("");
+  await expect(group("Sin partida 1").locator(".inventory-product")).toContainText("Gabinete con lavabo");
+  expect(calls.find((call) => call.method === "PATCH")?.body).toMatchObject({ receiptId: receipt.id, product: 0, budgetLineId: null });
+  await page.reload();
+  await expect(group("Sin partida 1").locator(".inventory-product")).toContainText("Gabinete con lavabo");
+  await assertNoOverflow(page);
+});
+
+test("restores the checkbox after a failed analysis and recognizes a saved import after a lost response", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  const calls = await mockApi(page, 1000, { failFirstAnalysis: true, loseFirstAnalysisResponse: true });
+  await page.goto(`${address}/projects/synthetic-project/expenses?expenseTab=documents&expenseRecord=receipt-1`);
+  const card = page.locator(".document-card");
+  const check = card.getByRole("checkbox", { name: "Agregar al inventario con IA" });
+  await check.click();
+  await expect(card.getByRole("status")).toHaveText("Análisis no disponible");
+  await expect(check).toBeEnabled();
+  await expect(check).not.toBeChecked();
+  await expect(card.getByRole("link", { name: "Ver inventario" })).toHaveCount(0);
+  await check.click();
+  await expect(card.getByRole("status")).toHaveText("Se agregó 1 producto al Inventario.");
+  await expect(check).toBeChecked();
+  await expect(check).toBeEnabled();
+  expect(calls.filter((call) => call.path === "/api/inventory" && call.method === "POST")).toHaveLength(2);
+  await assertNoOverflow(page);
+});
+
 test("activates inventory on a saved receipt and confirms removal of its products", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const calls = await mockApi(page);
@@ -127,7 +224,11 @@ test("activates inventory on a saved receipt and confirms removal of its product
   await expect(check).toBeChecked();
 
   await card.getByRole("link", { name: "Ver inventario" }).click();
+  await expect(page).toHaveURL(/inventory\?inventoryReceipt=receipt-1/);
+  await expect(page.getByRole("heading", { name: "Productos de este comprobante" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Junta de PVC" })).toBeVisible();
+  await expect(page.locator(".purchase-card")).toHaveCount(0);
+  await page.getByRole("link", { name: "Ver todo el Inventario" }).click();
   await expect(page.locator(".purchase-card")).toContainText(purchase.title);
   const search = page.getByRole("textbox", { name: "Buscar en Inventario" });
   await search.fill("Junta");

@@ -669,7 +669,7 @@ export default function HousePlanner({
     // Record references belong to their original section and must not leak into a new section.
     if (next.section !== destinationRef.current.section || next.projectId !== destinationRef.current.projectId) {
       url.searchParams.delete("item"); url.searchParams.delete("countdown");
-      if (!preservesPurchaseLink) for (const key of ["budgetLine", "expenseTab", "expenseRecord", "newExpense", "newDocument", "newPayment", "paymentKind", "purchaseId"]) url.searchParams.delete(key);
+      if (!preservesPurchaseLink) for (const key of ["budgetLine", "expenseTab", "expenseRecord", "newExpense", "newDocument", "newPayment", "paymentKind", "purchaseId", "inventoryReceipt"]) url.searchParams.delete(key);
     }
     if (preservesPurchaseLink) url.searchParams.delete("expenseTab");
     return `${buildWorkspacePath(next)}${url.search}${url.hash}`;

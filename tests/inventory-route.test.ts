@@ -41,7 +41,7 @@ const mocks = vi.hoisted(() => {
     download: async () => [objects.get(key)],
     delete: async () => { objects.delete(key); },
   });
-  return { records, objects, storageFile, deleted, query, snapshot, transact, actor: vi.fn(), generate: vi.fn(), configured: vi.fn() };
+  return { records, objects, storageFile, deleted, query, snapshot, transact, actor: vi.fn(), generate: vi.fn(), configured: vi.fn(), budget: vi.fn() };
 });
 
 vi.mock("firebase-admin/firestore", () => ({ FieldValue: { delete: () => mocks.deleted } }));
@@ -55,7 +55,11 @@ vi.mock("@/lib/firebase-admin", () => ({
 }));
 vi.mock("@/lib/gemini", () => ({ geminiConfigured: mocks.configured }));
 vi.mock("@/lib/model-router", () => ({ generateForTask: mocks.generate }));
-vi.mock("@/lib/workbook-store", () => ({ budgetPayload: vi.fn() }));
+vi.mock("@/lib/workbook-store", () => ({ budgetPayload: vi.fn(), loadOfficialWorkbook: async () => ({ workbook: {} }) }));
+vi.mock("@/lib/workbook", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/workbook")>(),
+  readBudgetLines: mocks.budget,
+}));
 vi.mock("@/lib/rag-sources", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/rag-sources")>(),
   ragFolderState: async () => ({
@@ -65,7 +69,7 @@ vi.mock("@/lib/rag-sources", async (importOriginal) => ({
   }),
 }));
 
-import { DELETE, GET, POST } from "@/app/api/inventory/route";
+import { DELETE, GET, PATCH, POST } from "@/app/api/inventory/route";
 import { DELETE as deletePhoto, GET as getPhoto, POST as addPhotos } from "@/app/api/inventory/photos/route";
 import { inventoryPhotosUrl, type InventoryReceipt, type InventoryPhoto } from "@/lib/inventory";
 import { DOCUMENTS, EXPENSE_DOCUMENTS, projectStoragePrefix } from "@/lib/project";
@@ -114,6 +118,7 @@ beforeEach(() => {
   mocks.objects.clear();
   mocks.actor.mockResolvedValue({ projectId, role: "editor" });
   mocks.configured.mockReturnValue(true);
+  mocks.budget.mockReturnValue([]);
   mocks.generate.mockResolvedValue({ text: JSON.stringify(result) });
   mocks.records.set(receiptKey, { projectId, fileIds: ["file"], title: "Factura" });
   mocks.records.set(fileKey, {
@@ -121,6 +126,58 @@ beforeEach(() => {
     fileName: "Factura.pdf", contentType: "application/pdf", size: 1200,
     objectKey: `${projectStoragePrefix(projectId)}/invoices/file-Factura.pdf`,
   });
+});
+
+it("groups saved products independently, keeps ambiguous products unassigned, and preserves manual overrides", async () => {
+  mocks.actor.mockResolvedValue({ projectId, role: "editor", permissions: { budget: true } });
+  mocks.budget.mockReturnValue([
+    { id: "tile", item: "Porcelanato / cerámica", chapter: "Pisos" },
+    { id: "cabinet", item: "2 lavamanos / muebles baño", chapter: "Baños" },
+    { id: "light", item: "Lámparas LED", chapter: "Eléctrica" },
+  ]);
+  const source = mocks.records.get(receiptKey)!;
+  const products = ["PORC 30X150 BLANCO", "MUEBLE DE BAÑO CON LAV Y ESPEJO LED", "Artículo sin detalle"].map((name) => ({ ...result.products[0], name }));
+  source.inventory = { revision: "rev", vendor: "Proveedor", date: "", reference: "", products };
+  source.budgetLineIds = ["cabinet"];
+  const body = await (await GET()).json();
+  expect(body.budgetLines.map(({ id }: { id: string }) => id)).toEqual(["tile", "cabinet", "light"]);
+  expect(body.receipts[0].products.map(({ budgetLineId }: { budgetLineId: string | null }) => budgetLineId)).toEqual(["tile", "cabinet", null]);
+
+  const patch = (budgetLineId: string | null, revision = "rev") => new Request("http://localhost/api/inventory", {
+    method: "PATCH", body: JSON.stringify({ receiptId: "receipt", product: 0, revision, budgetLineId }),
+  });
+  expect((await PATCH(patch("elsewhere"))).status).toBe(400);
+  expect((await PATCH(patch("tile", "older"))).status).toBe(404);
+  mocks.actor.mockResolvedValueOnce({ projectId: "other-project", role: "admin" });
+  expect((await PATCH(patch("tile"))).status).toBe(404);
+  mocks.actor.mockResolvedValueOnce({ projectId, role: "editor", accessLinkId: "guest", permissions: { budget: true } });
+  expect((await PATCH(patch("tile"))).status).toBe(403);
+  expect(await (await PATCH(patch(null))).json()).toEqual({ budgetLineId: null });
+  expect((await inventory())[0].products.map((item) => item.budgetLineId)).toEqual([null, "cabinet", null]);
+  mocks.actor.mockResolvedValueOnce({ projectId, role: "viewer", permissions: { budget: false } });
+  const restricted = await (await GET()).json();
+  expect(restricted.budgetLines).toEqual([]);
+  expect(restricted.receipts[0].products.map((item: { budgetLineId: string | null }) => item.budgetLineId)).toEqual([null, null, null]);
+});
+
+it("lets AI classify new receipt rows using only valid project budget choices", async () => {
+  mocks.actor.mockResolvedValue({ projectId, role: "admin" });
+  mocks.budget.mockReturnValue([
+    { id: "tile", item: "Porcelanato / cerámica", chapter: "Pisos" },
+    { id: "cabinet", item: "Muebles de baño", chapter: "Baños" },
+  ]);
+  mocks.generate.mockResolvedValueOnce({ text: JSON.stringify({
+    ...result, products: [
+      { ...result.products[0], name: "Porcelanato", budgetLine: 1 },
+      { ...result.products[0], name: "Artículo incierto", budgetLine: 999 },
+      { ...result.products[0], name: "Mueble", budgetLine: 2 },
+    ],
+  }) });
+  expect(await (await POST(request())).json()).toEqual({ count: 3 });
+  const modelRequest = mocks.generate.mock.calls[0][1];
+  expect(modelRequest.contents[0].parts[1].text).toContain("Muebles de baño");
+  expect(modelRequest.contents[0].parts[1].text).not.toContain('"id":"cabinet"');
+  expect((await inventory())[0].products.map((item) => item.budgetLineId)).toEqual(["tile", null, "cabinet"]);
 });
 
 it("imports the receipt once, lists its normalized products, and removes them without deleting the source", async () => {
@@ -134,7 +191,7 @@ it("imports the receipt once, lists its normalized products, and removes them wi
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");
   expect(await response.json()).toMatchObject({ receipts: [{ id: "receipt", products: [{ name: "Tubo PVC", quantity: 2.5, lineTotal: 250 }] }] });
   expect((await DELETE(removal())).status).toBe(200);
-  expect(await (await GET()).json()).toEqual({ receipts: [] });
+  expect(await (await GET()).json()).toMatchObject({ receipts: [] });
   expect(mocks.records.get(receiptKey)).toMatchObject({ fileIds: ["file"], title: "Factura" });
   expect(mocks.records.has(fileKey)).toBe(true);
   expect((await POST(request())).status).toBe(200);
@@ -203,7 +260,7 @@ it("keeps service-only receipts out of inventory and releases the receipt after 
   expect(mocks.records.get(receiptKey)).not.toHaveProperty("inventoryImport");
   mocks.generate.mockResolvedValueOnce({ text: JSON.stringify({ ...result, products: [] }) });
   expect(await (await POST(request())).json()).toEqual({ count: 0 });
-  expect(await (await GET()).json()).toEqual({ receipts: [] });
+  expect(await (await GET()).json()).toMatchObject({ receipts: [] });
   expect(mocks.records.get(receiptKey)).not.toHaveProperty("inventory");
 });
 
@@ -235,7 +292,7 @@ it("does not recreate products if an in-flight import is canceled", async () => 
   });
   expect((await POST(request())).status).toBe(409);
   expect(mocks.generate).toHaveBeenCalledTimes(1);
-  expect(await (await GET()).json()).toEqual({ receipts: [] });
+  expect(await (await GET()).json()).toMatchObject({ receipts: [] });
 });
 
 it("supports products with zero or several photos and preserves the other product when removing photos", async () => {

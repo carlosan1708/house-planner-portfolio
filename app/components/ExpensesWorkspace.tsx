@@ -4,6 +4,8 @@ import AssistantIndexStatus from "./AssistantIndexStatus";
 import Image from "next/image";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { readJsonResponse, requestJsonWithRetry, requestWithRetry, UnexpectedApiResponseError } from "@/lib/api-client";
+import { inventoryGroups } from "@/lib/inventory";
+import { inferInventoryBudgetLine } from "@/lib/inventory-budget";
 import { normalizeCrcAmountInput } from "@/lib/expense-input";
 import { projectCurrency } from "@/lib/currency";
 import type { ExpenseDocumentRecord, ExpenseMedia, ExpensePaymentRecord, PurchaseRecord } from "@/lib/expense-records";
@@ -29,6 +31,10 @@ type PaidPayload = { expenses: ExpenseRecord[]; budgetLines: BudgetLine[]; summa
 type PurchasePayload = { purchases: PurchaseRecord[] };
 type DocumentPayload = { documents: ExpenseDocumentRecord[]; purchases: Array<{ id: string; title: string; budgetLineId: string | null }> };
 type PaymentPayload = { payments: ExpensePaymentRecord[]; completedLineIds: string[]; paymentsModelVersion?: number };
+type ReceiptInventoryFeedback =
+  | { phase: "adding" | "removing" }
+  | { phase: "finished"; included: boolean; count: number }
+  | { phase: "failed"; detail: string };
 type PurchaseDraft = { id?: string; title: string; purchaseDate: string; vendor: string; reference: string; notes: string; amount: string; currency: "CRC" | "USD"; budgetLineId: string; coverPhotoId?: string | null };
 type DocumentDraft = { id?: string; title: string; documentType: "invoice" | "receipt" | "payroll" | "other"; documentDate: string; vendor: string; reference: string; notes: string; amount: string; currency: "CRC" | "USD"; purchaseId: string; budgetLineIds: string[]; includeInInventory: boolean };
 type PaymentDraft = { expectedCurrency: "USD" | "CRC"; id?: string; budgetLineId: string; purchaseId: string; amount: string; paymentDate: string; payee: string; reference: string; notes: string; documentId: string; documentIds: string[]; paymentKind: "partial" | "settlement"; accountingMode: "ledger" | "historical-detail" | ""; clientMutationId: string; includeInInventory: boolean };
@@ -43,14 +49,14 @@ const paymentBlank = (budgetLineId = "", expectedCurrency: "USD" | "CRC" = "CRC"
 const paymentDocumentIds = (item: Pick<ExpensePaymentRecord, "documentIds" | "documentId">) => item.documentIds?.length ? item.documentIds : item.documentId ? [item.documentId] : [];
 const paymentFromRecord = (item: ExpensePaymentRecord): PaymentDraft => ({ ...paymentBlank(item.budgetLineId || "", projectCurrency(item.currency)), id: item.id, purchaseId: item.purchaseId || "", amount: String(item.amount), paymentDate: item.paymentDate, payee: item.payee, reference: item.reference, notes: item.notes, documentId: item.documentId || "", documentIds: paymentDocumentIds(item), paymentKind: item.paymentKind || "partial", accountingMode: item.accountingMode === "ledger" ? "ledger" : "historical-detail" });
 
-async function importReceipt(receiptId: string) {
+async function importReceipt(receiptId: string, signal?: AbortSignal) {
   return requestJson<{ count: number }>(await fetch("/api/inventory", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ receiptId }),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ receiptId }), signal,
   }));
 }
 
-async function removeReceiptFromInventory(receiptId: string) {
-  await requestJson(await fetch(`/api/inventory?receiptId=${encodeURIComponent(receiptId)}`, { method: "DELETE" }));
+async function removeReceiptFromInventory(receiptId: string, signal?: AbortSignal) {
+  await requestJson(await fetch(`/api/inventory?receiptId=${encodeURIComponent(receiptId)}`, { method: "DELETE", signal }));
 }
 
 function confirmInventoryRemoval(language: Language, count: number) {
@@ -64,6 +70,7 @@ function inventoryResult(language: Language, count: number) {
   return count === 1 ? tx(language, "1 product added to Inventory.", "Se agregó 1 producto al Inventario.")
     : tx(language, `${count} products added to Inventory.`, `Se agregaron ${count} productos al Inventario.`);
 }
+const inventoryRemoved = (language: Language) => tx(language, "Products from this receipt were removed from Inventory.", "Se quitaron del Inventario los productos de este comprobante.");
 function paymentWriteBody(value: Record<string, unknown>, paymentsModelVersion: number, expectedCurrency: "USD" | "CRC") {
   const body: Record<string, unknown> = { ...value, expectedCurrency };
   if (paymentsModelVersion === 2) { delete body.accountingMode; body.paymentsModelVersion = 2; }
@@ -177,7 +184,7 @@ export function MediaPreview({ media, language, close }: { media: ExpenseMedia; 
 
 export default function ExpensesWorkspace({ mode, language, isOwner, projectId, canViewBudget = false, renderInventoryProducts, paymentContext, onPaymentClose, onPaymentSaved }: {
   mode: "demo" | "real"; language: Language; isOwner: boolean; projectId?: string; canViewBudget?: boolean;
-  renderInventoryProducts?: (query: string) => ReactNode;
+  renderInventoryProducts?: (query: string, budgetLineId: string | undefined, linkedFilter: string) => ReactNode;
   compact?: boolean; onSaved?: (total: number, budgetLineId: string, amount: number) => void;
   paymentContext?: { budgetLineId: string; item: string; paymentId?: string; paymentsModelVersion?: number };
   onPaymentClose?: () => void;
@@ -235,6 +242,10 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
   const [purchaseFiles, setPurchaseFiles] = useState<File[]>([]);
   const [documentFiles, setDocumentFiles] = useState<File[]>([]);
   const [analyzingInventory, setAnalyzingInventory] = useState(false);
+  const [inventoryFeedback, setInventoryFeedback] = useState<Record<string, ReceiptInventoryFeedback>>({});
+  const pendingInventory = useRef(new Set<string>());
+  const inventoryWriteRevision = useRef(0);
+  const inventoryWrites = useRef(new Map<string, { revision: number; count: number }>());
   const [paymentFiles, setPaymentFiles] = useState<File[]>([]);
   const paymentSaveInFlight = useRef(false);
   const newPaymentReceiptIds = useRef<string[]>([]);
@@ -276,9 +287,14 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
 
   const refresh = async () => {
     if (mode === "demo") return;
+    const inventoryRevisionAtRead = inventoryWriteRevision.current;
     const [a, b, c, d] = await Promise.all([fetch("/api/expenses", { cache: "no-store" }), fetch("/api/expenses/purchases", { cache: "no-store" }), fetch("/api/expenses/documents", { cache: "no-store" }), fetch("/api/expenses/payments", { cache: "no-store" })]);
     const [nextPaid, nextPurchases, nextDocuments, nextPayments] = await Promise.all([requestJson<PaidPayload>(a), requestJson<PurchasePayload>(b), requestJson<DocumentPayload>(c), requestJson<PaymentPayload>(d)]);
-    setPaid(nextPaid); setPurchaseData(nextPurchases); setDocumentData(nextDocuments); setPaymentData(nextPayments);
+    const documents = nextDocuments.documents.map((document) => {
+      const write = inventoryWrites.current.get(document.id);
+      return write && write.revision > inventoryRevisionAtRead ? { ...document, inventoryProductCount: write.count } : document;
+    });
+    setPaid(nextPaid); setPurchaseData(nextPurchases); setDocumentData({ ...nextDocuments, documents }); setPaymentData(nextPayments);
   };
   useEffect(() => { if (!paymentContext && new URLSearchParams(window.location.search).get("expenseTab") === "pending") return; const timer = window.setTimeout(() => { void refresh().catch((reason) => setError(reason instanceof Error ? reason.message : "Gastos no disponibles")); }, 0); return () => window.clearTimeout(timer); }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -367,7 +383,21 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
   const purchaseBalance = (item: PurchaseRecord, excludePaymentId?: string) => item.currency === paymentCurrency && item.amount !== null ? Math.max(0, Math.round((item.amount - paymentData.payments.filter((payment) => payment.purchaseId === item.id && payment.id !== excludePaymentId).reduce((sum, payment) => sum + payment.amount, 0)) * 100) / 100) : null;
   const visiblePayments = paymentData.payments.filter((item) => (!recordFilter || recordFilter === item.id) && (!lineFilter || item.budgetLineId === lineFilter) && searchKey(`${paymentRecordTitle(item, language)} ${item.payee} ${item.reference} ${item.notes} ${item.budgetLineLabel}`).includes(searchKey(query)));
   const cover = (item: PurchaseRecord) => item.photos.find((photo) => photo.id === item.coverPhotoId) || item.photos[0];
-  const purchases = purchaseData.purchases.filter((item) => (!recordFilter || recordFilter === item.id) && `${item.title} ${item.vendor} ${item.reference} ${item.notes} ${item.outsideObjective ? "Outside objective Fuera de objetivo" : ""} ${item.budgetLineLabel}`.toLowerCase().includes(query.toLowerCase()) && (!lineFilter || item.budgetLineId === lineFilter) && (linkedFilter === "all" || (linkedFilter === "linked") === Boolean(item.budgetLineId)));
+  const inventoryBudgetLines = inventoryView && canViewBudget ? paid?.budgetLines || [] : [];
+  const purchaseGroups = new Map(inventoryView ? purchaseData.purchases.map((item) => [item.id,
+    item.budgetLineId || (item.outsideObjective ? null : inferInventoryBudgetLine(item.title, inventoryBudgetLines)),
+  ]) : []);
+  const purchases = purchaseData.purchases.filter((item) => {
+    const groupId = purchaseGroups.get(item.id);
+    const groupLabel = inventoryBudgetLines.find((line) => line.id === groupId)?.item || item.budgetLineLabel;
+    const matches = searchKey(`${item.title} ${item.vendor} ${item.reference} ${item.notes} ${item.outsideObjective ? "Outside objective Fuera de objetivo" : ""} ${groupLabel}`).includes(searchKey(query));
+    return matches && (!recordFilter || recordFilter === item.id) && (!lineFilter || groupId === lineFilter)
+      && (linkedFilter === "all" || (linkedFilter === "linked") === Boolean(groupId));
+  });
+  const groupedPurchases = inventoryView ? inventoryGroups(purchases,
+    (item) => purchaseGroups.get(item.id) || null,
+    inventoryBudgetLines, language === "es" ? "es-CR" : "en-US",
+  ) : [];
   const documents = scopedDocuments.filter((item) => (!recordFilter || recordFilter === item.id) && `${item.title} ${item.vendor} ${item.reference} ${item.notes} ${item.outsideObjective ? "Outside objective Fuera de objetivo" : ""} ${item.purchaseTitle} ${(item.budgetLines || []).map((line) => line.label).join(" ")} ${item.budgetLineLabel}`.toLowerCase().includes(query.toLowerCase()) && (!typeFilter || item.documentType === typeFilter) && (linkedFilter === "all" || (linkedFilter === "linked") === paymentsByReceipt.has(item.id)));
   const paidExpenses = useMemo(() => paid?.expenses || [], [paid]);
   const paidChapters = useMemo(() => [...new Set((paidState?.expenses || []).map((line) => line.chapter).filter(Boolean))].sort((a, b) => a.localeCompare(b, language === "es" ? "es" : "en")), [language, paidState]);
@@ -503,7 +533,7 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
             inventoryMessage = inventoryResult(language, (await importReceipt(id)).count);
           } else if (removingFromInventory) {
             await removeReceiptFromInventory(id);
-            inventoryMessage = tx(language, "Products from this receipt were removed from Inventory.", "Se quitaron del Inventario los productos de este comprobante.");
+            inventoryMessage = inventoryRemoved(language);
           }
         } catch (reason) {
           const detail = reason instanceof Error ? reason.message : "";
@@ -522,26 +552,47 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
     } catch (reason) { setError(reason instanceof Error ? reason.message : "No se pudo guardar"); } finally { setBusy(false); setAnalyzingInventory(false); }
   };
   const toggleSavedReceiptInventory = async (item: ExpenseDocumentRecord, include: boolean) => {
-    if (busy || (!include && !confirmInventoryRemoval(language, item.inventoryProductCount || 0))) return;
-    setBusy(true); setError(""); setSuccess("");
-    setAnalyzingInventory(include);
-    try {
-      let count = 0;
-      if (include) {
-        count = (await importReceipt(item.id)).count;
-        setSuccess(inventoryResult(language, count));
-      }
-      else {
-        await removeReceiptFromInventory(item.id);
-        setSuccess(tx(language, "Products from this receipt were removed from Inventory.", "Se quitaron del Inventario los productos de este comprobante."));
-      }
+    if (busy || pendingInventory.current.has(item.id) || (!include && !confirmInventoryRemoval(language, item.inventoryProductCount || 0))) return;
+    pendingInventory.current.add(item.id);
+    const feedback = (state: ReceiptInventoryFeedback) => setInventoryFeedback((current) => ({ ...current, [item.id]: state }));
+    feedback({ phase: include ? "adding" : "removing" });
+    const saveCount = (count: number) => {
+      inventoryWrites.current.set(item.id, { revision: ++inventoryWriteRevision.current, count });
       setDocumentData((current) => ({ ...current, documents: current.documents.map((document) =>
         document.id === item.id ? { ...document, inventoryProductCount: count } : document,
       ) }));
+    };
+    try {
+      const signal = AbortSignal.timeout(include ? 125_000 : 30_000);
+      let count = 0;
+      if (include) {
+        count = (await importReceipt(item.id, signal)).count;
+        if (!Number.isInteger(count) || count < 0) throw new UnexpectedApiResponseError(200);
+      } else {
+        await removeReceiptFromInventory(item.id, signal);
+      }
+      saveCount(count);
+      feedback({ phase: "finished", included: include, count });
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : tx(language, "Inventory could not be updated.", "No se pudo actualizar el inventario."));
+      // A lost or slow response can follow a committed update. Check the saved
+      // receipt before showing a failure or asking the user to retry.
+      const saved = await fetch("/api/expenses/documents", { cache: "no-store", signal: AbortSignal.timeout(8_000) })
+        .then((response) => requestJson<DocumentPayload>(response))
+        .then((payload) => payload.documents.find((document) => document.id === item.id))
+        .catch(() => undefined);
+      if (saved) {
+        const count = saved.inventoryProductCount || 0;
+        saveCount(count);
+        if (Boolean(count) === include) {
+          feedback({ phase: "finished", included: include, count });
+          return;
+        }
+      }
+      const detail = reason instanceof Error && !(reason instanceof TypeError || reason instanceof DOMException || reason instanceof UnexpectedApiResponseError) && reason.message !== "Request failed"
+        ? reason.message : "";
+      feedback({ phase: "failed", detail });
     } finally {
-      setBusy(false); setAnalyzingInventory(false);
+      pendingInventory.current.delete(item.id);
     }
   };
   const savePayment = async (filesToSave = paymentFiles) => {
@@ -623,6 +674,7 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
     } catch (reason) { setPaymentData((current) => ({ ...current, completedLineIds: previous })); setError(reason instanceof Error ? reason.message : "No se pudo actualizar el estado del pago"); } finally { setBusy(false); }
   };
   const remove = async (kind: "purchase" | "document" | "payment", id: string, label = "") => {
+    if (kind === "document" && pendingInventory.current.has(id)) return;
     const noun = kind === "purchase" ? tx(language, "purchase", "compra") : kind === "document" ? tx(language, "document", "comprobante") : tx(language, "payment", "pago");
     const preserved = kind === "purchase" || kind === "payment" ? ` ${tx(language, "Its related documents will be preserved.", "Sus comprobantes relacionados se conservarán.")}` : "";
     const removesProducts = kind === "document" && Boolean(documentData.documents.find((item) => item.id === id)?.inventoryProductCount);
@@ -698,17 +750,20 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
     {!inventoryView && tab !== "pending" && <header className="expense-summary-bar"><div><p>{paymentsModelVersion === 2 ? tx(language, "Save receipts whenever you have them. All payments are listed together; Excel amounts without details appear as editable payments.", "Guardá comprobantes cuando los tengás. Todos los pagos están juntos; los importes de Excel sin detalle aparecen como pagos editables.") : tx(language, "Save receipts whenever you have them. Record each payment separately; the budget includes recorded payments and reconciled Excel history.", "Guardá comprobantes cuando los tengás. Registrá cada pago por separado; el presupuesto incluye los pagos nuevos y el histórico conciliado de Excel.")}</p>{isOwner && <div className="expense-main-actions"><button className="expense-edit" disabled={busy} onClick={() => editDocument()}>{tx(language, "Upload receipts", "Subir comprobantes")}</button><button className="expense-primary" disabled={busy} onClick={() => editPayment(scopedLine?.id || "")}>{tx(language, "Record payment", "Registrar pago")}</button></div>}</div>{paid && <div className="expense-total"><span>{lineFilter ? tx(language, "Paid toward this budget item", "Pagado en esta partida") : tx(language, "Paid in budget", "Pagado en presupuesto")}</span><strong>{cash(lineFilter ? scopedLine?.paid || 0 : paid.summary.total, paymentCurrency, language)}</strong></div>}</header>}
     {!inventoryView && <nav className="expense-tabs">{EXPENSE_TABS.map((key) => <button key={key} aria-label={key === "pending" ? tx(language, "Payment reminders", "Recordatorios de pago") : key === "paid" ? tx(language, "Paid lines", "Partidas pagadas") : undefined} className={tab === key ? "active" : ""} onClick={() => { setTab(key); setQuery(""); if (key !== tab && recordFilter) clearRecordScope(); { const url = new URL(window.location.href); url.searchParams.set("expenseTab", key); window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`); } if (mode === "real" && key !== "pending") void refresh().catch((reason) => setError(reason instanceof Error ? reason.message : "Gastos no disponibles")); }}>{key === "pending" ? tx(language, "Reminders", "Pendientes") : key === "documents" ? tx(language, "Documents", "Comprobantes") : key === "payments" ? tx(language, "Payments", "Pagos") : tx(language, "Budget lines", "Partidas")}{(key !== "pending" || pendingCount !== null) && <small>{key === "pending" ? pendingCount : key === "documents" ? scopedDocuments.length : key === "payments" ? visiblePayments.length : filteredPaidExpenses.length}</small>}</button>)}</nav>}
     {success && tab !== "pending" && <p className="expense-success" role="status">{success}</p>}{error && !paymentDraft && tab !== "pending" && <div className="warning-banner" role="alert">{error}</div>}
-    {analyzingInventory && !documentDraft && !paymentDraft && <p role="status">{tx(language, "Analyzing receipt…", "Analizando comprobante…")}</p>}
     {recordFilter && <button type="button" className="expense-edit" onClick={clearRecordScope}>{tx(language, "Show all records", "Mostrar todos los registros")}</button>}
     {tab === "pending" && <PaymentReminders key={`${projectId || ""}:${mode}`} mode={mode} language={language} canEdit={isOwner} recordId={recordFilter} onCount={setPendingCount} />}
     {(tab === "purchases" || tab === "documents") && <section className={`expense-toolbar ${tab === "documents" ? "documents" : ""}`}><input aria-label={inventoryView ? tx(language, "Search inventory", "Buscar en Inventario") : tx(language, "Search receipts", "Buscar comprobantes")} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tx(language, "Search…", "Buscar…")} /><select aria-label={tx(language, "Budget line filter", "Filtrar por partida")} value={lineFilter} onChange={(event) => { const id = event.target.value; setLineFilter(id); const url = new URL(window.location.href); if (id) url.searchParams.set("budgetLine", id); else url.searchParams.delete("budgetLine"); window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`); }}><option value="">{tx(language, "All budget lines", "Todas las partidas")}</option>{lineFilter && !paidLines.some((line) => line.id === lineFilter) && <option value={lineFilter}>{scopedLine?.item || tx(language, "Unavailable item", "Partida no disponible")}</option>}{paidLines.map((line) => <option key={line.id} value={line.id}>{line.label}</option>)}</select>{tab === "documents" && <select aria-label={tx(language, "Document type", "Tipo de comprobante")} value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}><option value="">{tx(language, "All types", "Todos los tipos")}</option>{Object.entries(documentLabels(language)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>}<select aria-label={tx(language, "Link status", "Estado de vinculación")} value={linkedFilter} onChange={(event) => setLinkedFilter(event.target.value)}><option value="all">{tab === "purchases" ? tx(language, "With or without budget line", "Con o sin partida") : tx(language, "All receipts", "Todos los comprobantes")}</option><option value="linked">{tab === "purchases" ? tx(language, "With budget line", "Con partida") : tx(language, "Linked to payments", "Vinculados a pagos")}</option><option value="unlinked">{tab === "purchases" ? tx(language, "Without budget line", "Sin partida") : tx(language, "Pending link", "Pendientes de vincular")}</option></select>{isOwner && canCreateScoped && <button className="expense-primary" onClick={() => tab === "purchases" ? editPurchase() : editDocument()}>＋ {tab === "purchases" ? tx(language, "New purchase", "Nueva compra") : tx(language, "New document", "Nuevo comprobante")}</button>}</section>}
 
-    {inventoryView && <section aria-label={tx(language, "Recorded purchases", "Compras registradas")}><h2 className="inventory-section-title">{tx(language, "Recorded purchases", "Compras registradas")}</h2><div className="purchase-gallery">{purchases.length ? purchases.map((item) => { const image = cover(item); const secondary = [item.vendor, item.reference].filter(Boolean).join(" · "); return <article className="purchase-card" key={item.id}><button className="purchase-cover" onClick={() => setDetail(item)}>{image ? <Image unoptimized src={image.thumbnailUrl || image.previewUrl} width={720} height={500} alt={item.title} /> : <span><b>▧</b>{tx(language, "No product photos", "Sin fotos del producto")}</span>}{item.photos.length > 0 && <i>{item.photos.length} {item.photos.length === 1 ? tx(language, "photo", "foto") : tx(language, "photos", "fotos")}</i>}</button><div>{item.purchaseDate && <small>{item.purchaseDate}</small>}<h3>{item.title}</h3>{item.outsideObjective && <small className="expense-outside-objective">{tx(language, "Outside objective", "Fuera de objetivo")}</small>}{secondary && <p>{secondary}</p>}{item.amount !== null && <strong>{cash(item.amount, item.currency, language)}</strong>}{purchaseBalance(item) !== null && <small>{tx(language, "Pending", "Pendiente")}: {cash(purchaseBalance(item)!, paymentCurrency, language)}</small>}<div className="expense-chip-row"><span className={!item.budgetLineId ? "muted" : ""}>{item.budgetLineLabel || tx(language, "No budget line", "Sin partida")}</span><span>{item.documentCount} {item.documentCount === 1 ? tx(language, "document", "comprobante") : tx(language, "documents", "comprobantes")}</span></div>{isOwner && <div className="expense-card-actions"><button className="expense-edit" disabled={busy || item.currency !== paymentCurrency} title={item.currency !== paymentCurrency ? tx(language, `Payments are recorded in ${paymentCurrency}; this purchase keeps its original ${item.currency} amount.`, `Los pagos se registran en ${paymentCurrency}; esta compra conserva su monto original en ${item.currency}.`) : undefined} onClick={() => editPayment("", undefined, "", item)}>{tx(language, "Record installment", "Registrar abono")}</button>{purchaseBalance(item) !== null && <button className="expense-edit" disabled={busy || !purchaseBalance(item)} onClick={() => editPayment("", undefined, "", item, true)}>{tx(language, "Pay balance", "Pagar saldo")}</button>}<button className="expense-edit" onClick={() => editPurchase(item)}>{tx(language, "Edit", "Editar")}</button><button className="expense-delete" aria-label={`${tx(language, "Delete", "Eliminar")} ${item.title}`} onClick={() => void remove("purchase", item.id, item.title)}>{tx(language, "Delete", "Eliminar")}</button></div>}</div></article>; }) : <div className="expense-empty"><b>{tx(language, "No purchases found", "No se encontraron compras")}</b><p>{tx(language, "Add a description, amount, photos, or budget line when useful.", "Agregá descripción, monto, fotos o partida cuando te sirva.")}</p></div>}</div></section>}
-    {!lineFilter && !recordFilter && linkedFilter === "all" && renderInventoryProducts?.(query)}
+    {!recordFilter && renderInventoryProducts?.(query, lineFilter || undefined, linkedFilter)}
+    {inventoryView && <section aria-label={tx(language, "Recorded purchases", "Compras registradas")}><h2 className="inventory-section-title">{tx(language, "Recorded purchases", "Compras registradas")}</h2>{groupedPurchases.length ? groupedPurchases.map(({ line, items }) => <section key={line?.id || "unassigned"} className="inventory-group inventory-purchase-group">{inventoryBudgetLines.length > 0 && <h3>{line?.item || tx(language, "No budget line", "Sin partida")} <small>{items.length}</small></h3>}<div className="purchase-gallery">{items.map((item) => { const image = cover(item); const secondary = [item.vendor, item.reference].filter(Boolean).join(" · "); return <article className="purchase-card" key={item.id}><button className="purchase-cover" onClick={() => setDetail(item)}>{image ? <Image unoptimized src={image.thumbnailUrl || image.previewUrl} width={720} height={500} alt={item.title} /> : <span><b>▧</b>{tx(language, "No product photos", "Sin fotos del producto")}</span>}{item.photos.length > 0 && <i>{item.photos.length} {item.photos.length === 1 ? tx(language, "photo", "foto") : tx(language, "photos", "fotos")}</i>}</button><div>{item.purchaseDate && <small>{item.purchaseDate}</small>}<h3>{item.title}</h3>{item.outsideObjective && <small className="expense-outside-objective">{tx(language, "Outside objective", "Fuera de objetivo")}</small>}{secondary && <p>{secondary}</p>}{item.amount !== null && <strong>{cash(item.amount, item.currency, language)}</strong>}{purchaseBalance(item) !== null && <small>{tx(language, "Pending", "Pendiente")}: {cash(purchaseBalance(item)!, paymentCurrency, language)}</small>}<div className="expense-chip-row"><span className={!item.budgetLineId ? "muted" : ""}>{item.budgetLineLabel || tx(language, "No budget line", "Sin partida")}</span><span>{item.documentCount} {item.documentCount === 1 ? tx(language, "document", "comprobante") : tx(language, "documents", "comprobantes")}</span></div>{isOwner && <div className="expense-card-actions"><button className="expense-edit" disabled={busy || item.currency !== paymentCurrency} title={item.currency !== paymentCurrency ? tx(language, `Payments are recorded in ${paymentCurrency}; this purchase keeps its original ${item.currency} amount.`, `Los pagos se registran en ${paymentCurrency}; esta compra conserva su monto original en ${item.currency}.`) : undefined} onClick={() => editPayment("", undefined, "", item)}>{tx(language, "Record installment", "Registrar abono")}</button>{purchaseBalance(item) !== null && <button className="expense-edit" disabled={busy || !purchaseBalance(item)} onClick={() => editPayment("", undefined, "", item, true)}>{tx(language, "Pay balance", "Pagar saldo")}</button>}<button className="expense-edit" onClick={() => editPurchase(item)}>{tx(language, "Edit", "Editar")}</button><button className="expense-delete" aria-label={`${tx(language, "Delete", "Eliminar")} ${item.title}`} onClick={() => void remove("purchase", item.id, item.title)}>{tx(language, "Delete", "Eliminar")}</button></div>}</div></article>; })}</div></section>) : <div className="expense-empty"><b>{tx(language, "No purchases found", "No se encontraron compras")}</b><p>{tx(language, "Add a description, amount, photos, or budget line when useful.", "Agregá descripción, monto, fotos o partida cuando te sirva.")}</p></div>}</section>}
 
     {tab === "documents" && <section className="document-gallery">{documents.length ? documents.map((item) => {
       const secondary = [item.documentDate, item.vendor, item.reference].filter(Boolean).join(" · ");
       const linkedPayments = paymentsByReceipt.get(item.id) || [];
+      const inventoryStatus = inventoryFeedback[item.id];
+      const inventoryCount = item.inventoryProductCount || 0;
+      const inventoryPending = inventoryStatus?.phase === "adding" || inventoryStatus?.phase === "removing";
+      const inventoryStatusId = `receipt-inventory-${item.id}`;
       const purchase = item.purchaseId ? purchaseMap.get(item.purchaseId) : undefined;
       const linkedLines = new Map(documentLineIds(item).map((id) => [id, item.budgetLines?.find((line) => line.id === id)?.label || item.budgetLineLabel]));
       if (purchase?.budgetLineId && !linkedLines.has(purchase.budgetLineId)) linkedLines.set(purchase.budgetLineId, purchase.budgetLineLabel);
@@ -724,9 +779,12 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
           {item.outsideObjective && <small className="expense-outside-objective">{tx(language, "Outside objective", "Fuera de objetivo")}</small>}
           {secondary && <p>{secondary}</p>}
           {item.amount !== null && <strong>{cash(item.amount, item.currency, language)}</strong>}
-          {mode === "real" && isOwner && (item.files.length > 0 || Boolean(item.inventoryProductCount)) && <InventoryCheckbox language={language} checked={Boolean(item.inventoryProductCount)} disabled={busy} onChange={(include) => void toggleSavedReceiptInventory(item, include)} />}
+          {mode === "real" && isOwner && (item.files.length > 0 || inventoryCount > 0) && <>
+            <InventoryCheckbox language={language} checked={inventoryPending ? inventoryStatus.phase === "adding" : inventoryCount > 0} disabled={busy || inventoryPending} descriptionId={inventoryStatusId} onChange={(include) => void toggleSavedReceiptInventory(item, include)} />
+            <ReceiptInventoryStatus id={inventoryStatusId} language={language} status={inventoryStatus?.phase === "finished" && inventoryStatus.count !== inventoryCount ? undefined : inventoryStatus} />
+          </>}
           <div className="expense-chip-row">
-            {Boolean(item.inventoryProductCount) && projectId && <a href={workspacePathWithLanguage(buildWorkspacePath({ projectId, section: "inventory", budgetScope: null }), language)}>{tx(language, "View inventory", "Ver inventario")}</a>}
+            {!inventoryPending && inventoryCount > 0 && projectId && <a href={workspacePathWithLanguage(`${buildWorkspacePath({ projectId, section: "inventory", budgetScope: null })}?${new URLSearchParams({ inventoryReceipt: item.id })}`, language)}>{tx(language, "View inventory", "Ver inventario")}</a>}
             {item.purchaseId && (purchase && projectId
               ? <a href={inventoryHref(purchase.id)}>{tx(language, "Purchase", "Compra")} · {purchase.title}</a>
               : <span>{item.purchaseTitle}</span>)}
@@ -750,8 +808,8 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
           <button className="expense-edit" disabled={busy} onClick={() => { setError(""); setLinkPaymentQuery(""); setReceiptToLink(item); }}>{tx(language, "Link to payment", "Vincular a pago")}</button>
           <button className="expense-edit" disabled={busy} onClick={() => editPayment(scopedLine?.id, undefined, item.id)}>{tx(language, "Record payment", "Registrar pago")}</button>
           {!item.id.startsWith("legacy:") && <>
-            <button className="expense-edit" onClick={() => editDocument(item)}>{tx(language, "Edit", "Editar")}</button>
-            <button className="expense-delete" disabled={Boolean(linkedPayments.length)} title={linkedPayments.length ? tx(language, "Unlink it from payments before deleting", "Desvinculalo de sus pagos antes de eliminar") : undefined} aria-label={`${tx(language, "Delete", "Eliminar")} ${item.title}`} onClick={() => void remove("document", item.id, item.title)}>{tx(language, "Delete", "Eliminar")}</button>
+            <button className="expense-edit" disabled={inventoryPending} onClick={() => editDocument(item)}>{tx(language, "Edit", "Editar")}</button>
+            <button className="expense-delete" disabled={inventoryPending || Boolean(linkedPayments.length)} title={linkedPayments.length ? tx(language, "Unlink it from payments before deleting", "Desvinculalo de sus pagos antes de eliminar") : undefined} aria-label={`${tx(language, "Delete", "Eliminar")} ${item.title}`} onClick={() => void remove("document", item.id, item.title)}>{tx(language, "Delete", "Eliminar")}</button>
           </>}
         </div>}
       </article>;
@@ -983,14 +1041,39 @@ function PurchaseForm({ draft, setDraft, lines, existing, language, busy, upload
   return <ExpenseDialog className="detail-backdrop expense-form-backdrop" label={tx(language, "Purchase", "Compra")} onClose={() => setDraft(null)} busy={busy}><section className="expense-form"><button className="close" aria-label={tx(language, "Close purchase", "Cerrar compra")} disabled={busy} onClick={() => setDraft(null)}>×</button><span className="overline">{draft.id ? tx(language, "EDIT PURCHASE", "EDITAR COMPRA") : tx(language, "NEW PURCHASE", "NUEVA COMPRA")}</span><h2>{tx(language, "Purchase", "Compra")}</h2><label>{tx(language, "Description (optional)", "Descripción (opcional)")}<input value={draft.title} placeholder={tx(language, "What did you buy?", "¿Qué compraste?")} onChange={(e) => field("title", e.target.value)} /></label><AmountFields amount={draft.amount} currency={draft.currency} language={language} change={(amount, currency) => setDraft({ ...draft, amount, currency })} /><label>{tx(language, "Budget line (optional)", "Partida (opcional)")}<select value={draft.budgetLineId} onChange={(e) => field("budgetLineId", e.target.value)}><option value="">{tx(language, "No budget line", "Sin partida")}</option><option value="outside-objective">{tx(language, "Outside objective (e.g. gifts)", "Fuera de objetivo (p. ej., regalos)")}</option>{lines.map((line) => <option key={line.id} value={line.id}>{line.label}</option>)}</select></label><div className="media-field"><b>{tx(language, "Product photos (optional)", "Fotos del producto (opcional)")}</b><p>JPEG, PNG, WebP, AVIF · 15 MB</p><input hidden ref={photosRef} type="file" accept="image/jpeg,image/png,image/webp,image/avif" multiple onChange={(e) => setFiles(Array.from(e.target.files || []))} /><input hidden ref={cameraRef} type="file" accept="image/*" capture="environment" onChange={(e) => setFiles([...files, ...Array.from(e.target.files || [])])} /><div><button onClick={() => photosRef.current?.click()}>▧ {tx(language, "Choose photos", "Elegir fotos")}</button><button onClick={() => cameraRef.current?.click()}>◉ {tx(language, "Take photo", "Tomar foto")}</button></div>{files.length > 0 && <small>{files.map((file) => file.name).join(", ")}</small>}</div>{existing?.photos.length ? <div className="cover-picker"><b>{tx(language, "Cover", "Portada")}</b>{existing.photos.map((photo) => <span key={photo.id}><button className={draft.coverPhotoId === photo.id ? "selected" : ""} onClick={() => setDraft({ ...draft, coverPhotoId: photo.id })}><Image unoptimized src={photo.thumbnailUrl || photo.previewUrl} width={90} height={68} alt={photo.name} /></button><button className="media-remove" disabled={busy} onClick={() => removePhoto(photo.id)}>×</button></span>)}</div> : null}<details className="expense-more-details"><summary>{tx(language, "More optional details", "Más detalles opcionales")}</summary><div className="form-pair"><label>{tx(language, "Date", "Fecha")}<input type="date" value={draft.purchaseDate} onChange={(e) => field("purchaseDate", e.target.value)} /></label><label>{tx(language, "Vendor", "Proveedor")}<input value={draft.vendor} onChange={(e) => field("vendor", e.target.value)} /></label></div><label>{tx(language, "Reference / order", "Referencia / orden")}<input value={draft.reference} onChange={(e) => field("reference", e.target.value)} /></label><label>{tx(language, "Notes", "Notas")}<textarea value={draft.notes} onChange={(e) => field("notes", e.target.value)} placeholder={tx(language, "Finish, size, delivery, warranty…", "Acabado, medida, entrega, garantía…")} /></label></details><UploadProgress progress={uploadProgress} language={language} error={Boolean(error)} fileCount={files.length} /><footer><button className="expense-primary" disabled={busy} onClick={save}>{busy ? tx(language, "Saving…", "Guardando…") : tx(language, "Save purchase", "Guardar compra")}</button>{draft.id && <button className="danger-text" disabled={busy} onClick={remove}>{tx(language, "Delete", "Eliminar")}</button>}</footer></section></ExpenseDialog>;
 }
 
-function InventoryCheckbox({ language, checked, disabled, onChange, newReceipts = false }: {
-  language: Language; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void; newReceipts?: boolean;
+function InventoryCheckbox({ language, checked, disabled, descriptionId, onChange, newReceipts = false }: {
+  language: Language; checked: boolean; disabled?: boolean; descriptionId?: string; onChange: (checked: boolean) => void; newReceipts?: boolean;
 }) {
   return <label className="expense-inventory-check">
-    <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+    <input type="checkbox" checked={checked} disabled={disabled} aria-describedby={descriptionId} onChange={(event) => onChange(event.target.checked)} />
     {newReceipts ? tx(language, "Add products from new receipts to inventory with AI", "Agregar al inventario con IA los productos de comprobantes nuevos")
       : tx(language, "Add to inventory with AI", "Agregar al inventario con IA")}
   </label>;
+}
+
+function ReceiptInventoryStatus({ id, language, status }: { id: string; language: Language; status?: ReceiptInventoryFeedback }) {
+  let message = "";
+  let pending = false;
+  switch (status?.phase) {
+    case "adding":
+      pending = true;
+      message = tx(language, "Analyzing this receipt with AI. You can keep using Expenses.", "La IA está analizando este comprobante. Podés seguir usando Gastos.");
+      break;
+    case "removing":
+      pending = true;
+      message = tx(language, "Removing this receipt’s products from Inventory…", "Quitando del Inventario los productos de este comprobante…");
+      break;
+    case "finished":
+      message = status.included ? inventoryResult(language, status.count) : inventoryRemoved(language);
+      break;
+    case "failed":
+      message = status.detail || tx(language, "We couldn’t confirm the Inventory update. Try the checkbox again.", "No se pudo confirmar la actualización del Inventario. Volvé a intentar con la casilla.");
+      break;
+  }
+  return <p id={id} role="status" aria-atomic="true" className="receipt-inventory-status" data-phase={status?.phase}>
+    {pending && <span className="receipt-inventory-spinner" aria-hidden="true" />}
+    {message}
+  </p>;
 }
 
 function DocumentForm({ draft, setDraft, existing, language, busy, uploadProgress, error, files, setFiles, fileRef, save, remove, removeFile, canImportInventory, analyzingInventory }: { draft: DocumentDraft; setDraft: (value: DocumentDraft | null) => void; existing?: ExpenseDocumentRecord; language: Language; busy: boolean; uploadProgress: UploadProgressState | null; error: string; files: File[]; setFiles: (files: File[]) => void; fileRef: React.RefObject<HTMLInputElement | null>; save: () => void; remove: () => void; removeFile: (id: string) => void; canImportInventory: boolean; analyzingInventory: boolean }) {
