@@ -16,6 +16,7 @@ export type InventoryProduct = {
   currency: string;
   budgetLineId?: string | null;
   photos?: InventoryPhoto[];
+  notes?: string;
 };
 
 export type ReceiptInventory = {
@@ -45,6 +46,7 @@ export function inventoryGroups<T>(items: T[], groupId: (item: T) => string | nu
 }
 
 export const MAX_INVENTORY_PHOTOS = 12;
+export const MAX_INVENTORY_NOTE_LENGTH = 1_000;
 
 export function inventoryPhotosUrl(receiptId: string, productIndex: number, revision = "") {
   return `/api/inventory/photos?${new URLSearchParams({ receiptId, product: String(productIndex), revision })}`;

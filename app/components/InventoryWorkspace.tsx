@@ -2,10 +2,11 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { readJsonResponse } from "@/lib/api-client";
-import { inventoryGroups, inventoryPhotosUrl, type InventoryBudgetLine, type InventoryPhoto, type InventoryReceipt } from "@/lib/inventory";
+import { inventoryGroups, inventoryPhotosUrl, type InventoryBudgetLine, type InventoryProduct, type InventoryReceipt } from "@/lib/inventory";
 import { buildWorkspacePath, workspacePathWithLanguage } from "@/lib/workspace-navigation";
 import ExpensesWorkspace from "./ExpensesWorkspace";
 import InventoryFolders, { InventoryFolderItems } from "./InventoryFolders";
+import InventoryProductNote from "./InventoryProductNote";
 import InventoryProductPhotos from "./InventoryProductPhotos";
 import "./inventory.css";
 
@@ -16,6 +17,7 @@ const searchable = (text: string) => text.normalize("NFD").replace(/[\u0300-\u03
 
 type InventoryProps = {
   projectId: string; mode: "demo" | "real"; language: "en" | "es"; canUpload: boolean;
+  canViewBudget?: boolean; canViewExpenses?: boolean;
 };
 
 function subscribeToLocation(listener: () => void) {
@@ -23,8 +25,8 @@ function subscribeToLocation(listener: () => void) {
   return () => window.removeEventListener("popstate", listener);
 }
 
-export default function InventoryWorkspace(props: InventoryProps & { canViewBudget?: boolean }) {
-  const { projectId, mode, language, canUpload, canViewBudget } = props;
+export default function InventoryWorkspace(props: InventoryProps) {
+  const { projectId, mode, language, canUpload, canViewBudget, canViewExpenses = true } = props;
   const receiptId = useSyncExternalStore(subscribeToLocation, () => new URLSearchParams(window.location.search).get("inventoryReceipt") || "", () => "");
   const path = buildWorkspacePath({ projectId, section: "expenses", budgetScope: null });
   const upload = workspacePathWithLanguage(`${path}?expenseTab=documents&newDocument=1`, language);
@@ -36,13 +38,13 @@ export default function InventoryWorkspace(props: InventoryProps & { canViewBudg
     </div>;
   }
   return <div className="inventory-workspace">
-    {canUpload && mode === "real" && <div className="inventory-toolbar"><a className="secondary-button link-button" href={upload}>{language === "es" ? "Subir comprobante" : "Upload receipt"}</a></div>}
-    <ExpensesWorkspace mode={mode} projectId={projectId} language={language} isOwner={canUpload} canViewBudget={canViewBudget}
+    {canUpload && canViewExpenses && mode === "real" && <div className="inventory-toolbar"><a className="secondary-button link-button" href={upload}>{language === "es" ? "Subir comprobante" : "Upload receipt"}</a></div>}
+    <ExpensesWorkspace mode={mode} projectId={projectId} language={language} isOwner={canUpload && canViewExpenses} canViewBudget={canViewBudget} inventoryOnly={!canViewExpenses}
       renderInventoryProducts={(query, budgetLineId, linkedFilter) => <ReceiptInventoryProducts {...props} query={query} budgetLineId={budgetLineId} linkedFilter={linkedFilter} />} />
   </div>;
 }
 
-function ReceiptInventoryProducts({ projectId, mode, language, canUpload, query, receiptId, budgetLineId, linkedFilter = "all" }: InventoryProps & {
+function ReceiptInventoryProducts({ projectId, mode, language, canUpload, canViewBudget, canViewExpenses = true, query, receiptId, budgetLineId, linkedFilter = "all" }: InventoryProps & {
   query: string; receiptId?: string; budgetLineId?: string; linkedFilter?: string;
 }) {
   const [state, setState] = useState<State | null>(null);
@@ -66,13 +68,20 @@ function ReceiptInventoryProducts({ projectId, mode, language, canUpload, query,
     `${path}?${new URLSearchParams({ expenseTab: "documents", ...params })}`, language,
   );
   const money = (amount: number, currency: string) => new Intl.NumberFormat(locale, currency ? { style: "currency", currency, currencyDisplay: "code" } : { maximumFractionDigits: 2 }).format(amount);
-  const updatePhotos = (receipt: InventoryReceipt, index: number, photos: InventoryPhoto[]) => {
+  const updateProduct = (receipt: InventoryReceipt, index: number, change: Partial<Pick<InventoryProduct, "photos" | "notes" | "budgetLineId">>) => {
     setState((current) => current && "receipts" in current ? {
       ...current,
       receipts: current.receipts.map((item) => item.id === receipt.id && item.revision === receipt.revision
-        ? { ...item, products: item.products.map((product, position) => position === index ? { ...product, photos } : product) }
+        ? { ...item, products: item.products.map((product, position) => position === index ? { ...product, ...change } : product) }
         : item),
     } : current);
+  };
+  const changeProduct = async <Patch extends { notes: string } | { budgetLineId: string | null }>(receipt: InventoryReceipt, index: number, patch: Patch) => {
+    const response = await fetch("/api/inventory", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ receiptId: receipt.id, product: index, revision: receipt.revision || "", ...patch }),
+    });
+    updateProduct(receipt, index, await readJsonResponse<Patch>(response));
   };
   const changeBudgetLine = async (receipt: InventoryReceipt, index: number, lineId: string | null) => {
     const key = `${receipt.id}:${index}`;
@@ -80,17 +89,7 @@ function ReceiptInventoryProducts({ projectId, mode, language, canUpload, query,
     setPending((current) => ({ ...current, [key]: true }));
     setError("");
     try {
-      const response = await fetch("/api/inventory", {
-        method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ receiptId: receipt.id, product: index, revision: receipt.revision || "", budgetLineId: lineId }),
-      });
-      const saved = await readJsonResponse<{ budgetLineId: string | null }>(response);
-      setState((current) => current && "receipts" in current ? {
-        ...current,
-        receipts: current.receipts.map((item) => item.id === receipt.id && item.revision === receipt.revision
-          ? { ...item, products: item.products.map((product, position) => position === index ? { ...product, budgetLineId: saved.budgetLineId } : product) }
-          : item),
-      } : current);
+      await changeProduct(receipt, index, { budgetLineId: lineId });
     } catch {
       setError(tr("The category could not be saved. Try again.", "No se pudo guardar la partida. Intentá de nuevo."));
     } finally {
@@ -130,22 +129,24 @@ function ReceiptInventoryProducts({ projectId, mode, language, canUpload, query,
         <InventoryProductPhotos
           photos={product.photos || []} endpoint={inventoryPhotosUrl(receipt.id, index, receipt.revision)}
           productName={product.name} language={language} canEdit={canUpload}
-          onChange={(photos) => updatePhotos(receipt, index, photos)}
+          onChange={(photos) => updateProduct(receipt, index, { photos })}
         />
-        {canUpload && lines.length > 0 && <label className="inventory-line-picker">
+        <InventoryProductNote note={product.notes || ""} language={language} canEdit={canUpload}
+          onSave={(notes) => changeProduct(receipt, index, { notes })} />
+        {canUpload && canViewBudget && lines.length > 0 && <label className="inventory-line-picker">
           {tr("Product budget line", "Partida del producto")}
           <select value={product.budgetLineId || ""} disabled={pending[`${receipt.id}:${index}`]} onChange={(event) => void changeBudgetLine(receipt, index, event.target.value || null)}>
             <option value="">{noPartida}</option>
             {sortLines.map((option) => <option key={option.id} value={option.id}>{option.chapter ? `${option.chapter} · ` : ""}{option.item}</option>)}
           </select>
         </label>}
-        <a className="inventory-receipt" href={receiptLink({ expenseRecord: receipt.id })}>{tr("Receipt", "Comprobante")} · {receipt.reference || receipt.title}</a>
+        {canViewExpenses && <a className="inventory-receipt" href={receiptLink({ expenseRecord: receipt.id })}>{tr("Receipt", "Comprobante")} · {receipt.reference || receipt.title}</a>}
       </li>
   ))}</ul>;
 
   return <section className="inventory-workspace" aria-label={tr("Purchased products", "Productos comprados")}>
     <h2 className="inventory-section-title">{receiptId ? tr("Products from this receipt", "Productos de este comprobante") : tr("Products from receipts", "Productos de comprobantes")}</h2>
-    {receiptId && receipts[0] && <p className="inventory-receipt-title">{receipts[0].title}</p>}
+    {canViewExpenses && receiptId && receipts[0] && <p className="inventory-receipt-title">{receipts[0].title}</p>}
     {error && <p role="alert" className="warning-banner">{error}</p>}
     {visibleGroups.length ? receiptId || budgetLineId
       ? visibleGroups.map(({ line, items }) => <section key={line?.id || "unassigned"} className="inventory-group">
@@ -159,6 +160,6 @@ function ReceiptInventoryProducts({ projectId, mode, language, canUpload, query,
       ? <p role="status">{tr("No products found for this budget line.", "No se encontraron productos para esta partida.")}</p>
       : state.receipts.length
       ? <p role="status">{tr("No products match your search.", "No se encontraron productos con esa búsqueda.")}</p>
-      : <p>{canUpload ? tr("Check “Add to inventory with AI” when saving a purchase receipt.", "Marcá «Agregar al inventario con IA» al guardar un comprobante de compra.") : tr("This project has no products from receipts yet.", "Todavía no hay productos de comprobantes en este proyecto.")}</p>}
+      : <p>{canUpload && canViewExpenses ? tr("Check “Add to inventory with AI” when saving a purchase receipt.", "Marcá «Agregar al inventario con IA» al guardar un comprobante de compra.") : tr("This project has no products from receipts yet.", "Todavía no hay productos de comprobantes en este proyecto.")}</p>}
   </section>;
 }

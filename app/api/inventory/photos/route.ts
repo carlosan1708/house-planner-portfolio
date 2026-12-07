@@ -51,8 +51,8 @@ async function photoContext(request: Request, projectId: string) {
 }
 
 export async function GET(request: Request) {
-  const actor = await requireTabAccess("expenses");
-  if (!actor || actor.isPersonal) return NextResponse.json({ error: "Expenses access required" }, { status: 403 });
+  const actor = await requireTabAccess("inventory");
+  if (!actor || actor.isPersonal) return NextResponse.json({ error: "Inventory access required" }, { status: 403 });
   if (!projectBucket) return failure(new PhotoError("El almacenamiento no está disponible.", 503));
   try {
     const context = await photoContext(request, actor.projectId);
@@ -69,8 +69,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const actor = await requireTabAccess("expenses", ["admin", "editor"]);
-  if (!actor || actor.isPersonal || actor.accessLinkId) return NextResponse.json({ error: "Expenses editor access required" }, { status: 403 });
+  const actor = await requireTabAccess("inventory", ["admin", "editor"]);
+  if (!actor || actor.isPersonal || actor.accessLinkId) return NextResponse.json({ error: "Inventory editor access required" }, { status: 403 });
   const bucket = projectBucket;
   if (!bucket) return failure(new PhotoError("El almacenamiento no está disponible.", 503));
   const staged: InventoryPhoto[] = [];
@@ -120,8 +120,8 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const actor = await requireTabAccess("expenses", ["admin", "editor"]);
-  if (!actor || actor.isPersonal || actor.accessLinkId) return NextResponse.json({ error: "Expenses editor access required" }, { status: 403 });
+  const actor = await requireTabAccess("inventory", ["admin", "editor"]);
+  if (!actor || actor.isPersonal || actor.accessLinkId) return NextResponse.json({ error: "Inventory editor access required" }, { status: 403 });
   try {
     const context = await photoContext(request, actor.projectId);
     const result = await firestore.runTransaction(async (transaction) => {

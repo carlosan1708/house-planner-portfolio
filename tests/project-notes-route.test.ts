@@ -38,7 +38,7 @@ import { noteCitationsRemainEnabled, rankAssistantNotes, searchAssistantNotes } 
 const member: MemberRecord = {
   uid: "u1", projectId: "sample-house", projectName: "Sample", isPersonal: false,
   email: "owner@example.com", name: "Owner", role: "admin", status: "approved",
-  permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: true, documents: true, notes: false, aesthetics: true, distribution: false, approvals: true, plan: true, decisions: true, site: true },
+  permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: true, inventory: true, documents: true, notes: false, aesthetics: true, distribution: false, approvals: true, plan: true, decisions: true, site: true },
   folderAccess: { mode: "all", folderIds: [], allowUnfiled: true },
 };
 

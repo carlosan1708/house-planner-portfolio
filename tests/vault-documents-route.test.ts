@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import sharp from "sharp";
-import { DEFAULT_MEMBER_PERMISSIONS, DOCUMENTS, FOLDERS, MEMBERSHIPS, type MemberRecord } from "@/lib/project";
+import { DEFAULT_MEMBER_PERMISSIONS, DOCUMENTS, FOLDERS, MEMBERSHIPS, PURCHASES, type MemberRecord } from "@/lib/project";
 import { decryptVaultBytes, encryptVaultBytes, unwrapVault, type FolderVault } from "@/lib/folder-vault-crypto";
 import { openVaultDocument, sealVaultDocument, vaultDocumentContext } from "@/lib/vault-documents";
-import { findExpenseInvoiceFolder, findExpensePurchaseFolder } from "@/lib/folders";
+import { EXPENSE_PURCHASE_FOLDER_NAME, findExpenseInvoiceFolder, findExpensePurchaseFolder } from "@/lib/folders";
 
 const mocks = vi.hoisted(() => {
   const records = new Map<string, Record<string, unknown>>();
@@ -152,6 +152,31 @@ beforeEach(() => {
     { id: "public", name: "Ordinary", parentId: null },
     { id: "public-child", name: "Ordinary child", parentId: "public" },
   ]) writeRecord(`${FOLDERS}/${folder.id}`, { ...folder, projectId: "p1" });
+});
+
+it("allows an Inventory reader to preview live product photos only", async () => {
+  writeRecord(`${FOLDERS}/purchases`, { projectId: "p1", name: EXPENSE_PURCHASE_FOLDER_NAME, parentId: null });
+  writeRecord(`${PURCHASES}/lamp`, { projectId: "p1" });
+  writeRecord(`${PURCHASES}/foreign`, { projectId: "p2" });
+  writeRecord(`${PURCHASES}/deleted`, { projectId: "p1", deletedAt: true });
+  const photo = { projectId: "p1", folderId: "purchases", source: "expense_purchase", mediaRole: "product_photo",
+    purchaseId: "lamp", fileName: "lamp.png", contentType: "image/png", objectKey: "lamp.png" };
+  writeRecord(`${DOCUMENTS}/lamp`, photo);
+  writeRecord(`${DOCUMENTS}/receipt`, { ...photo, mediaRole: "financial_document" });
+  writeRecord(`${DOCUMENTS}/vault-photo`, { ...photo, encrypted: true });
+  writeRecord(`${DOCUMENTS}/past-photo`, { ...photo, purchaseId: "deleted" });
+  writeRecord(`${DOCUMENTS}/foreign-photo`, { ...photo, purchaseId: "foreign" });
+  writeRecord(`${DOCUMENTS}/foreign-file`, { ...photo, projectId: "p2" });
+  mocks.objects.set("lamp.png", await sharp({ create: { width: 4, height: 4, channels: 3, background: "blue" } }).png().toBuffer());
+  mocks.actor = { ...owner, role: "viewer", anonymousLink: true, permissions: { ...DEFAULT_MEMBER_PERMISSIONS, documents: false, inventory: true } };
+  const get = (query: string) => getFiles(new Request(`http://localhost/api/files?${query}`));
+  expect((await get("id=lamp&preview=thumb")).headers.get("content-type")).toBe("image/webp");
+  expect((await get("id=lamp&preview=image")).headers.get("content-type")).toBe("image/png");
+  expect((await get("id=lamp")).status).toBe(404);
+  for (const id of ["receipt", "vault-photo", "past-photo", "foreign-photo", "foreign-file"]) {
+    expect((await get(`id=${id}&preview=image`)).status).toBe(404);
+  }
+  expect((await get("")).status).toBe(403);
 });
 
 describe("encrypted document API", () => {

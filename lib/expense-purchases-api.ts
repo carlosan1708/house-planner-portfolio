@@ -7,6 +7,8 @@ import { requireTabAccess } from "@/lib/auth";
 import { commitActivity } from "@/lib/activity";
 import { firestore } from "@/lib/firebase-admin";
 import { expenseIso, mediaJson, projectMedia, validateExpenseBudgetLine } from "@/lib/expense-api";
+import { inferInventoryBudgetLine } from "@/lib/inventory-budget";
+import { getInventoryBudgetCatalogue, isInventoryPurchasePhoto } from "@/lib/inventory-store";
 import { cleanExpenseAmount, cleanExpenseBudgetLineIds, cleanExpenseCurrency, cleanExpenseDate, cleanExpenseNotes, cleanExpenseText } from "@/lib/expense-records";
 import { DOCUMENTS, EXPENSE_DOCUMENTS, EXPENSE_PAYMENTS, PURCHASES } from "@/lib/project";
 
@@ -17,14 +19,16 @@ type Body = { outsideObjective?: unknown; id?: string; title?: unknown; purchase
 const nullableId = (value: unknown) => typeof value === "string" && value.trim() ? value.trim().slice(0, 200) : null;
 class PurchaseConflict extends Error {}
 
-async function payload(projectId: string) {
+async function payload(projectId: string, inventoryOnly = false) {
   const [purchases, documents, media] = await Promise.all([
     firestore.collection(PURCHASES).where("projectId", "==", projectId).get(),
-    firestore.collection(EXPENSE_DOCUMENTS).where("projectId", "==", projectId).get(),
-    projectMedia(projectId),
+    inventoryOnly ? null : firestore.collection(EXPENSE_DOCUMENTS).where("projectId", "==", projectId).get(),
+    inventoryOnly ? firestore.collection(DOCUMENTS).where("projectId", "==", projectId)
+      .where("source", "==", "expense_purchase").get().then((snapshot) => snapshot.docs.filter((doc) => isInventoryPurchasePhoto(doc.data())))
+      : projectMedia(projectId),
   ]);
   const documentCounts = new Map<string, number>();
-  for (const item of documents.docs) {
+  for (const item of documents?.docs || []) {
     if (item.data().deletedAt) continue;
     const id = nullableId(item.data().purchaseId);
     if (id) documentCounts.set(id, (documentCounts.get(id) || 0) + 1);
@@ -35,7 +39,8 @@ async function payload(projectId: string) {
     const id = nullableId(item.data().purchaseId);
     if (!id) continue;
     const photos = photosByPurchase.get(id) || [];
-    photos.push(mediaJson(item));
+    const { assistantIndexProjectId, ...photo } = mediaJson(item);
+    photos.push(!inventoryOnly && assistantIndexProjectId ? { ...photo, assistantIndexProjectId } : photo);
     photosByPurchase.set(id, photos);
   }
   const records = purchases.docs.filter((item) => !item.data().deletedAt).map((item) => {
@@ -50,6 +55,25 @@ async function payload(projectId: string) {
     };
   }).sort((a, b) => (b.purchaseDate || b.createdAt).localeCompare(a.purchaseDate || a.createdAt));
   return { purchases: records };
+}
+
+export async function inventoryPurchasePayload(projectId: string) {
+  const [{ purchases }, catalogue] = await Promise.all([
+    payload(projectId, true),
+    getInventoryBudgetCatalogue(projectId).catch(() => []),
+  ]);
+  const usedLines = new Set<string>();
+  const items = purchases.map((purchase) => {
+    const budgetLineId = purchase.budgetLineId || (purchase.outsideObjective ? null : inferInventoryBudgetLine(purchase.title, catalogue));
+    if (budgetLineId) usedLines.add(budgetLineId);
+    return {
+      id: purchase.id, title: purchase.title, purchaseDate: purchase.purchaseDate, vendor: purchase.vendor,
+      amount: purchase.amount, currency: purchase.currency, notes: purchase.notes, outsideObjective: purchase.outsideObjective,
+      budgetLineId, budgetLineLabel: catalogue.find((line) => line.id === budgetLineId)?.item || purchase.budgetLineLabel,
+      photos: purchase.photos, coverPhotoId: purchase.coverPhotoId, createdAt: purchase.createdAt, updatedAt: purchase.updatedAt,
+    };
+  });
+  return { purchases: items, budgetLines: catalogue.filter(({ id }) => usedLines.has(id)) };
 }
 
 async function normalized(projectId: string, body: Body, defaultCurrency: ProjectCurrency) {

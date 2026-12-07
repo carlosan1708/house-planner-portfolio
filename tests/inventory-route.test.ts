@@ -71,7 +71,8 @@ vi.mock("@/lib/rag-sources", async (importOriginal) => ({
 
 import { DELETE, GET, PATCH, POST } from "@/app/api/inventory/route";
 import { DELETE as deletePhoto, GET as getPhoto, POST as addPhotos } from "@/app/api/inventory/photos/route";
-import { inventoryPhotosUrl, type InventoryReceipt, type InventoryPhoto } from "@/lib/inventory";
+import { GET as getInventoryPurchases } from "@/app/api/inventory/purchases/route";
+import { inventoryPhotosUrl, MAX_INVENTORY_NOTE_LENGTH, type InventoryReceipt, type InventoryPhoto } from "@/lib/inventory";
 import { DEFAULT_FOLDER_ACCESS, DEFAULT_MEMBER_PERMISSIONS, DOCUMENTS, EXPENSE_DOCUMENTS, PURCHASES, projectStoragePrefix, type MemberRecord } from "@/lib/project";
 import { appToolDeclarations, appView, readAppTool } from "@/lib/assistant-app-tools";
 
@@ -117,7 +118,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.records.clear();
   mocks.objects.clear();
-  mocks.actor.mockResolvedValue({ projectId, role: "editor" });
+  mocks.actor.mockResolvedValue({ projectId, role: "editor", permissions: { inventory: true, expenses: true } });
   mocks.configured.mockReturnValue(true);
   mocks.budget.mockReturnValue([]);
   mocks.generate.mockResolvedValue({ text: JSON.stringify(result) });
@@ -130,7 +131,7 @@ beforeEach(() => {
 });
 
 it("groups saved products independently, keeps ambiguous products unassigned, and preserves manual overrides", async () => {
-  mocks.actor.mockResolvedValue({ projectId, role: "editor", permissions: { budget: true } });
+  mocks.actor.mockResolvedValue({ projectId, role: "editor", permissions: { inventory: true, expenses: true, budget: true } });
   mocks.budget.mockReturnValue([
     { id: "tile", item: "Porcelanato / cerámica", chapter: "Pisos" },
     { id: "cabinet", item: "2 lavamanos / muebles baño", chapter: "Baños" },
@@ -157,8 +158,9 @@ it("groups saved products independently, keeps ambiguous products unassigned, an
   expect((await inventory())[0].products.map((item) => item.budgetLineId)).toEqual([null, "cabinet", null]);
   mocks.actor.mockResolvedValueOnce({ projectId, role: "viewer", permissions: { budget: false } });
   const restricted = await (await GET()).json();
-  expect(restricted.budgetLines).toEqual([]);
-  expect(restricted.receipts[0].products.map((item: { budgetLineId: string | null }) => item.budgetLineId)).toEqual([null, null, null]);
+  expect(restricted.budgetLines).toEqual([{ id: "cabinet", item: "2 lavamanos / muebles baño", chapter: "Baños" }]);
+  expect(restricted.receipts[0]).toMatchObject({ title: "", reference: "" });
+  expect(restricted.receipts[0].products.map((item: { budgetLineId: string | null }) => item.budgetLineId)).toEqual([null, "cabinet", null]);
 });
 
 it("lets AI classify new receipt rows using only valid project budget choices", async () => {
@@ -181,11 +183,44 @@ it("lets AI classify new receipt rows using only valid project budget choices", 
   expect((await inventory())[0].products.map((item) => item.budgetLineId)).toEqual(["tile", null, "cabinet"]);
 });
 
+it("updates just the selected product note with Inventory edit access", async () => {
+  const first = { ...result.products[0], budgetLineId: "pipes", photos: [{ id: "front" }] };
+  const other = { ...result.products[0], name: "Codo", notes: "Dejar en bodega" };
+  const inventoryRecord = { vendor: "Proveedor", date: "", reference: "", revision: "current", products: [first, other] };
+  mocks.records.get(receiptKey)!.inventory = inventoryRecord;
+  const editor = { projectId, role: "editor", permissions: { budget: false } };
+  mocks.actor.mockResolvedValue(editor);
+  const patch = (changes: Record<string, unknown>, revision = "current") => new Request("http://localhost/api/inventory", {
+    method: "PATCH", body: JSON.stringify({ receiptId: "receipt", product: 0, revision, ...changes }),
+  });
+  mocks.actor.mockResolvedValueOnce(null);
+  expect((await PATCH(patch({ notes: "Nota" }))).status).toBe(403);
+  expect(mocks.actor).toHaveBeenLastCalledWith("inventory", ["admin", "editor"]);
+  mocks.actor.mockResolvedValueOnce({ ...editor, accessLinkId: "guest" });
+  expect((await PATCH(patch({ notes: "Nota" }))).status).toBe(403);
+  mocks.actor.mockResolvedValueOnce({ ...editor, projectId: "different" });
+  expect((await PATCH(patch({ notes: "Nota" }))).status).toBe(404);
+  expect((await PATCH(patch({ notes: "Nota" }, "stale"))).status).toBe(404);
+  expect((await PATCH(patch({ notes: "Nota", budgetLineId: null }))).status).toBe(403);
+  expect((await PATCH(patch({ notes: "a".repeat(MAX_INVENTORY_NOTE_LENGTH + 1) }))).status).toBe(400);
+  expect(mocks.records.get(receiptKey)!.inventory).toEqual(inventoryRecord);
+
+  const note = "Guardar en el cuarto de pilas.\nRevisar antes de instalar.";
+  expect(await (await PATCH(patch({ notes: `  ${note}  ` }))).json()).toEqual({ notes: note });
+  expect(mocks.records.get(receiptKey)!.inventory).toMatchObject({
+    products: [{ ...first, notes: note }, other],
+  });
+  mocks.actor.mockResolvedValueOnce({ ...editor, role: "viewer" });
+  expect((await inventory())[0].products[0].notes).toBe(note);
+  expect(await (await PATCH(patch({ notes: "" }))).json()).toEqual({ notes: "" });
+  expect((await inventory())[0].products[0].notes).toBe("");
+});
+
 it("searches named Inventory products and registered purchases within the current authorized project", async () => {
   const viewer: MemberRecord = {
     uid: "fixture-viewer", name: "Viewer", email: "viewer@example.test", projectId, projectName: "Fixture",
     role: "viewer", status: "approved", isPersonal: false, projectMembershipVerified: true,
-    permissions: { ...DEFAULT_MEMBER_PERMISSIONS, expenses: true }, folderAccess: DEFAULT_FOLDER_ACCESS,
+    permissions: { ...DEFAULT_MEMBER_PERMISSIONS, expenses: false, inventory: true }, folderAccess: DEFAULT_FOLDER_ACCESS,
   };
   const thread = {} as FirebaseFirestore.DocumentReference;
   const product = { ...result.products[0], name: "Lámpara de techo", sku: "LED-20" };
@@ -213,9 +248,42 @@ it("searches named Inventory products and registered purchases within the curren
   expect(JSON.stringify(match)).not.toContain('"href"');
   expect(await lookup("sin coincidencia")).toEqual({ count: 0, matches: [] });
   expect(await lookup(" ")).toEqual({ error: "inventory_query_required" });
-  expect(await lookup("lámpara", { ...viewer, permissions: { ...viewer.permissions, expenses: false } })).toEqual({ error: "expenses_access_required" });
+  const expensesOnly = { ...viewer, permissions: { ...viewer.permissions, expenses: true, inventory: false } };
+  expect(await lookup("lámpara", expensesOnly)).toEqual({ error: "inventory_access_required" });
   expect(await lookup("lámpara", { ...viewer, projectMembershipVerified: false, accessLinkId: "shared-link" })).toEqual({ error: "project_access_required" });
   expect(await appView(viewer, { section: "inventory" })).toMatchObject({ href: `/projects/${projectId}/inventory` });
+  expect(await appView(viewer, { section: "expenses" })).toBeNull();
+  expect(await appView(expensesOnly, { section: "inventory" })).toBeNull();
+});
+
+it("serves an inventory viewer only product metadata, used categories and product photos", async () => {
+  mocks.actor.mockImplementation(async (tab) => tab === "inventory" ? { projectId, role: "viewer", permissions: { inventory: true } } : null);
+  mocks.budget.mockReturnValue([{ id: "light", item: "Lámparas", chapter: "Eléctrica" }, { id: "unrelated", item: "Presupuesto privado" }]);
+  const purchase = { projectId, title: "Lámpara", reference: "Referencia privada", budgetLineId: "light", amount: 1200 };
+  mocks.records.set(`${PURCHASES}/lamp`, purchase);
+  mocks.records.set(`${PURCHASES}/deleted`, { ...purchase, deletedAt: true });
+  mocks.records.set(`${PURCHASES}/foreign`, { ...purchase, projectId: "other-project" });
+  const media = { projectId, purchaseId: "lamp", source: "expense_purchase", mediaRole: "product_photo", contentType: "image/jpeg", fileName: "Lámpara.jpg" };
+  mocks.records.set(`${DOCUMENTS}/photo`, media);
+  mocks.records.set(`${DOCUMENTS}/encrypted`, { ...media, encrypted: true });
+  mocks.records.set(`${DOCUMENTS}/receipt-image`, { ...media, mediaRole: "financial_document" });
+  mocks.records.set(`${DOCUMENTS}/foreign-image`, { ...media, projectId: "other-project" });
+  const response = await getInventoryPurchases();
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.purchases).toMatchObject([{ id: "lamp", title: "Lámpara", amount: 1200, photos: [{ id: "photo", previewUrl: "/api/files?id=photo&preview=image" }] }]);
+  expect(body.purchases[0]).not.toHaveProperty("reference");
+  expect(body.purchases[0]).not.toHaveProperty("documentCount");
+  expect(body.budgetLines).toEqual([{ id: "light", item: "Lámparas", chapter: "Eléctrica" }]);
+  expect(mocks.actor).toHaveBeenCalledWith("inventory");
+});
+
+it("requires Gastos and Inventario together to import or remove a receipt's products", async () => {
+  mocks.actor.mockResolvedValue({ projectId, role: "editor", permissions: { inventory: true, expenses: false } });
+  expect((await POST(request())).status).toBe(403);
+  expect((await DELETE(removal())).status).toBe(403);
+  expect(mocks.actor).toHaveBeenCalledWith("inventory", ["admin", "editor"]);
+  expect(mocks.generate).not.toHaveBeenCalled();
 });
 
 it("imports the receipt once, lists its normalized products, and removes them without deleting the source", async () => {
@@ -307,10 +375,10 @@ it("rejects writes from read links, cross-project receipts and attachments, and 
   expect((await GET()).status).toBe(403);
   mocks.actor.mockResolvedValueOnce(null);
   expect((await POST(request())).status).toBe(403);
-  expect(mocks.actor).toHaveBeenLastCalledWith("expenses", ["admin", "editor"]);
+  expect(mocks.actor).toHaveBeenLastCalledWith("inventory", ["admin", "editor"]);
   mocks.actor.mockResolvedValueOnce({ projectId, role: "viewer", accessLinkId: "read-only" });
   expect((await DELETE(removal())).status).toBe(403);
-  mocks.actor.mockResolvedValueOnce({ projectId: "elsewhere", role: "editor" });
+  mocks.actor.mockResolvedValueOnce({ projectId: "elsewhere", role: "editor", permissions: { expenses: true } });
   expect((await POST(request())).status).toBe(404);
   const data = mocks.records.get(fileKey)!;
   data.projectId = "elsewhere";

@@ -171,6 +171,38 @@
   padding: 6px 10px;
 }
 
+.inventory-product-note {
+  min-width: 0;
+  border-top: 1px solid #e2e8f0;
+}
+.inventory-product-note summary {
+  display: list-item;
+  min-height: 44px;
+  width: fit-content;
+  padding: 12px 2px;
+  color: #254e7a;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.inventory-product-note form,
+.inventory-product-note label { display: grid; gap: 8px; }
+.inventory-product-note label { color: #475569; font-size: 13px; }
+.inventory-product-note textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 8px;
+  font: inherit;
+  font-size: 16px;
+}
+.inventory-product-note .inventory-note-text { white-space: pre-wrap; }
+.inventory-product-note [role="alert"] { color: #991b1b; }
+.inventory-note-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.inventory-note-actions button { min-height: 44px; }
+
 .inventory-photo-gallery { display: grid; justify-items: start; gap: 8px; min-width: 0; }
 .inventory-photo-gallery ul {
   display: grid;

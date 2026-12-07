@@ -22,6 +22,7 @@ type Props = {
   canDocuments: boolean;
   canNotes: boolean;
   canExpenses?: boolean;
+  canInventory?: boolean;
   onOpenBudget: (draftId?: string) => void;
 };
 
@@ -85,7 +86,7 @@ export default function AssistantPanel(props: Props) {
   return <AssistantPanelContent key={JSON.stringify([props.mode, props.projectId])} {...props} />;
 }
 
-function AssistantPanelContent({ mode = "real", projectId, language, role, canBudget, canDocuments, canNotes, canExpenses, onOpenBudget }: Props) {
+function AssistantPanelContent({ mode = "real", projectId, language, role, canBudget, canDocuments, canNotes, canExpenses, canInventory, onOpenBudget }: Props) {
   const [open, setOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -116,9 +117,9 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     tr(language, "Find the interior doors budget line", "Busca la partida de puertas interiores"),
     tr(language, "How much budget remains?", "¿Cuánto presupuesto queda?"),
     tr(language, "Summarize the contract change rules", "Resume las reglas de cambios del contrato"),
-    ...(canExpenses ? [tr(language, "Are there lights in Inventory?", "¿Hay lámparas en Inventario?")] : []),
+    ...(canInventory ? [tr(language, "Are there lights in Inventory?", "¿Hay lámparas en Inventario?")] : []),
     ...(canNotes ? [tr(language, "What information is saved in the project notes?", "¿Qué información hay guardada en las notas del proyecto?")] : []),
-  ], [language, canNotes, canBudget, canExpenses, mode]);
+  ], [language, canNotes, canBudget, canInventory, mode]);
 
   useEffect(() => {
     const controller = new AbortController();

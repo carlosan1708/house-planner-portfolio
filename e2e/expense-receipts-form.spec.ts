@@ -19,11 +19,12 @@ test.beforeAll(async () => {
     import {createRoot} from 'react-dom/client';
     import ExpensesWorkspace from './app/components/ExpensesWorkspace';
     import InventoryWorkspace from './app/components/InventoryWorkspace';
-    const editor = new URLSearchParams(location.search).get("role") !== "viewer";
+    const params = new URLSearchParams(location.search);
+    const editor = params.get("role") !== "viewer";
     createRoot(document.getElementById('root')).render(<main style={{padding:16}}>{
       location.pathname.endsWith('/inventory')
-        ? <InventoryWorkspace mode="real" language="es" canUpload={editor} projectId="synthetic-project"/>
-        : <ExpensesWorkspace mode="real" language="es" isOwner={editor} projectId="synthetic-project"/>
+        ? <InventoryWorkspace mode="real" language="es" canUpload={editor} projectId="synthetic-project" canViewBudget={!params.has("inventoryOnly")} canViewExpenses={!params.has("inventoryOnly")}/>
+        : <ExpensesWorkspace mode="real" language="es" isOwner={editor} projectId="synthetic-project" canManageInventory={!params.has("expensesOnly")}/>
     }</main>);
   `, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, outfile: "receipt-ui.js", platform: "browser", define: { "process.env.NODE_ENV": '"production"' }, plugins: [{ name: "receipt-image", setup(builder) { builder.onResolve({ filter: /^next\/image$/ }, () => ({ path: "next/image", namespace: "receipt-mock" })); builder.onLoad({ filter: /.*/, namespace: "receipt-mock" }, () => ({ contents: "import React from 'react'; export default function Image({unoptimized,fill,priority,...props}){return <img {...props}/>;}", loader: "tsx", resolveDir: process.cwd() })); } }] });
   const css = await readFile("app/globals.css", "utf8") + (bundle.outputFiles.find((file) => file.path.endsWith(".css"))?.text || "");
@@ -33,9 +34,41 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { if (server) await new Promise<void>((done) => server.close(() => done())); });
 
+test("an Inventory-only reader can browse products and photos without requesting expense records", async ({ page }) => {
+  const requests: string[] = [];
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    requests.push(path);
+    if (path === "/api/files") return route.fulfill({ contentType: "image/png", body: image });
+    if (path === "/api/inventory") return route.fulfill({ json: { receipts: [{
+      id: "receipt-fixture", title: "", reference: "", date: "", vendor: "", products: [
+        { name: "Interruptor Decora", sku: "ABC-12", quantity: 2, unit: "und", unitPrice: 300, lineTotal: 600, currency: "CRC" },
+      ],
+    }], budgetLines: [] } });
+    if (path === "/api/inventory/purchases") return route.fulfill({ json: { purchases: [{
+      ...purchase, photos: [{ ...media, name: "Foto de pisos" }],
+    }], budgetLines: [] } });
+    return route.fulfill({ status: 403, json: { error: "Access denied" } });
+  });
+  await page.goto(`${address}/projects/synthetic-project/inventory?role=viewer&inventoryOnly=1`);
+  const search = page.getByRole("searchbox", { name: "Buscar en Inventario" });
+  await search.fill("Interruptor");
+  await expect(page.getByRole("heading", { name: "Interruptor Decora" })).toBeVisible();
+  await expect(page.getByText("SKU · ABC-12")).toBeVisible();
+  await expect(page.getByRole("link", { name: /comprobante/i })).toHaveCount(0);
+  await search.fill("Materiales para pisos");
+  await page.getByRole("img", { name: "Materiales para pisos" }).click();
+  const detail = page.getByRole("dialog", { name: "Materiales para pisos" });
+  await expect(detail.getByRole("img", { name: "Foto de pisos" })).toBeVisible();
+  await expect(detail.getByText("Comprobantes relacionados")).toHaveCount(0);
+  await expect(detail.getByRole("button", { name: /registrar|editar|pagar/i })).toHaveCount(0);
+  expect(requests.some((path) => path.startsWith("/api/expenses"))).toBe(false);
+});
+
 async function mockApi(page: Page, agreedTotal = 1000, options: {
   paymentsModelVersion?: 2; excelImport?: boolean; history?: boolean; linkedAmounts?: boolean; failFirstAnalysis?: boolean;
   beforeAnalysis?: (receiptId: string) => Promise<void>; loseFirstAnalysisResponse?: boolean; inventoryBudget?: boolean;
+  failFirstNote?: boolean;
 } = {}) {
   const calls: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
   let payments: Array<Omit<typeof payment, "budgetLineId" | "purchaseId" | "documentId"> & {
@@ -50,6 +83,8 @@ async function mockApi(page: Page, agreedTotal = 1000, options: {
     { id: "tile", item: "Porcelanato / cerámica", chapter: "Pisos" },
   ];
   const assignments = new Map<string, string | null>();
+  const notes = new Map<string, string>();
+  let failNote = options.failFirstNote;
   if (options.excelImport) Object.assign(payments[0], { source: "excel-import", accountingMode: "historical-detail", budgetLineId: "import-line", purchaseId: null, payee: "", paymentDate: "", documentIds: [receipt.id] });
   if (options.history) payments = [
     { ...payment, id: "history-a", amount: 800, paymentDate: "2026-10-16", payee: "Anticipo municipal" },
@@ -87,7 +122,13 @@ async function mockApi(page: Page, agreedTotal = 1000, options: {
     }
     if (path === "/api/inventory") {
       if (request.method() === "PATCH") {
-        assignments.set(`${json.receiptId}:${json.product}`, json.budgetLineId);
+        const key = `${json.receiptId}:${json.product}`;
+        if (typeof json.notes === "string") {
+          if (failNote) { failNote = false; return route.fulfill({ status: 503, json: { error: "No se pudo guardar la nota" } }); }
+          notes.set(key, json.notes.trim());
+          return route.fulfill({ json: { notes: json.notes.trim() } });
+        }
+        assignments.set(key, json.budgetLineId);
         return route.fulfill({ json: { budgetLineId: json.budgetLineId } });
       }
       if (request.method() === "POST") {
@@ -109,8 +150,8 @@ async function mockApi(page: Page, agreedTotal = 1000, options: {
         id: item.id, title: item.title, reference: "FAC-19", vendor: "Ferretería", date: "2026-10-15",
         products: options.inventoryBudget
           ? [
-            { name: "Gabinete con lavabo", sku: "G-1", quantity: 1, unit: "", unitPrice: 450, lineTotal: 450, currency: "CRC", budgetLineId: assignments.has(`${item.id}:0`) ? assignments.get(`${item.id}:0`) : "bath" },
-            { name: "Porcelanato blanco", sku: "P-1", quantity: 3, unit: "", unitPrice: 100, lineTotal: 300, currency: "CRC", budgetLineId: "tile" },
+            { name: "Gabinete con lavabo", sku: "G-1", quantity: 1, unit: "", unitPrice: 450, lineTotal: 450, currency: "CRC", notes: notes.get(`${item.id}:0`), budgetLineId: assignments.has(`${item.id}:0`) ? assignments.get(`${item.id}:0`) : "bath" },
+            { name: "Porcelanato blanco", sku: "P-1", quantity: 3, unit: "", unitPrice: 100, lineTotal: 300, currency: "CRC", notes: notes.get(`${item.id}:1`), budgetLineId: "tile" },
           ]
           : [{ name: "Junta de PVC", sku: "PVC-19", quantity: 3, unit: "unidades", unitPrice: 450, lineTotal: 1350, currency: "CRC", photos }],
       })) } });
@@ -140,6 +181,58 @@ async function mockApi(page: Page, agreedTotal = 1000, options: {
 function openUnassignedPurchases(page: Page) {
   return page.getByRole("region", { name: "Compras registradas" }).getByRole("button", { name: /^Sin partida,/ }).click();
 }
+
+test("saves, edits and clears a single product note without losing the draft on failure", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 730 });
+  await mockApi(page, 1000, { inventoryBudget: true, failFirstNote: true });
+  await page.goto(`${address}/projects/synthetic-project/expenses?expenseTab=documents&expenseRecord=receipt-1`);
+  await page.locator(".document-card").getByRole("checkbox", { name: "Agregar al inventario con IA" }).click();
+  await page.locator(".document-card").getByRole("link", { name: "Ver inventario" }).click();
+
+  const cabinet = page.locator(".inventory-product").filter({ has: page.getByRole("heading", { name: "Gabinete con lavabo" }) });
+  const tile = page.locator(".inventory-product").filter({ has: page.getByRole("heading", { name: "Porcelanato blanco" }) });
+  const disclosure = cabinet.locator("summary").filter({ hasText: /^(Agregar nota|Nota)$/ });
+  const textbox = cabinet.getByRole("textbox", { name: "Nota del producto" });
+  const save = cabinet.getByRole("button", { name: "Guardar nota" });
+  const note = "Guardar en bodega.\nRevisar el sello antes de instalar.";
+  await disclosure.click();
+  await textbox.fill(note);
+  await save.click();
+  await expect(cabinet.getByRole("alert")).toContainText("No se pudo guardar la nota");
+  await expect(textbox).toHaveValue(note);
+  await save.click();
+  await expect(cabinet.getByRole("status")).toHaveText("Nota guardada.");
+  await expect(tile.locator("summary")).toHaveText("Agregar nota");
+  await assertNoOverflow(page);
+
+  await page.reload();
+  await disclosure.click();
+  await expect(textbox).toHaveValue(note);
+  await textbox.fill("Borrador");
+  await cabinet.getByRole("button", { name: "Cancelar" }).click();
+  await expect(disclosure).toBeFocused();
+  await disclosure.click();
+  await expect(textbox).toHaveValue(note);
+  await textbox.fill("Listo para instalar.");
+  await save.click();
+  await expect(cabinet.getByRole("status")).toHaveText("Nota guardada.");
+  const editorUrl = page.url();
+  const viewerUrl = new URL(editorUrl);
+  viewerUrl.searchParams.set("role", "viewer");
+  await page.goto(viewerUrl.href);
+  await disclosure.click();
+  await expect(cabinet.getByText("Listo para instalar.")).toBeVisible();
+  await expect(textbox).toHaveCount(0);
+  await expect(tile.locator("summary")).toHaveCount(0);
+
+  await page.goto(editorUrl);
+  await disclosure.click();
+  await textbox.clear();
+  await save.click();
+  await expect(cabinet.getByRole("status")).toHaveText("Nota eliminada.");
+  await page.reload();
+  await expect(disclosure).toHaveText("Agregar nota");
+});
 
 test("opens folders in layers and searches all 320 products on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

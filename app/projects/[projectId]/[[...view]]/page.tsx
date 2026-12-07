@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import AuthGateway from "@/app/AuthGateway";
 import { getSessionMember, publicMember } from "@/lib/auth";
 import { parseWorkspaceRoute, workspaceDestinationForQuery } from "@/lib/workspace-navigation";
+import { defaultWorkspaceTab } from "@/lib/project";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,9 @@ export default async function ProjectView({ params, searchParams }: {
   const destination = parseWorkspaceRoute(route.projectId, route.view);
   if (!destination) notFound();
   const [member, query] = await Promise.all([getSessionMember(), searchParams]);
+  if (!route.view?.length && member?.projectId === route.projectId && query.mode !== "demo" && !query.accessLink) {
+    destination.section = defaultWorkspaceTab(member);
+  }
   const viewQuery = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) if (typeof value === "string") viewQuery.set(key, value);
   return <AuthGateway

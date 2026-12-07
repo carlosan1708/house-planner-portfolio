@@ -5,7 +5,7 @@ import type { MemberRecord } from "@/lib/project";
 const member: MemberRecord = {
   uid: "editor-1", projectId: "project-a", projectName: "Project A", isPersonal: false,
   email: "editor@example.com", name: "Editor", role: "editor", status: "approved",
-  permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: false, documents: true, notes: false, aesthetics: true, distribution: false, approvals: true, plan: false, decisions: true, site: false },
+  permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: false, inventory: false, documents: true, notes: false, aesthetics: true, distribution: false, approvals: true, plan: false, decisions: true, site: false },
   folderAccess: { mode: "selected", folderIds: ["folder-visible"], allowUnfiled: false },
 };
 

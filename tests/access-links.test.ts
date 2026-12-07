@@ -7,7 +7,7 @@ import { GET as listProjects, PATCH as switchProject } from "@/app/api/projects/
 import { POST as signIn, DELETE as signOut } from "@/app/api/session/route";
 import { GET as listInvitations, POST as inviteMember } from "@/app/api/invitations/route";
 import { eligibleCountdownRecipients } from "@/lib/notification-service";
-import { DEFAULT_MEMBER_PERMISSIONS, FOLDERS, INVITATIONS, LEGACY_PROJECT_ID, MEMBERSHIPS, membershipId, PROJECTS, PUBLIC_ACCESS_LINK_COOKIE, USERS, WORKSPACE_TABS, type MemberRecord } from "@/lib/project";
+import { DEFAULT_MEMBER_PERMISSIONS, FOLDERS, INVITATIONS, LEGACY_PROJECT_ID, MEMBERSHIPS, membershipId, normalizePermissions, PROJECTS, PUBLIC_ACCESS_LINK_COOKIE, USERS, WORKSPACE_TABS, type MemberRecord } from "@/lib/project";
 
 const mock = vi.hoisted(() => ({
   data: new Map<string, Record<string, unknown>>(),
@@ -158,6 +158,23 @@ describe("verified mailbox ownership for project invitations", () => {
     expect(mock.data.get(key)).toMatchObject({ status: "approved", role: "viewer", permissions: { budget: false } });
     expect(mock.data.get(invitationKey)?.status).toBe("accepted");
     expect(mock.data.get(`${USERS}/${identity.uid}`)?.emailVerified).toBe(true);
+  });
+
+  it("invites a verified reader to Inventory only and opens it when switching projects", async () => {
+    const permissions = { ...allHidden, inventory: true };
+    const response = await inviteMember(request({ email: identity.email, role: "viewer", permissions }, "/api/invitations"));
+    expect(response.status).toBe(201);
+    expect(mock.data.get(key)).toMatchObject({ status: "approved", role: "viewer", permissions });
+    mock.actor = { ...owner, ...identity, projectId: "personal-reader", isPersonal: true };
+    const opened = await switchProject(request({ projectId }));
+    expect(opened.status).toBe(200);
+    expect(await opened.json()).toMatchObject({ projectId, defaultSection: "inventory" });
+  });
+
+  it("retains earlier Inventory grants for Gastos while honoring explicit independent permissions", () => {
+    expect(normalizePermissions({ expenses: true })).toMatchObject({ expenses: true, inventory: true });
+    expect(normalizePermissions({ expenses: true, inventory: false })).toMatchObject({ expenses: true, inventory: false });
+    expect(normalizePermissions({ expenses: false, inventory: true })).toMatchObject({ expenses: false, inventory: true });
   });
 
   it.each([false, undefined])("leaves a pending invitation instead of pregranting an existing account with verified flag %s", async (emailVerified) => {
@@ -366,6 +383,18 @@ describe("access link APIs", () => {
     mock.actor = null;
     const accepted = await redeem(request({ token: new URL(created.accessUrl).searchParams.get("accessLink") }));
     expect(await accepted.json()).toMatchObject({ defaultSection: "documents", defaultLanguage: "en", publicAccess: true });
+  });
+  it("creates an Inventory-only read link and opens it in Inventory", async () => {
+    const permissions = { ...allHidden, inventory: true };
+    const response = await POST(request({ label: "Inventario", authentication: "public", permissions }));
+    expect(response.status).toBe(201);
+    const created = await response.json();
+    const url = new URL(created.accessUrl);
+    expect(url.pathname).toBe(`/projects/${projectId}/inventory`);
+    mock.actor = null;
+    const token = url.searchParams.get("accessLink")!;
+    expect(await (await redeem(request({ token }))).json()).toMatchObject({ defaultSection: "inventory", publicAccess: true });
+    expect(await resolvePublicAccessLink(token)).toMatchObject({ role: "viewer", permissions });
   });
   it.each([{ authentication: "anyone" }, { defaultLanguage: "fr" }, { authentication: null }, { defaultLanguage: null }])("rejects invalid access settings %j", async (settings) => {
     expect((await POST(request({ label: "Invalid", ...settings }))).status).toBe(400);

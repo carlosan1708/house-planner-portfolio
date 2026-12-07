@@ -2,8 +2,21 @@ import { firestore } from "./firebase-admin";
 import type { ReceiptInventory } from "./inventory";
 import { DOCUMENTS, EXPENSE_DOCUMENTS } from "./project";
 import { documentKey, ragFolderState, resolveRagSource } from "./rag-sources";
+import { loadOfficialWorkbook } from "./workbook-store";
+import { readBudgetLines } from "./workbook";
+
+export async function getInventoryBudgetCatalogue(projectId: string) {
+  const { workbook } = await loadOfficialWorkbook(projectId, { skipGoogleSync: true });
+  return readBudgetLines(workbook).map(({ id, item, chapter }) => ({ id, item, chapter }));
+}
 
 export const validInventoryId = (id: unknown): id is string => typeof id === "string" && /^[\w-]{1,160}$/.test(id);
+
+export function isInventoryPurchasePhoto(data: FirebaseFirestore.DocumentData) {
+  const imageTypes = ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"];
+  return data.source === "expense_purchase" && data.mediaRole === "product_photo" && validInventoryId(data.purchaseId)
+    && imageTypes.includes(data.contentType) && !data.deletedAt && !data.encrypted && !data.encryptionCleanupPending;
+}
 
 export function liveInventoryReceipt(data: FirebaseFirestore.DocumentData | undefined, projectId: string) {
   return data?.projectId === projectId && !data.deletedAt ? data : null;

@@ -167,8 +167,9 @@ export async function readAppTool(actor: MemberRecord, conversation: FirebaseFir
     });
     return { uploadId: id, name: upload.name, extracted: result.text?.slice(0, 3500) || "", status: result.text ? "ready" : "empty" };
   }
+  if (name === "findInventoryProducts") return hasTab(actor, "inventory")
+    ? findInventoryProducts(actor, args.query) : { error: "inventory_access_required" };
   if (!hasTab(actor, "expenses")) return { error: "expenses_access_required" };
-  if (name === "findInventoryProducts") return findInventoryProducts(actor, args.query);
   if (name === "findPayments") {
     const docs = await projectRows(EXPENSE_PAYMENTS, actor.projectId);
     const matches = docs.flatMap((doc) => {
@@ -205,7 +206,7 @@ export async function readAppTool(actor: MemberRecord, conversation: FirebaseFir
 
 export async function appView(actor: MemberRecord, args: Record<string, unknown>) {
   const section = args.section;
-  if (section === "inventory") return hasTab(actor, "expenses") && !actor.isPersonal && !actor.accessLinkId
+  if (section === "inventory") return hasTab(actor, "inventory") && !actor.isPersonal && !actor.accessLinkId
     ? { href: appPath(actor, section), label: section } : null;
   if (section !== "expenses" && section !== "budget" && section !== "documents" && section !== "quotes") return null;
   if (!hasTab(actor, section)) return null;
