@@ -61,7 +61,7 @@ const DistributionWorkspace = dynamic(() => import("./components/DistributionWor
 type Language = "es" | "en";
 type WorkspaceMode = "demo" | "real";
 type NavKey = WorkspaceDestination["section"];
-type WorkspaceTab = Exclude<NavKey, "access" | "analytics" | "furniture" | "inventory">;
+type WorkspaceTab = Exclude<NavKey, "access" | "analytics" | "furniture">;
 type MemberPermissions = Record<WorkspaceTab, boolean>;
 type FolderAccess = {
   mode: "all" | "selected";
@@ -207,6 +207,7 @@ const DEFAULT_PERMISSIONS: MemberPermissions = {
   budget: true,
   quotes: true,
   expenses: false,
+  inventory: false,
   documents: true,
   notes: false,
   aesthetics: true,
@@ -227,6 +228,7 @@ const PERMISSION_TABS: WorkspaceTab[] = [
   "budget",
   "quotes",
   "expenses",
+  "inventory",
   "documents",
   "notes",
   "aesthetics",
@@ -815,7 +817,7 @@ export default function HousePlanner({
     setProjects(data.projects);
   }
 
-  async function changeProject(projectId: string, next: WorkspaceDestination = { projectId, section: "overview", budgetScope: null }, alreadySaved = false) {
+  async function changeProject(projectId: string, next?: WorkspaceDestination, alreadySaved = false) {
     if (mode !== "real" || projectId === user.projectId) return;
     if (!alreadySaved && navigationGuard.current && !await navigationGuard.current()) return;
     setBusy(true);
@@ -823,8 +825,9 @@ export default function HousePlanner({
       await flushUsageBeforeTransition();
       const response = await fetch("/api/projects", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId }) });
       if (!response.ok) throw new Error("project");
+      const result = next ? null : await response.json().catch(() => null) as { defaultSection?: WorkspaceTab } | null;
       setProjectPickerOpen(false);
-      writeDestination(next);
+      writeDestination(next || { projectId, section: result?.defaultSection || "overview", budgetScope: null });
       window.location.reload();
     } catch {
       setBusy(false);
@@ -1066,14 +1069,16 @@ export default function HousePlanner({
       routeInitialized.current = true;
       const entryUrl = new URL(window.location.href);
       let next = readWorkspaceDestination(entryUrl, user.projectId) || destinationRef.current;
-      if (entryUrl.pathname === "/" && !entryUrl.searchParams.has("section") && next.projectId === user.projectId && !enabledNavItems.some(item => item.id === next.section)) {
+      const implicitSection = entryUrl.pathname === "/" ? !entryUrl.searchParams.has("section")
+        : entryUrl.pathname.replace(/\/$/, "") === `/projects/${encodeURIComponent(next.projectId)}`;
+      if (implicitSection && next.projectId === user.projectId && !enabledNavItems.some(item => item.id === next.section)) {
         next = { ...next, section: enabledNavItems[0]?.id || "overview", budgetScope: null };
       }
       historyIndex.current = Number(window.history.state?.housePlannerIndex || 0);
       writeDestination(next, true);
       window.setTimeout(() => {
         applyDestination(next);
-        if (next.projectId !== user.projectId) void changeProject(next.projectId, next, true);
+        if (next.projectId !== user.projectId) void changeProject(next.projectId, implicitSection ? undefined : next, true);
       }, 0);
     }
     const onPopState = (event: PopStateEvent) => {
@@ -2552,6 +2557,7 @@ export default function HousePlanner({
               canEdit={user.role !== "viewer"}
               canReplace={user.role === "admin"}
               canViewPurchases={hasTabAccess("expenses")}
+              canManageInventory={hasTabAccess("inventory")}
               isOwner={user.role === "admin"}
               onReplace={() => workbookInput.current?.click()}
               assistantDraftId={assistantDraftId}
@@ -2562,10 +2568,10 @@ export default function HousePlanner({
             <QuotesWorkspace language={language} mode={mode} canEdit={user.role !== "viewer"} allowChat={!user.readOnlyLink} />
           )}
           {!loading && !error && workspaceAvailable && visibleActive === "expenses" && hasTabAccess("expenses") && (
-            <ExpensesWorkspace key={`expenses-${captureVersion}`} projectId={user.projectId} mode={mode} language={language} isOwner={user.role === "admin" || user.role === "editor"} canViewBudget={hasTabAccess("budget")} />
+            <ExpensesWorkspace key={`expenses-${captureVersion}`} projectId={user.projectId} mode={mode} language={language} isOwner={user.role === "admin" || user.role === "editor"} canViewBudget={hasTabAccess("budget")} canManageInventory={hasTabAccess("inventory")} />
           )}
           {!loading && !error && workspaceAvailable && visibleActive === "inventory" && (
-            <InventoryWorkspace key={user.projectId} projectId={user.projectId} mode={mode} language={language} canUpload={user.role !== "viewer" && !user.readOnlyLink} canViewBudget={hasTabAccess("budget")} />
+            <InventoryWorkspace key={`${user.projectId}:${hasTabAccess("expenses")}`} projectId={user.projectId} mode={mode} language={language} canUpload={user.role !== "viewer" && !user.readOnlyLink} canViewBudget={hasTabAccess("budget")} canViewExpenses={hasTabAccess("expenses")} />
           )}
           {!loading && !error && workspaceAvailable && visibleActive === "documents" && documentFolderUnavailable && <EmptyState title={t(language, "Folder unavailable", "Carpeta no disponible")} body={t(language, "This folder no longer exists or your current permissions do not include it.", "Esta carpeta ya no existe o tus permisos actuales no incluyen acceso a ella.")} action={<button className="secondary-button" onClick={() => setSelectedFolder("root")}>{t(language, "Open documents", "Abrir documentos")}</button>} />}
           {!loading && !error && workspaceAvailable && visibleActive === "documents" && !documentFolderUnavailable && hasTabAccess("documents") && (
@@ -2731,6 +2737,7 @@ export default function HousePlanner({
           canDocuments={hasTabAccess("documents")}
           canNotes={hasTabAccess("notes")}
           canExpenses={hasTabAccess("expenses")}
+          canInventory={hasTabAccess("inventory")}
           onOpenBudget={(draftId) => {
             setAssistantDraftId(draftId || null);
             setActive("budget");

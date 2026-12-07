@@ -89,6 +89,11 @@ function documentDependencies(data: FirebaseFirestore.DocumentData): AssistantCi
     .filter((citation): citation is AssistantCitation => citation?.kind === "document");
 }
 
+function messageRequiresInventory(data: Record<string, unknown>) {
+  // Older messages used the Expenses dependency for both sections.
+  return data.requiresInventory === true || (data.requiresInventory === undefined && data.requiresExpenses === true);
+}
+
 async function permittedMessages(messages: FirebaseFirestore.QueryDocumentSnapshot[], actor: MemberRecord) {
   const hasNoteCitations = messages.some((document) => Array.isArray(document.data().citations) && document.data().citations.some((citation: AssistantCitation) => citation.kind === "note"));
   const enabledNotes = hasNoteCitations && (actor.role === "admin" || actor.permissions.notes)
@@ -96,6 +101,7 @@ async function permittedMessages(messages: FirebaseFirestore.QueryDocumentSnapsh
     : new Set<string>();
   const allowed = await readableAssistantSources(actor, messages.flatMap((document) => documentDependencies(document.data())));
   const visible = messages.filter((document) => (!document.data().requiresExpenses || actor.role === "admin" || actor.permissions.expenses)
+    && (!messageRequiresInventory(document.data()) || actor.role === "admin" || actor.permissions.inventory)
     && (!document.data().requiresBudget || actor.role === "admin" || actor.permissions.budget)
     && noteCitationsRemainEnabled(document.data().citations, enabledNotes)
     && documentDependencies(document.data()).every((citation) => allowed.has(assistantSourceToken(citation))));
@@ -104,7 +110,7 @@ async function permittedMessages(messages: FirebaseFirestore.QueryDocumentSnapsh
 
 async function saveMessage(conversationRef: FirebaseFirestore.DocumentReference, data: Record<string, unknown>, actor: MemberRecord) {
   const ref = conversationRef.collection("messages").doc();
-  const preview = documentDependencies(data).length || data.requiresExpenses || data.requiresBudget ? "" : String(data.text || "").slice(0, 180);
+  const preview = documentDependencies(data).length || data.requiresExpenses || data.requiresBudget || messageRequiresInventory(data) ? "" : String(data.text || "").slice(0, 180);
   const latest = { updatedAt: FieldValue.serverTimestamp(), lastMessageRole: data.role, lastMessage: preview };
   const record = { ...data, createdAt: FieldValue.serverTimestamp() };
   if (actor.projectMembershipVerified) {
@@ -203,6 +209,7 @@ export async function runAssistantTurn(
   }
   let view: AgentView | null = null;
   let requiresExpenses = Boolean(run?.completed.length);
+  let requiresInventory = false;
   let requiresBudget = false;
   const recent = await conversationRef.collection("messages").orderBy("createdAt", "desc").limit(20).get();
   const history = await permittedMessages(recent.docs.reverse(), actor);
@@ -214,11 +221,12 @@ export async function runAssistantTurn(
     if (dependencies.size + sources.length > 100) continue;
     for (const citation of sources) dependencies.set(assistantSourceToken(citation), citation);
     requiresExpenses ||= Boolean(data.requiresExpenses);
+    requiresInventory ||= messageRequiresInventory(data);
     requiresBudget ||= Boolean(data.requiresBudget || data.citations?.some((citation: AssistantCitation) => citation.kind === "budget"));
     historyContext.unshift({ role: data.role === "assistant" ? "model" : "user", parts: [{ text: String(data.text || "") }] });
   }
   if (input.resumeResponse && input.resume) {
-    await saveMessage(conversationRef, { role: "user", text: input.resumeResponse, language, requiresExpenses: true, documentDependencies: input.resume.sources }, actor);
+    await saveMessage(conversationRef, { role: "user", text: input.resumeResponse, language, requiresExpenses: true, requiresInventory: false, documentDependencies: input.resume.sources }, actor);
   }
   const userMessageId = input.resume ? null : await saveMessage(conversationRef, { role: "user", text: upload ? `${message} [${upload.name}]` : message, language }, actor);
   const continuation = input.resume ? JSON.stringify({ originalRequest: input.resume.goal, completedActions: input.resume.completed, userAnswer: input.resume.answer }) : null;
@@ -293,16 +301,18 @@ export async function runAssistantTurn(
           const live = await liveAgent(actor);
           const args = call.args || {};
           const citation = typeof args.citationId === "string" ? citations.get(args.citationId) : null;
-          requiresExpenses ||= args.section === "expenses" || args.section === "inventory";
+          requiresExpenses ||= args.section === "expenses";
           requiresBudget ||= args.section === "budget";
           view = citation?.href ? { href: citation.href, label: citation.label } : await appView(live, args);
+          requiresInventory ||= args.section === "inventory" && Boolean(view);
           result = view ? { status: "ready", ...view } : { error: "view_unavailable" };
         } else if (allowAppTools && appToolDeclarations.some((entry) => entry.name === name)) {
           const live = await liveAgent(actor);
-          requiresExpenses ||= ["findPayments", "findPurchases", "findInventoryProducts", "readPurchaseAttachment"].includes(name);
+          requiresExpenses ||= ["findPayments", "findPurchases", "readPurchaseAttachment"].includes(name);
           requiresBudget ||= name === "getBudgetSummary";
           if (name === "findInventoryProducts") onStage?.("inventory");
           result = await readAppTool(live, conversationRef, run?.uploads || [], name, call.args || {});
+          requiresInventory ||= name === "findInventoryProducts" && !("error" in result);
         } else {
           requiresBudget ||= ["get_budget_summary", "search_budget_lines", "findBudgetLines", "propose_budget_changes"].includes(name);
           result = await executeTool(actor, conversationRef.id, call, language, citations);
@@ -358,9 +368,10 @@ export async function runAssistantTurn(
       proposal = null;
     }
   }
-  if (allowAppTools && (requiresExpenses || requiresBudget)) {
+  if (allowAppTools && (requiresExpenses || requiresInventory || requiresBudget)) {
     const live = await liveAgent(actor);
-    if (live.role !== "admin" && ((requiresExpenses && !live.permissions.expenses) || (requiresBudget && !live.permissions.budget))) {
+    if (live.role !== "admin" && ((requiresExpenses && !live.permissions.expenses) ||
+        (requiresInventory && !live.permissions.inventory) || (requiresBudget && !live.permissions.budget))) {
       throw new RunConflict("project_access_required");
     }
   }
@@ -369,7 +380,7 @@ export async function runAssistantTurn(
     return Array.isArray(stored) ? (stored as AgentOutcome[]).map((action) => `${action.tool}:${action.id}`) : [];
   }));
   const actions = (runView(run)?.completed || []).filter((action) => !shownActions.has(`${action.tool}:${action.id}`));
-  const assistantMessageId = await saveMessage(conversationRef, { role: "assistant", text, language, citations: [...citations.values()], documentDependencies: [...dependencies.values()], proposal, ...(view ? { view } : {}), ...(actions.length ? { actions } : {}), ...(requiresExpenses ? { requiresExpenses: true } : {}), ...(requiresBudget ? { requiresBudget: true } : {}) }, actor);
+  const assistantMessageId = await saveMessage(conversationRef, { role: "assistant", text, language, citations: [...citations.values()], documentDependencies: [...dependencies.values()], proposal, ...(view ? { view } : {}), ...(actions.length ? { actions } : {}), requiresInventory, ...(requiresExpenses ? { requiresExpenses: true } : {}), ...(requiresBudget ? { requiresBudget: true } : {}) }, actor);
   await completedUsageAction(actor, "assistant.message", "overview", assistantMessageId);
   const state = run || existing;
   return { conversationId: conversationRef.id, userMessageId, assistantMessageId, language, text, citations: [...citations.values()], proposal, actions, ...(allowAppTools ? { run: state?.image ? await visibleImageRun(actor, state) : runView(await visibleRun(actor, state)), view } : {}) };

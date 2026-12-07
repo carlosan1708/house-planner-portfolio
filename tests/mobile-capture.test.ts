@@ -10,7 +10,7 @@ import {
   normalizeMobileCaptureTarget,
 } from "@/lib/mobile-capture";
 
-const permissions = { overview: true, activity: true, budget: true, quotes: true, expenses: true, documents: true, notes: false, aesthetics: true, distribution: true, approvals: true, plan: true, decisions: true, site: true };
+const permissions = { overview: true, activity: true, budget: true, quotes: true, expenses: true, inventory: true, documents: true, notes: false, aesthetics: true, distribution: true, approvals: true, plan: true, decisions: true, site: true };
 
 describe("mobile field capture", () => {
   it("normalizes ids, destinations, notes, and codec-qualified content types", () => {

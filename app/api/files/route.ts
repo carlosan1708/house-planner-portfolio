@@ -9,7 +9,8 @@ import { canAccessFolder, getSessionMember, requireTabAccess } from "@/lib/auth"
 import { commitActivity } from "@/lib/activity";
 import { firestore, projectBucket } from "@/lib/firebase-admin";
 import { buildTopLevelFolderMap, findExpenseInvoiceFolder, findExpensePurchaseFolder, folderTopLevelId, listProjectFolders } from "@/lib/folders";
-import { CONFIG, DOCUMENTS, FOLDERS, projectConfigDoc, projectStoragePrefix } from "@/lib/project";
+import { CONFIG, DOCUMENTS, FOLDERS, PURCHASES, projectConfigDoc, projectStoragePrefix } from "@/lib/project";
+import { isInventoryPurchasePhoto } from "@/lib/inventory-store";
 import { indexDocumentBytes, removeDocumentIndex, updateDocumentIndexFolder } from "@/lib/document-index";
 import { isQuoteDocument } from "@/lib/quote-context";
 import { randomUUID } from "node:crypto";
@@ -127,7 +128,13 @@ export async function GET(request: Request) {
     const documentFolderId = typeof data.folderId === "string" ? data.folderId : null;
     const documentTopLevelId = folderTopLevelId(documentFolderId, topLevelMap);
     const isExpenseMedia = Boolean((invoiceFolder && documentTopLevelId === invoiceFolder.id) || (purchaseFolder && documentTopLevelId === purchaseFolder.id));
-    const sectionAllowed = actor.role === "admin" || (isExpenseMedia ? actor.permissions.expenses : actor.permissions.documents);
+    const preview = url.searchParams.get("preview");
+    let sectionAllowed = actor.role === "admin" || (isExpenseMedia ? actor.permissions.expenses : actor.permissions.documents);
+    if (!sectionAllowed && actor.permissions.inventory && !actor.isPersonal && purchaseFolder && documentTopLevelId === purchaseFolder.id
+        && (preview === "thumb" || preview === "image") && isInventoryPurchasePhoto(data)) {
+      const purchase = (await firestore.collection(PURCHASES).doc(data.purchaseId).get()).data();
+      sectionAllowed = purchase?.projectId === actor.projectId && !purchase.deletedAt;
+    }
     if (!sectionAllowed || (!isExpenseMedia && !canAccessFolder(actor, documentFolderId, documentTopLevelId)))
       return NextResponse.json({ error: "Document not found" }, { status: 404 });
     const root = vaultRootFolder(folders, documentFolderId);
@@ -143,7 +150,6 @@ export async function GET(request: Request) {
       const [stored] = await projectBucket!.file(String(data.objectKey)).download();
       return key ? decryptVaultBytes(stored, key, vaultDocumentContext(actor.projectId, snap.id, "content")) : stored;
     };
-    const preview = url.searchParams.get("preview");
     const kind = previewKind(data.fileName, data.contentType);
     if (preview && !kind) return NextResponse.json({ error: "Preview is unavailable" }, { status: 400 });
     if (preview === "thumb") {

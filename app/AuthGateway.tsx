@@ -8,7 +8,7 @@ import SiteFooter from "./SiteFooter";
 import { flushUsageBeforeTransition, useUsageTracking } from "@/lib/usage-client";
 import { buildWorkspacePath, parseWorkspaceRoute, readWorkspaceDestination, type WorkspaceDestination, type WorkspaceSection } from "@/lib/workspace-navigation";
 
-type MemberPermissions = { overview: boolean; activity: boolean; budget: boolean; quotes: boolean; expenses: boolean; documents: boolean; notes: boolean; aesthetics: boolean; distribution: boolean; approvals: boolean; plan: boolean; decisions: boolean; site: boolean };
+import type { MemberPermissions } from "@/lib/project";
 type FolderAccess = { mode: "all" | "selected"; folderIds: string[]; allowUnfiled: boolean };
 type User = { name: string; email: string; projectId: string; projectName: string; projectCurrency?: "CRC" | "USD"; isPersonal: boolean; role: "admin" | "editor" | "viewer"; status: "pending" | "approved" | "rejected"; permissions: MemberPermissions; folderAccess: FolderAccess; readOnlyLink?: boolean; anonymousLink?: boolean; linkDefaultLanguage?: Language; canViewPlatformAnalytics?: boolean };
 type Language = "es" | "en";
@@ -218,12 +218,12 @@ export default function AuthGateway({ initialUser, initialMode, initialInvite, i
       const project = data?.projects?.find((item) => item.kind === "personal") || data?.projects?.[0];
       if (!project) throw new Error(t(language, "You have no other authorized workspace. Contact the administrator.", "No tienes otro espacio autorizado. Contacta al administrador."));
       const switched = await fetch("/api/projects", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId: project.id }) });
-      const result = await switched.json().catch(() => null) as { error?: string } | null;
+      const result = await switched.json().catch(() => null) as { error?: string; defaultSection?: WorkspaceSection } | null;
       if (!switched.ok) throw new Error(result?.error || t(language, "The workspace could not be opened.", "No se pudo abrir el espacio."));
       const params = new URLSearchParams(window.location.search);
       for (const key of ["accessLink", "project", "section", "mode"]) params.delete(key);
       const query = params.toString();
-      window.history.replaceState(window.history.state, "", `${buildWorkspacePath({ projectId: project.id, section: "overview", budgetScope: null })}${query ? `?${query}` : ""}`);
+      window.history.replaceState(window.history.state, "", `${buildWorkspacePath({ projectId: project.id, section: result?.defaultSection || "overview", budgetScope: null })}${query ? `?${query}` : ""}`);
       window.location.reload();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t(language, "The workspace could not be opened. Try again.", "No se pudo abrir el espacio. Reinténtalo."));
@@ -245,7 +245,7 @@ export default function AuthGateway({ initialUser, initialMode, initialInvite, i
   }
 
   if (view === "demo") {
-    return <HousePlanner key="demo" mode="demo" initialDestination={initialDestination?.projectId === "demo" ? initialDestination : null} initialLanguage={hydrated ? language : initialLanguage} user={{ name: t(language, "Demo visitor", "Visitante Demo"), email: "demo@houseplanner.app", projectId: "demo", projectCurrency: "USD", projectName: t(language, "Mirador House", "Casa Mirador"), isPersonal: false, role: "admin", permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: true, documents: true, notes: false, aesthetics: true, distribution: false, approvals: true, plan: true, decisions: true, site: true }, folderAccess: { mode: "all", folderIds: [], allowUnfiled: true } }} usageEmail={initialUser?.email || null} onSwitchMode={openProject} onSignOut={openProject} />;
+    return <HousePlanner key="demo" mode="demo" initialDestination={initialDestination?.projectId === "demo" ? initialDestination : null} initialLanguage={hydrated ? language : initialLanguage} user={{ name: t(language, "Demo visitor", "Visitante Demo"), email: "demo@houseplanner.app", projectId: "demo", projectCurrency: "USD", projectName: t(language, "Mirador House", "Casa Mirador"), isPersonal: false, role: "admin", permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: true, inventory: true, documents: true, notes: false, aesthetics: true, distribution: false, approvals: true, plan: true, decisions: true, site: true }, folderAccess: { mode: "all", folderIds: [], allowUnfiled: true } }} usageEmail={initialUser?.email || null} onSwitchMode={openProject} onSignOut={openProject} />;
   }
 
   if (!initialUser && (view === "credentials" || initialInvite || initialAccessLink)) return authPanel;

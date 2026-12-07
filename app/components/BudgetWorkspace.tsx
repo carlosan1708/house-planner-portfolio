@@ -247,11 +247,12 @@ function payloadFromSnapshot(payload: Payload, workbook: UniverWorkbook, rowMaps
   return withLines(payload, [...new Map(nextLines.map((line) => [line.id, line])).values()]);
 }
 
-export default function BudgetWorkspace({ mode, language, canEdit, canReplace, isOwner, onReplace, assistantDraftId = null, onAssistantDraftOpened, projectId, routeScope, onRouteScopeChange, onRegisterNavigationGuard, canViewPurchases = false }: {
+export default function BudgetWorkspace({ mode, language, canEdit, canReplace, isOwner, onReplace, assistantDraftId = null, onAssistantDraftOpened, projectId, routeScope, onRouteScopeChange, onRegisterNavigationGuard, canViewPurchases = false, canManageInventory = canViewPurchases }: {
   mode: "demo" | "real"; language: Language; canEdit: boolean; canReplace: boolean;
   isOwner: boolean; onReplace: () => void; assistantDraftId?: string | null; onAssistantDraftOpened?: () => void;
   projectId?: string; routeScope?: BudgetRouteScope | null; onRouteScopeChange?: (scope: BudgetRouteScope | null) => void;
   canViewPurchases?: boolean;
+  canManageInventory?: boolean;
   onRegisterNavigationGuard?: (guard: (() => Promise<boolean>) | null) => void;
 }) {
   const [payload, setPayload] = useState<Payload | null>(mode === "demo" ? demoPayload() : null);
@@ -840,7 +841,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   if (!payload) return <div className="editor-loading budget-initial-loading" role="status"><BudgetSpinner />{t(language, "Loading budget…", "Cargando presupuesto…")}</div>;
   const openingBlocked = !payload.editingAllowed || savedBudgetOnly || openingEditor || googleBusy || Boolean(restoringVersion);
   const categoryOpening = (label: string) => openingEditor && openingScope?.key === group && (openingScope.all || openingScope.label === label);
-  const paymentDialog = paymentContext && canRegisterPayments && <ExpensesWorkspace key={`${paymentContext.budgetLineId}:${paymentContext.paymentId || "new"}`} mode={mode} language={language} projectId={projectId} isOwner paymentContext={paymentContext} onPaymentClose={() => setPaymentContext(null)} onPaymentSaved={async () => { setPaymentHistoryRevision((value) => value + 1); await refreshAfterPayment(); }} />;
+  const paymentDialog = paymentContext && canRegisterPayments && <ExpensesWorkspace key={`${paymentContext.budgetLineId}:${paymentContext.paymentId || "new"}`} mode={mode} language={language} projectId={projectId} isOwner canManageInventory={canManageInventory} paymentContext={paymentContext} onPaymentClose={() => setPaymentContext(null)} onPaymentSaved={async () => { setPaymentHistoryRevision((value) => value + 1); await refreshAfterPayment(); }} />;
   const paymentDetails = selectedPayment && mode === "real" && canViewPurchases && <ExpensePaymentDetails key={selectedPayment.id} payment={selectedPayment} language={language} paymentsModelVersion={payload.paymentsModelVersion} onClose={() => setSelectedPayment(null)} onEdit={canRegisterPayments && !googleBusy && payload.lines.some((line) => line.id === selectedPayment.budgetLineId) ? () => {
     const line = payload.lines.find((candidate) => candidate.id === selectedPayment.budgetLineId);
     if (!line) return;
@@ -874,7 +875,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
     {googleSyncProgress}
     {googleOpen && <GoogleSheetsEditing language={language} busy={savingNow || submitting} onWorkingChange={setGoogleBusy} onSynced={refreshAfterGoogle} />}
     {googleLocked && <p role="status">{t(language, "Editing in Google Sheets. Import changes before continuing here.", "Edición en Google Sheets. Trae los cambios antes de continuar aquí.")}</p>}
-    {<BudgetTableEditor key={`${draftId}-${editorGeneration}`} ref={editorHandleRef} data={displayedEditor || editor} language={language} currency={currency} canEdit={canEdit} projectId={projectId} purchaseLines={canViewPurchases ? payload.lines : []} paymentTotals={mode === "real" ? Object.fromEntries(payload.lines.map((line) => [line.id, line.paid])) : undefined} canCreatePurchases={canEdit && canViewPurchases} onRegisterPayment={canRegisterPayments && !googleBusy ? (budgetLineId, item) => setPaymentContext({ budgetLineId, item, paymentsModelVersion: payload.paymentsModelVersion }) : undefined} renderPaymentHistory={renderPaymentHistory} quoteDefaultsAllowed={canEdit && !submitted && !googleBusy && !googleLocked && !savedBudgetOnly} demo={mode === "demo"} formatDemoValue={formatDemoValue} readOnly={!canEdit || submitted || googleBusy || googleLocked || savedBudgetOnly || savingNow || submitting} onSnapshot={(snapshot) => { if (mode === "demo") { void autosave(snapshot); return; } if (autosaveTimer.current) clearTimeout(autosaveTimer.current); autosaveTimer.current = setTimeout(() => void autosave(snapshot), 650); setSaveState(t(language, "Unsaved changes…", "Cambios sin guardar…")); }} />}
+    {<BudgetTableEditor key={`${draftId}-${editorGeneration}`} ref={editorHandleRef} data={displayedEditor || editor} language={language} currency={currency} canEdit={canEdit} projectId={projectId} purchaseLines={canManageInventory ? payload.lines : []} paymentTotals={mode === "real" ? Object.fromEntries(payload.lines.map((line) => [line.id, line.paid])) : undefined} canCreatePurchases={canEdit && canViewPurchases && canManageInventory} onRegisterPayment={canRegisterPayments && !googleBusy ? (budgetLineId, item) => setPaymentContext({ budgetLineId, item, paymentsModelVersion: payload.paymentsModelVersion }) : undefined} renderPaymentHistory={renderPaymentHistory} quoteDefaultsAllowed={canEdit && !submitted && !googleBusy && !googleLocked && !savedBudgetOnly} demo={mode === "demo"} formatDemoValue={formatDemoValue} readOnly={!canEdit || submitted || googleBusy || googleLocked || savedBudgetOnly || savingNow || submitting} onSnapshot={(snapshot) => { if (mode === "demo") { void autosave(snapshot); return; } if (autosaveTimer.current) clearTimeout(autosaveTimer.current); autosaveTimer.current = setTimeout(() => void autosave(snapshot), 650); setSaveState(t(language, "Unsaved changes…", "Cambios sin guardar…")); }} />}
     {paymentDialog}
     {paymentDetails}
   </div>;

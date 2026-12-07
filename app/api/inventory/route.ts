@@ -4,17 +4,16 @@ import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import sharp from "sharp";
 import { requireTabAccess } from "@/lib/auth";
+import { cleanExpenseNotes } from "@/lib/expense-records";
 import { firestore, projectBucket } from "@/lib/firebase-admin";
 import { geminiConfigured } from "@/lib/gemini";
-import type { InventoryBudgetLine, InventoryReceipt, ReceiptInventory } from "@/lib/inventory";
+import { MAX_INVENTORY_NOTE_LENGTH, type InventoryBudgetLine, type InventoryReceipt, type ReceiptInventory } from "@/lib/inventory";
 import { inferInventoryBudgetLine } from "@/lib/inventory-budget";
 import { extractReceiptInventory, InventorySubtotalMismatch } from "@/lib/inventory-extraction";
 import { deleteInventoryPhotos } from "@/lib/inventory-photo-storage";
-import { inventoryReceiptTarget, inventoryReceiptData, listInventoryReceiptRecords, validInventoryId } from "@/lib/inventory-store";
+import { getInventoryBudgetCatalogue, inventoryReceiptTarget, inventoryReceiptData, listInventoryReceiptRecords, validInventoryId } from "@/lib/inventory-store";
 import { DOCUMENTS } from "@/lib/project";
 import { documentKey, ragFolderState, resolveRagSource } from "@/lib/rag-sources";
-import { loadOfficialWorkbook } from "@/lib/workbook-store";
-import { readBudgetLines } from "@/lib/workbook";
 
 const privateHeaders = { "Cache-Control": "private, no-store" };
 const maxBytes = 50 * 1024 * 1024;
@@ -31,8 +30,7 @@ function receiptBudgetLinks(data: FirebaseFirestore.DocumentData): string[] {
 
 async function inventoryBudgetLines(actor: NonNullable<Awaited<ReturnType<typeof requireTabAccess>>>): Promise<InventoryBudgetLine[]> {
   if (actor.role !== "admin" && !actor.permissions?.budget) return [];
-  const { workbook } = await loadOfficialWorkbook(actor.projectId, { skipGoogleSync: true });
-  return readBudgetLines(workbook).map(({ id, item, chapter }) => ({ id, item, chapter }));
+  return getInventoryBudgetCatalogue(actor.projectId);
 }
 
 function listEntry({ id, data, inventory }: Awaited<ReturnType<typeof listInventoryReceiptRecords>>[number], budgetLines: InventoryBudgetLine[]): InventoryReceipt {
@@ -54,15 +52,21 @@ function failure(error: unknown) {
 }
 
 export async function GET() {
-  const actor = await requireTabAccess("expenses");
-  if (!actor || actor.isPersonal) return NextResponse.json({ error: "Expenses access required" }, { status: 403 });
+  const actor = await requireTabAccess("inventory");
+  if (!actor || actor.isPersonal) return NextResponse.json({ error: "Inventory access required" }, { status: 403 });
+  const canViewBudget = actor.role === "admin" || actor.permissions?.budget;
+  const canViewExpenses = actor.role === "admin" || actor.permissions?.expenses;
   const [receipts, budgetLines] = await Promise.all([
     listInventoryReceiptRecords(actor.projectId),
-    inventoryBudgetLines(actor).catch(() => []),
+    getInventoryBudgetCatalogue(actor.projectId).catch(() => []),
   ]);
   const inventory = receipts.map((receipt) => listEntry(receipt, budgetLines))
-    .sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title));
-  return NextResponse.json({ receipts: inventory, budgetLines }, { headers: privateHeaders });
+    .map(({ id, date, vendor, reference, title, products, revision }) => ({
+      id, date, vendor, products, revision,
+      reference: canViewExpenses ? reference : "", title: canViewExpenses ? title : "",
+    })).sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title));
+  const usedLines = new Set(inventory.flatMap(({ products }) => products.map(({ budgetLineId }) => budgetLineId)));
+  return NextResponse.json({ receipts: inventory, budgetLines: canViewBudget ? budgetLines : budgetLines.filter(({ id }) => usedLines.has(id)) }, { headers: privateHeaders });
 }
 
 async function receiptParts(projectId: string, receiptId: string, fileIds: string[]): Promise<Part[]> {
@@ -103,8 +107,10 @@ async function receiptParts(projectId: string, receiptId: string, fileIds: strin
 }
 
 export async function POST(request: Request) {
-  const actor = await requireTabAccess("expenses", ["admin", "editor"]);
-  if (!actor || actor.isPersonal || actor.accessLinkId) return NextResponse.json({ error: "Expenses editor access required" }, { status: 403 });
+  const actor = await requireTabAccess("inventory", ["admin", "editor"]);
+  if (!actor || actor.isPersonal || actor.accessLinkId || (actor.role !== "admin" && !actor.permissions?.expenses)) {
+    return NextResponse.json({ error: "Inventory and expenses editor access required" }, { status: 403 });
+  }
   const body = await request.json().catch(() => null);
   const target = inventoryReceiptTarget(body?.receiptId);
   if (!target) return NextResponse.json({ error: "Seleccioná un comprobante válido." }, { status: 400 });
@@ -131,7 +137,7 @@ export async function POST(request: Request) {
     reserved = true;
     const [parts, budgetLines] = await Promise.all([
       receiptParts(actor.projectId, target.id, claim.fileIds),
-      inventoryBudgetLines(actor).catch(() => []),
+      getInventoryBudgetCatalogue(actor.projectId).catch(() => []),
     ]);
     const inventory = await extractReceiptInventory(parts, AbortSignal.timeout(100_000), budgetLines, claim.budgetLinks);
     if (!inventory) throw new InventoryError("La IA no pudo leer los productos. Revisá la imagen o el PDF e intentá de nuevo.", 422);
@@ -154,22 +160,38 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  const actor = await requireTabAccess("expenses", ["admin", "editor"]);
-  if (!actor || actor.isPersonal || actor.accessLinkId || (actor.role !== "admin" && !actor.permissions?.budget)) {
-    return NextResponse.json({ error: "Expenses editor and budget access required" }, { status: 403 });
+  const actor = await requireTabAccess("inventory", ["admin", "editor"]);
+  if (!actor || actor.isPersonal || actor.accessLinkId) {
+    return NextResponse.json({ error: "Inventory editor access required" }, { status: 403 });
   }
   const body = await request.json().catch(() => null);
   const target = inventoryReceiptTarget(body?.receiptId);
   const index = body?.product;
-  const budgetLineId = body?.budgetLineId;
   const revision = body?.revision;
-  if (!target || !Number.isInteger(index) || index < 0 || typeof revision !== "string" || (revision && !validInventoryId(revision))
-    || (budgetLineId !== null && (typeof budgetLineId !== "string" || !budgetLineId))) {
-    return failure(new InventoryError("Seleccioná un producto y una partida válidos.", 400));
+  const changesNote = body !== null && Object.hasOwn(body, "notes");
+  const changesBudget = body !== null && Object.hasOwn(body, "budgetLineId");
+  if (changesBudget && actor.role !== "admin" && !actor.permissions?.budget) {
+    return NextResponse.json({ error: "Inventory editor and budget access required" }, { status: 403 });
+  }
+  if (!target || !Number.isInteger(index) || index < 0 || typeof revision !== "string" || (revision && !validInventoryId(revision)) || changesNote === changesBudget) {
+    return failure(new InventoryError("Seleccioná un producto y un cambio válidos.", 400));
+  }
+  let change: { notes: string } | { budgetLineId: string | null };
+  if (changesNote) {
+    if (typeof body.notes !== "string" || body.notes.length > MAX_INVENTORY_NOTE_LENGTH) {
+      return failure(new InventoryError(`La nota puede tener hasta ${MAX_INVENTORY_NOTE_LENGTH} caracteres.`, 400));
+    }
+    change = { notes: cleanExpenseNotes(body.notes, MAX_INVENTORY_NOTE_LENGTH) };
+  } else {
+    const budgetLineId = body.budgetLineId;
+    if (budgetLineId !== null && (typeof budgetLineId !== "string" || !budgetLineId)) {
+      return failure(new InventoryError("Seleccioná una partida válida.", 400));
+    }
+    change = { budgetLineId };
   }
   try {
     const folders = target.legacy ? await ragFolderState(actor.projectId) : undefined;
-    if (budgetLineId !== null && !(await inventoryBudgetLines(actor)).some((line) => line.id === budgetLineId)) {
+    if ("budgetLineId" in change && change.budgetLineId !== null && !(await inventoryBudgetLines(actor)).some((line) => line.id === change.budgetLineId)) {
       throw new InventoryError("La partida ya no está disponible en este proyecto.", 400);
     }
     await firestore.runTransaction(async (transaction) => {
@@ -179,18 +201,22 @@ export async function PATCH(request: Request) {
         throw new InventoryError("El producto cambió. Actualizá el inventario.", 404);
       }
       const products = [...current.products];
-      products[index] = { ...products[index], budgetLineId };
+      products[index] = { ...products[index], ...change };
       transaction.update(target.ref, { inventory: { ...current, products } });
     });
-    return NextResponse.json({ budgetLineId }, { headers: privateHeaders });
+    return NextResponse.json(change, { headers: privateHeaders });
   } catch (error) {
-    return error instanceof InventoryError ? failure(error) : NextResponse.json({ error: "No se pudo guardar la partida del producto." }, { status: 503 });
+    return error instanceof InventoryError ? failure(error) : NextResponse.json({
+      error: changesNote ? "No se pudo guardar la nota del producto." : "No se pudo guardar la partida del producto.",
+    }, { status: 503 });
   }
 }
 
 export async function DELETE(request: Request) {
-  const actor = await requireTabAccess("expenses", ["admin", "editor"]);
-  if (!actor || actor.isPersonal || actor.accessLinkId) return NextResponse.json({ error: "Expenses editor access required" }, { status: 403 });
+  const actor = await requireTabAccess("inventory", ["admin", "editor"]);
+  if (!actor || actor.isPersonal || actor.accessLinkId || (actor.role !== "admin" && !actor.permissions?.expenses)) {
+    return NextResponse.json({ error: "Inventory and expenses editor access required" }, { status: 403 });
+  }
   const target = inventoryReceiptTarget(new URL(request.url).searchParams.get("receiptId"));
   if (!target) return NextResponse.json({ error: "Seleccioná un comprobante válido." }, { status: 400 });
   const { ref } = target;

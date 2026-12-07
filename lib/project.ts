@@ -57,7 +57,7 @@ export const PUBLIC_ACCESS_LINK_COOKIE = "house_planner_public_access";
 export const SESSION_DAYS = 5;
 
 export type ProjectRole = "admin" | "editor" | "viewer";
-export const WORKSPACE_TABS = ["overview", "activity", "budget", "quotes", "expenses", "documents", "notes", "aesthetics", "distribution", "approvals", "plan", "decisions", "site"] as const;
+export const WORKSPACE_TABS = ["overview", "activity", "budget", "quotes", "expenses", "inventory", "documents", "notes", "aesthetics", "distribution", "approvals", "plan", "decisions", "site"] as const;
 export type WorkspaceTab = (typeof WORKSPACE_TABS)[number];
 export type MemberPermissions = Record<WorkspaceTab, boolean>;
 export type FolderAccess = {
@@ -71,6 +71,7 @@ export const DEFAULT_MEMBER_PERMISSIONS: MemberPermissions = {
   budget: true,
   quotes: true,
   expenses: false,
+  inventory: false,
   documents: true,
   notes: false,
   aesthetics: true,
@@ -90,17 +91,19 @@ export function normalizePermissions(value: unknown): MemberPermissions {
   if (!value || typeof value !== "object") return { ...DEFAULT_MEMBER_PERMISSIONS };
   const permissions = value as Partial<Record<WorkspaceTab, unknown>>;
   return Object.fromEntries(
-    WORKSPACE_TABS.map((tab) => [
-      tab,
-      (tab === "expenses" || tab === "distribution" || tab === "notes")
-        ? permissions[tab] === true
-        : tab === "quotes" && permissions[tab] === undefined
-          ? permissions.documents !== false
-          : tab === "aesthetics" && permissions[tab] === undefined
-            ? permissions.documents !== false
-            : permissions[tab] !== false,
-    ]),
+    WORKSPACE_TABS.map((tab) => {
+      // Effective grants for policies stored before Inventory had its own permission.
+      if (tab === "inventory") return [tab, permissions.inventory === undefined ? permissions.expenses === true : permissions.inventory === true];
+      if (tab === "expenses" || tab === "distribution" || tab === "notes") return [tab, permissions[tab] === true];
+      if ((tab === "quotes" || tab === "aesthetics") && permissions[tab] === undefined) return [tab, permissions.documents !== false];
+      return [tab, permissions[tab] !== false];
+    }),
   ) as MemberPermissions;
+}
+
+export function defaultWorkspaceTab(actor: Pick<MemberRecord, "role" | "isPersonal" | "permissions">): WorkspaceTab {
+  if (actor.isPersonal || actor.role === "admin") return "overview";
+  return WORKSPACE_TABS.find((tab) => actor.permissions[tab]) || "overview";
 }
 
 export function normalizeFolderAccess(value: unknown): FolderAccess {

@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 import { getSessionMember, requireApproved } from "@/lib/auth";
-import { ACTIVE_PROJECT_COOKIE, AESTHETIC_FOLDERS, DEFAULT_FOLDER_ACCESS, DEFAULT_MEMBER_PERMISSIONS, LEGACY_PROJECT_ID, LEGACY_PROJECT_NAME, MEMBERSHIPS, membershipId, personalProjectId, PROJECTS, projectScopedId, USERS } from "@/lib/project";
+import { ACTIVE_PROJECT_COOKIE, AESTHETIC_FOLDERS, DEFAULT_FOLDER_ACCESS, DEFAULT_MEMBER_PERMISSIONS, defaultWorkspaceTab, LEGACY_PROJECT_ID, LEGACY_PROJECT_NAME, MEMBERSHIPS, membershipId, normalizePermissions, personalProjectId, PROJECTS, projectScopedId, USERS } from "@/lib/project";
 import { firestore } from "@/lib/firebase-admin";
 import { ensureExpenseInvoiceFolder, ensureExpensePurchaseFolder } from "@/lib/folders";
 import { DEFAULT_AESTHETIC_FOLDERS } from "@/lib/aesthetics";
@@ -208,7 +208,8 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ ok: true, openFavoriteOnSignIn: body.enabled === true && Boolean(favoriteProjectId) });
   }
   const membership = await firestore.collection(MEMBERSHIPS).doc(membershipId(projectId, actor.uid)).get();
-  if (!membership.exists || (await resolveMembershipAccess(membership.data()!)).status !== "approved") return NextResponse.json({ error: "Project access required" }, { status: 403 });
+  const access = membership.exists ? await resolveMembershipAccess(membership.data()!) : null;
+  if (access?.status !== "approved") return NextResponse.json({ error: "Project access required" }, { status: 403 });
   if (action === "favorite") {
     if (projectId === personalProjectId(actor.uid)) return NextResponse.json({ error: "Only projects can be favorites" }, { status: 400 });
     const identityRef = firestore.collection(USERS).doc(actor.uid);
@@ -218,7 +219,8 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ ok: true, favoriteProjectId: clearing ? null : projectId });
   }
   if (action !== "switch") return NextResponse.json({ error: "Unsupported project action" }, { status: 400 });
-  const response = NextResponse.json({ ok: true, projectId }); const maxAge = 30 * 24 * 60 * 60;
+  const defaultSection = defaultWorkspaceTab({ role: access.role, permissions: normalizePermissions(access.permissions), isPersonal: projectId === personalProjectId(actor.uid) });
+  const response = NextResponse.json({ ok: true, projectId, defaultSection }); const maxAge = 30 * 24 * 60 * 60;
   (await cookies()).set(ACTIVE_PROJECT_COOKIE, projectId, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/", maxAge });
   return response;
 }

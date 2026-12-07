@@ -3,6 +3,7 @@ import { build } from "esbuild";
 import { createServer, type Server } from "node:http";
 import { mkdir, readFile } from "node:fs/promises";
 import { createDemoDistributionRecord } from "../lib/demo-distribution";
+import { WORKSPACE_TABS } from "../lib/project";
 
 // Exercise the real workspace and budget editor without Firebase credentials or
 // a production project. Unrelated workspaces are replaced by inexpensive leaves.
@@ -72,8 +73,8 @@ test.beforeAll(async () => {
       import {readWorkspaceDestination} from './lib/workspace-navigation';
       const params = new URLSearchParams(location.search);
       const role = params.get('role') || 'admin';
-      const keys = ${JSON.stringify(Object.keys(sections).filter(key => key !== "access"))};
-      const permissions = Object.fromEntries(keys.map(key => [key, key !== params.get('deny')]));
+      const keys = ${JSON.stringify(WORKSPACE_TABS)};
+      const permissions = Object.fromEntries(keys.map(key => [key, params.has('only') ? key === params.get('only') : key !== params.get('deny')]));
       const personal = params.has('personal') && !params.has('sessionProject');
       const user = {name:'Navigation Tester',email:'navigation@example.test',projectId:params.get('sessionProject')||(personal?'personal-space':'sample-house'),projectName:'Sample',isPersonal:personal,role,permissions,folderAccess:{mode:'all',folderIds:[],allowUnfiled:true},canViewPlatformAnalytics:params.has('platformOwner')};
       localStorage.setItem('house-planner-language','es');
@@ -270,7 +271,7 @@ for (const [section, label] of Object.entries(sections)) {
   });
 }
 
-test("Inventory opens from the project menu and follows the expenses permission", async ({ page }) => {
+test("Inventory opens from the project menu and follows its own permission", async ({ page }) => {
   const calls = await mockProject(page, { apiFixtures: { "/api/inventory": { receipts: [] } } });
   await page.goto(`${address}/projects/sample-house/overview?role=viewer`);
   const navigation = page.locator(".sidebar nav");
@@ -286,10 +287,19 @@ test("Inventory opens from the project menu and follows the expenses permission"
   expect(params.get("lang")).toBe("es");
   expect(params.has("expenseTab")).toBe(false);
   const reads = calls.filter(call => call.path === "/api/inventory").length;
-  await page.goto(`${address}/projects/sample-house/inventory?role=viewer&deny=expenses`);
+  await page.goto(`${address}/projects/sample-house/inventory?role=viewer&deny=inventory`);
   await expect(page.getByText("No tienes acceso a esta sección", { exact: true })).toBeVisible();
   await expect(navigation.getByRole("button", { name: "Inventario" })).toHaveCount(0);
   expect(calls.filter(call => call.path === "/api/inventory")).toHaveLength(reads);
+  await page.goto(`${address}/projects/sample-house?role=viewer&only=inventory`);
+  await expect(page).toHaveURL(/\/projects\/sample-house\/inventory/);
+  await expect(page.locator(".topbar h1")).toHaveText("Inventario");
+  await expect(navigation.getByRole("button", { name: "Gastos", exact: true })).toHaveCount(0);
+  await expect(page.getByText("Todavía no hay productos de comprobantes en este proyecto.")).toBeVisible();
+  const expenseReads = calls.filter(call => call.path.startsWith("/api/expenses")).length;
+  await page.goto(`${address}/projects/sample-house/expenses?role=viewer&only=inventory`);
+  await expect(page.getByText("No tienes acceso a esta sección", { exact: true })).toBeVisible();
+  expect(calls.filter(call => call.path.startsWith("/api/expenses"))).toHaveLength(expenseReads);
 });
 
 test("Furniture stays under Distribution for a permitted viewer across nested routes, reload and legacy links", async ({ page }) => {

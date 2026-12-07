@@ -34,7 +34,7 @@ const actor: MemberRecord = {
   name: "QA",
   role: "admin",
   status: "approved",
-  permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: true, documents: true, notes: true, aesthetics: true, distribution: true, approvals: true, plan: true, decisions: true, site: true },
+  permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: true, inventory: true, documents: true, notes: true, aesthetics: true, distribution: true, approvals: true, plan: true, decisions: true, site: true },
   folderAccess: { mode: "all", folderIds: [], allowUnfiled: true },
 };
 

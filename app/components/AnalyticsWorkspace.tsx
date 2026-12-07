@@ -66,7 +66,7 @@ function timestampText(value: string, language: Language) {
 function sectionText(section: string, language: Language) {
   const labels: Record<string, [string, string]> = {
     access: ["Access", "Acceso"], overview: ["Overview", "Resumen"], activity: ["Activity", "Actividad"], budget: ["Budget", "Presupuesto"],
-    quotes: ["Quotes", "Cotizaciones"], expenses: ["Expenses", "Gastos"], documents: ["Documents", "Documentos"], notes: ["Notes", "Notas"],
+    quotes: ["Quotes", "Cotizaciones"], expenses: ["Expenses", "Gastos"], inventory: ["Inventory", "Inventario"], documents: ["Documents", "Documentos"], notes: ["Notes", "Notas"],
     aesthetics: ["Aesthetics", "Estética"], distribution: ["3D distribution", "Distribución 3D"], approvals: ["Approvals", "Aprobaciones"],
     plan: ["Plan and schedule", "Plan y cronograma"], decisions: ["Decisions", "Decisiones"], site: ["Site progress", "Progreso de obra"], analytics: ["App usage", "Uso de la app"],
   };

@@ -39,7 +39,7 @@ vi.mock("@/app/HousePlanner", () => ({
 
 const destination: WorkspaceDestination = { projectId: "sample-house", section: "budget", budgetScope: { key: "chapter", label: "Pisos" } };
 const directPath = "/projects/sample-house/budget/chapter/Pisos";
-const approvedUser = { name: "Owner", email: "owner@example.test", projectId: "personal-owner", projectName: "My workspace", isPersonal: true, role: "admin" as const, status: "approved" as const, permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: true, documents: true, notes: true, aesthetics: true, distribution: true, approvals: true, plan: true, decisions: true, site: true }, folderAccess: { mode: "all" as const, folderIds: [], allowUnfiled: true } };
+const approvedUser = { name: "Owner", email: "owner@example.test", projectId: "personal-owner", projectName: "My workspace", isPersonal: true, role: "admin" as const, status: "approved" as const, permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: true, inventory: true, documents: true, notes: true, aesthetics: true, distribution: true, approvals: true, plan: true, decisions: true, site: true }, folderAccess: { mode: "all" as const, folderIds: [], allowUnfiled: true } };
 const nativeWindow = window;
 let root: Root | null = null;
 let container: HTMLDivElement;
@@ -390,7 +390,7 @@ describe("workspace destination during authentication", () => {
     nativeWindow.history.replaceState({}, "", directPath);
     await renderGateway({
       initialDestination: destination,
-      initialUser: { name: "Owner", email: "owner@example.test", projectId: "sample-house", projectName: "Sample House", isPersonal: false, role: "admin", status: "approved", permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: true, documents: true, notes: true, aesthetics: true, distribution: true, approvals: true, plan: true, decisions: true, site: true }, folderAccess: { mode: "all", folderIds: [], allowUnfiled: true } },
+      initialUser: { name: "Owner", email: "owner@example.test", projectId: "sample-house", projectName: "Sample House", isPersonal: false, role: "admin", status: "approved", permissions: { overview: true, activity: true, budget: true, quotes: true, expenses: true, inventory: true, documents: true, notes: true, aesthetics: true, distribution: true, approvals: true, plan: true, decisions: true, site: true }, folderAccess: { mode: "all", folderIds: [], allowUnfiled: true } },
     });
     expect(container.querySelector("section")?.dataset.initialMode).toBe("real");
     await clickButton("Switch workspace mode");
