@@ -263,7 +263,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
 }) {
   const [payload, setPayload] = useState<Payload | null>(mode === "demo" ? demoPayload() : null);
   const [error, setError] = useState("");
-  const [paymentContext, setPaymentContext] = useState<{ budgetLineId: string; item: string; paymentId?: string; paymentsModelVersion?: number } | null>(null);
+  const [paymentContext, setPaymentContext] = useState<{ budgetLineId: string; item: string; paymentId?: string; paymentsModelVersion?: number; focusReceipts?: boolean } | null>(null);
   const [paymentNotice, setPaymentNotice] = useState("");
   const [paymentRefreshFailed, setPaymentRefreshFailed] = useState(false);
   const canRegisterPayments = mode === "real" && canEdit && canViewPurchases;
@@ -858,12 +858,14 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
     linesHeadingRef.current?.focus({ preventScroll: true });
   };
   const paymentDialog = paymentContext && canRegisterPayments && <ExpensesWorkspace key={`${paymentContext.budgetLineId}:${paymentContext.paymentId || "new"}`} mode={mode} language={language} projectId={projectId} isOwner canManageInventory={canManageInventory} paymentContext={paymentContext} onPaymentClose={() => setPaymentContext(null)} onPaymentSaved={async () => { setPaymentHistoryRevision((value) => value + 1); await refreshAfterPayment(); }} />;
-  const paymentDetails = selectedPayment && mode === "real" && canViewPurchases && <ExpensePaymentDetails key={selectedPayment.id} payment={selectedPayment} language={language} paymentsModelVersion={payload.paymentsModelVersion} onClose={() => setSelectedPayment(null)} onEdit={canRegisterPayments && !googleBusy && payload.lines.some((line) => line.id === selectedPayment.budgetLineId) ? () => {
-    const line = payload.lines.find((candidate) => candidate.id === selectedPayment.budgetLineId);
-    if (!line) return;
+  const selectedPaymentLine = selectedPayment && payload.lines.find((line) => line.id === selectedPayment.budgetLineId);
+  const editSelectedPayment = selectedPayment && selectedPaymentLine && canRegisterPayments && !googleBusy ? (focusReceipts: boolean) => {
     setSelectedPayment(null);
-    setPaymentContext({ budgetLineId: line.id, item: line.item, paymentId: selectedPayment.id, paymentsModelVersion: payload.paymentsModelVersion });
-  } : undefined} />;
+    setPaymentContext({ budgetLineId: selectedPaymentLine.id, item: selectedPaymentLine.item, paymentId: selectedPayment.id, paymentsModelVersion: payload.paymentsModelVersion, focusReceipts });
+  } : undefined;
+  const paymentDetails = selectedPayment && mode === "real" && canViewPurchases && <ExpensePaymentDetails key={selectedPayment.id} payment={selectedPayment} language={language} paymentsModelVersion={payload.paymentsModelVersion} onClose={() => setSelectedPayment(null)}
+    onEdit={editSelectedPayment ? () => editSelectedPayment(false) : undefined}
+    onManageReceipts={editSelectedPayment ? () => editSelectedPayment(true) : undefined} />;
   const renderPaymentHistory = mode === "real" && canViewPurchases ? (lineId: string, item: string, showLabel = false) => {
     const line = payload.lines.find((candidate) => candidate.id === lineId);
     return line ? <BudgetLinePayments line={{ ...line, item }} language={language} currency={currency} paymentsModelVersion={payload.paymentsModelVersion} data={paymentHistoryData} onSelectPayment={setSelectedPayment} showLabel={showLabel} onRegisterPayment={canRegisterPayments && !googleBusy ? () => setPaymentContext({ budgetLineId: lineId, item, paymentsModelVersion: payload.paymentsModelVersion }) : undefined} /> : null;

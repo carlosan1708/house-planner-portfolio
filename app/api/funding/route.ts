@@ -3,7 +3,7 @@ import { requireApproved } from "@/lib/auth";
 import { projectCurrency } from "@/lib/currency";
 import { fundingComparison } from "@/lib/funding";
 import { fundingAccess, FundingError, lockFunding, openFunding, saveFundingSource } from "@/lib/funding-store";
-import { canAccessFunding, type MemberRecord } from "@/lib/project";
+import { canAccessFunding, LEGACY_PROJECT_ID, type MemberRecord } from "@/lib/project";
 import { publishedBudgetAndPayments } from "@/lib/workbook-store";
 
 const json = (data: unknown, status = 200) => NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
@@ -28,6 +28,7 @@ export async function GET(request: Request) {
     const currency = published?.config.currency ?? projectCurrency(actor.projectCurrency);
     return json({
       currency, revision: access.revision, sources: access.sources,
+      outsideObjectiveCategory: actor.projectId === LEGACY_PROJECT_ID ? "gifts" : "other",
       comparison: published ? fundingComparison(published.lines, published.payments, currency, published.config.paymentsModelVersion) : null,
     });
   });

@@ -18,15 +18,10 @@
 .payment-details-related h3 { margin: 0; font-size: 17px; }
 .payment-details-related h3 > small { color: #64748b; font-size: 13px; font-weight: 400; }
 .payment-details-related .payment-details-muted { color: #64748b; }
-.payment-details-purchase { display: grid; gap: 14px; min-width: 0; }
-.payment-details-purchase-heading { display: flex; align-items: start; justify-content: space-between; gap: 16px; }
-.payment-details-purchase h4, .payment-details-receipts h4 { margin: 0; font-size: 15px; }
-.payment-details-purchase-heading strong { flex: none; font-size: 14px; }
-.payment-details-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 12px; }
-.payment-details-photos > div { display: grid; gap: 6px; min-width: 0; }
-.payment-details-photos button { border: 1px solid #dbe2ea; border-radius: 10px; background: #f1f5f9; padding: 0; overflow: hidden; cursor: pointer; }
-.payment-details-photos img { display: block; width: 100%; height: 100px; object-fit: cover; }
-.payment-details-photos a, .payment-details-receipt-file > a { color: #1d4ed8; font-size: 12px; line-height: 1.5; }
+.payment-details-receipts h4 { margin: 0; font-size: 15px; }
+.payment-details-receipt-file > a { color: #1d4ed8; font-size: 12px; line-height: 1.5; }
+.payment-details-receipt-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.payment-details-receipt-heading > button { min-height: 44px; }
 .payment-details-receipts { display: grid; gap: 12px; padding: 0; margin: 0; list-style: none; }
 .payment-details-receipts > li { display: grid; gap: 10px; min-width: 0; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; }
 .payment-details-receipt-file { display: grid; gap: 6px; min-width: 0; }
@@ -40,8 +35,7 @@
 @media (max-width: 600px) {
   .expense-payment-details { width: 100%; }
   .payment-details-facts { gap: 14px; }
-  .payment-details-purchase-heading { flex-direction: column; gap: 6px; }
   .payment-details-receipts > li { padding: 12px; }
   .payment-details-receipt-file img, .payment-details-file-kind { flex-basis: 68px; width: 68px; height: 64px; }
-  .payment-details-photos a, .payment-details-receipt-file > a { display: inline-flex; align-items: center; min-height: 36px; }
+  .payment-details-receipt-file > a { display: inline-flex; align-items: center; min-height: 36px; }
 }

@@ -589,6 +589,33 @@ test("uploads without a payment and links the pending receipt to an existing una
   expect(calls[1].body).toMatchObject({ id: payment.id, amount: 400, budgetLineId: null, documentIds: ["uploaded"] }); await expect(card).toContainText("En 1 pago");
 });
 
+test("adds a file and links an existing receipt from a saved payment detail", async ({ page }) => {
+  const calls = await mockApi(page, 1000, { paymentsModelVersion: 2 });
+  await page.goto(`${address}/projects/synthetic-project/expenses?expenseTab=payments`);
+  const paymentButton = page.getByRole("button", { name: `Ver pago ${payment.payee}`, exact: true });
+  await paymentButton.click();
+  const detail = page.getByRole("dialog", { name: "Detalle del pago" });
+  await expect(detail.getByRole("heading", { name: "Compra asociada", exact: true })).toHaveCount(0);
+  await detail.getByRole("button", { name: "Agregar o asociar comprobante", exact: true }).click();
+
+  const form = page.getByRole("dialog", { name: "Pago", exact: true });
+  await expect(form.getByRole("button", { name: "Elegir comprobantes existentes", exact: true })).toBeFocused();
+  await form.getByRole("button", { name: receipt.title, exact: true }).click();
+  const chooser = page.waitForEvent("filechooser");
+  await form.getByRole("button", { name: "Subir comprobantes nuevos", exact: true }).click();
+  await (await chooser).setFiles({ name: "Comprobante nuevo.png", mimeType: "image/png", buffer: image });
+  await form.getByRole("button", { name: "Guardar pago", exact: true }).click();
+
+  await expect(form).toHaveCount(0);
+  expect(calls.filter((call) => call.path === "/api/expenses/payments")).toMatchObject([{
+    method: "PATCH",
+    body: { id: payment.id, amount: payment.amount, purchaseId: payment.purchaseId, documentIds: [receipt.id, "uploaded"] },
+  }]);
+  await paymentButton.click();
+  await expect(detail).toContainText(receipt.title);
+  await expect(detail).toContainText("Comprobante nuevo.png");
+});
+
 test("settles a purchase with its own remaining balance", async ({ page }) => {
   const calls = await mockApi(page); await page.goto(`${address}/projects/synthetic-project/inventory`); await openUnassignedPurchases(page); await page.locator(".purchase-card").getByRole("button", { name: "Pagar saldo", exact: true }).click(); const dialog = page.getByRole("dialog", { name: "Pago", exact: true });
   await expect(dialog.locator('input[name="expense-payment-crc-amount"]')).toHaveValue("600"); await expect(dialog.getByLabel("Partida (opcional)")).toHaveValue(""); await dialog.getByRole("button", { name: "Guardar pago", exact: true }).click();

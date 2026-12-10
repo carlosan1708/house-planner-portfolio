@@ -1110,7 +1110,7 @@ test("adds a new v2 payment to all existing records without an Excel accounting 
   await expect(paymentHistoryTable(page, line.item).locator("tbody tr")).toHaveCount(3);
 });
 
-test("shows only a budget item's payments and opens their purchase and several receipts", async ({ page }, testInfo) => {
+test("shows only a budget item's payments, displays receipts and opens their picker", async ({ page }, testInfo) => {
   const writes = await fixtures(page, { paymentHistory: true });
   await page.goto(`${address}/projects/house/budget`);
   await paymentHistoryToggle(page, line.item).click();
@@ -1128,8 +1128,7 @@ test("shows only a budget item's payments and opens their purchase and several r
   await expect(detail).toContainText(floorPayment.reference);
   await expect(detail).toContainText(floorPayment.notes);
   await expect(detail).toContainText(detailCrc(floorPayment.amount));
-  await expect(detail.getByRole("region", { name: "Compra de este pago", exact: true })).toContainText(purchase.title);
-  await expect(detail).toContainText(purchase.reference);
+  await expect(detail.getByRole("heading", { name: "Compra asociada", exact: true })).toHaveCount(0);
   await expect(detail).not.toContainText("Compra de techo");
   await expect(detail.getByRole("button", { name: "Editar pago", exact: true })).toBeVisible();
   await expect(detail.getByRole("button", { name: /Eliminar|Guardar/ })).toHaveCount(0);
@@ -1149,6 +1148,12 @@ test("shows only a budget item's payments and opens their purchase and several r
   await expect(detail).toHaveCount(0); await expect(paymentHistoryToggle(page, line.item)).toBeFocused();
   await expect(paymentHistoryPanel(page, line.item)).toHaveCount(0);
   await expect(page).toHaveURL(`${address}/projects/house/budget`);
+  await paymentHistoryToggle(page, line.item).click();
+  await paymentHistoryTable(page, line.item).getByRole("button", { name: `Ver pago ${floorPayment.payee}`, exact: true }).click();
+  await detail.getByRole("button", { name: "Agregar o asociar comprobante", exact: true }).click();
+  const form = page.getByRole("dialog", { name: "Pago", exact: true });
+  await expect(form.getByRole("button", { name: "Elegir comprobantes existentes", exact: true })).toBeFocused();
+  await expect(form.getByRole("button", { name: "Subir comprobantes nuevos", exact: true })).toBeVisible();
   expect(writes).toHaveLength(0);
 });
 
@@ -1204,9 +1209,9 @@ test("allows viewers to read payment details without mutation controls", async (
   await paymentHistoryToggle(page, line.item).click();
   await paymentHistoryTable(page, line.item).getByRole("button", { name: `Ver pago ${floorPayment.payee}`, exact: true }).click();
   const detail = page.getByRole("dialog", { name: "Detalle del pago", exact: true });
-  await expect(detail).toContainText(purchase.title);
+  await expect(detail.getByRole("heading", { name: "Compra asociada", exact: true })).toHaveCount(0);
   await expect(detail.getByRole("button", { name: `Ver comprobante ${invoice.title}`, exact: true })).toBeVisible();
-  await expect(detail.getByRole("button", { name: /Editar|Eliminar|Guardar/ })).toHaveCount(0);
+  await expect(detail.getByRole("button", { name: /Editar|Eliminar|Guardar|Agregar o asociar/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Agregar pago", exact: true })).toHaveCount(0);
   expect(writes).toHaveLength(0);
 });
