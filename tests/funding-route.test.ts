@@ -1,0 +1,136 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GET, PATCH, POST } from "@/app/api/funding/route";
+import { fundingTotals } from "@/lib/funding";
+
+const fixtures = vi.hoisted(() => {
+  type RecordData = Record<string, unknown>;
+  type Ref = { path: string; collection: (name: string) => { doc: (id: string) => Ref } };
+  const records = new Map<string, RecordData>();
+  const ref = (path: string): Ref => ({ path, collection: (name) => ({ doc: (id) => ref(`${path}/${name}/${id}`) }) });
+  const getAll = async (...refs: Ref[]) => refs.map(({ path }) => ({
+    exists: records.has(path), data: () => structuredClone(records.get(path)),
+  }));
+  const transaction = {
+    getAll, get: async (ref: Ref) => (await getAll(ref))[0],
+    set: ({ path }: Ref, data: RecordData, options?: { merge?: boolean }) =>
+      records.set(path, structuredClone(options?.merge ? { ...records.get(path), ...data } : data)),
+    update: ({ path }: Ref, data: RecordData) => records.set(path, { ...records.get(path), ...data }),
+    delete: ({ path }: Ref) => records.delete(path),
+  };
+  const admin = { uid: "admin", projectId: "sample", role: "admin", status: "approved", isPersonal: false, projectMembershipVerified: true, projectCurrency: "CRC" };
+  return {
+    admin, records, identity: vi.fn(), published: vi.fn(),
+    firestore: { getAll, collection: (name: string) => ({ doc: (id: string) => ref(`${name}/${id}`) }),
+      runTransaction: <T,>(fn: (tx: typeof transaction) => Promise<T>) => fn(transaction) },
+  };
+});
+
+vi.mock("@/lib/auth", () => ({ requireApproved: fixtures.identity }));
+vi.mock("@/lib/workbook-store", () => ({ publishedBudgetAndPayments: fixtures.published }));
+vi.mock("@/lib/firebase-admin", () => ({ firestore: fixtures.firestore }));
+
+const pin = "378424";
+const request = (body?: object, token?: string, projectId = "sample") => new Request(`http://local.test/api/funding?projectId=${projectId}`, {
+  method: body ? "POST" : "GET", ...(body ? { body: JSON.stringify(body) } : {}),
+  ...(token ? { headers: { "x-funding-unlock": token } } : {}),
+});
+const uncover = async (action: "setup" | "unlock" = "setup") => {
+  const response = await POST(request({ action, pin }));
+  expect(response.status).toBe(200);
+  return (await response.json()).token as string;
+};
+
+beforeEach(() => {
+  fixtures.records.clear();
+  fixtures.records.set("housePlannerProjects/sample", { currency: "CRC" });
+  fixtures.identity.mockResolvedValue(fixtures.admin);
+  fixtures.published.mockResolvedValue({
+    config: { currency: "CRC", paymentsModelVersion: 2 },
+    lines: [
+      { id: "a", objective: 100, quote: 140, paid: 50 },
+      { id: "b", objective: 80, quote: 0, paid: 5 },
+      { id: "c", objective: 0, quote: 20, paid: 30, outsideObjective: true },
+      { id: "d", objective: 0, quote: 0, paid: 0 },
+    ],
+    payments: [
+      { budgetLineId: "a", amount: 50 }, { budgetLineId: "missing", amount: 4.1 },
+      { amount: 5, currency: "USD" }, { amount: 200, deletedAt: true },
+    ],
+  });
+});
+afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); });
+
+describe("Funding endpoint", () => {
+  it("requires a direct approved project administrator and rejects mismatched projects", async () => {
+    for (const actor of [null, ...[
+      { role: "editor" }, { role: "viewer" }, { status: "rejected" }, { projectMembershipVerified: false },
+      { accessLinkId: "link" }, { isPersonal: true }, { anonymousLink: true },
+    ].map((fields) => ({ ...fixtures.admin, ...fields }))]) {
+      fixtures.identity.mockResolvedValueOnce(actor);
+      expect((await GET(request())).status).toBe(403);
+    }
+    expect((await POST(request({ action: "setup", pin }, undefined, "other"))).status).toBe(403);
+    expect(fixtures.records.size).toBe(1);
+    expect(fixtures.published).not.toHaveBeenCalled();
+  });
+
+  it("locks reads and writes, saves a source, and keeps totals free of duplicate or mixed-currency payments", async () => {
+    expect(await (await GET(request())).json()).toEqual({ configured: false });
+    const token = await uncover();
+    const locked = await GET(request());
+    expect(locked.headers.get("cache-control")).toContain("no-store");
+    expect(await locked.json()).toEqual({ configured: true });
+    expect(fixtures.published).not.toHaveBeenCalled();
+    const input = { action: "save", currency: "CRC", revision: 0, name: "Crédito de prueba", kind: "loan", committed: 250, received: 100 };
+    expect((await PATCH(request(input))).status).toBe(423);
+    expect((await PATCH(request({ ...input, received: 251 }, token))).status).toBe(400);
+    expect((await PATCH(request(input, token))).status).toBe(200);
+    expect(fixtures.records.get("housePlannerProjects/sample")?.currencyLocked).toBe(true);
+    expect((await PATCH(request({ ...input, name: "Cambio viejo" }, token))).status).toBe(409);
+    const response = await GET(request(undefined, token));
+    const view = await response.json();
+    expect(view.sources).toEqual([expect.objectContaining({ name: input.name })]);
+    expect(view.comparison).toEqual({
+      objective: 180, quoted: 140, spent: 89.1, estimate: 254.1, standalone: 4.1,
+      otherCurrency: { CRC: 0, USD: 5 }, withoutQuote: 2, unpriced: 1,
+    });
+    expect(fundingTotals(view.sources, view.comparison)).toEqual({ committed: 250, received: 100, pending: 150, cash: 10.9, coverage: -4.1 });
+    expect((await PATCH(request({ ...input, id: view.sources[0].id, revision: 1, received: 110 }, token))).status).toBe(200);
+    expect((await PATCH(request({ action: "remove", id: view.sources[0].id, revision: 2, currency: "CRC" }, token))).status).toBe(200);
+    expect((await (await GET(request(undefined, token))).json()).sources).toEqual([]);
+  });
+
+  it("binds unlocks to each account and invalidates expired or replaced PIN sessions", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const token = await uncover();
+    fixtures.identity.mockResolvedValue({ ...fixtures.admin, uid: "other-admin" });
+    expect((await GET(request(undefined, token))).status).toBe(423);
+    const otherToken = await uncover("unlock");
+    fixtures.identity.mockResolvedValue(fixtures.admin);
+    const changed = await POST(request({ action: "change_pin", pin: "845907" }, token));
+    expect(changed.status).toBe(200);
+    expect((await GET(request(undefined, token))).status).toBe(423);
+    fixtures.identity.mockResolvedValue({ ...fixtures.admin, uid: "other-admin" });
+    expect((await GET(request(undefined, otherToken))).status).toBe(423);
+    fixtures.identity.mockResolvedValue(fixtures.admin);
+    const replacement = (await changed.json()).token;
+    clock.mockReturnValue(now + 15 * 60_000 + 1);
+    expect((await GET(request(undefined, replacement))).status).toBe(423);
+  });
+
+  it("throttles repeated incorrect PINs across administrators and allows access after the cooldown", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    await uncover();
+    for (const status of [401, 401, 401, 401, 429]) {
+      expect((await POST(request({ action: "unlock", pin: "487264" }))).status).toBe(status);
+    }
+    fixtures.identity.mockResolvedValue({ ...fixtures.admin, uid: "other-admin" });
+    expect((await POST(request({ action: "unlock", pin }))).status).toBe(429);
+    clock.mockReturnValue(now + 15 * 60_000 + 1);
+    const token = await uncover("unlock");
+    expect((await POST(request({ action: "lock" }, token))).status).toBe(200);
+    expect((await GET(request(undefined, token))).status).toBe(423);
+  });
+});

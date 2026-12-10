@@ -97,10 +97,16 @@ async function databaseLines(projectId: string, fallback: BudgetLine[], planVers
   return fallback;
 }
 
-export async function budgetPayload(projectId: string) {
+export async function publishedBudgetAndPayments(projectId: string) {
   const { workbook, config, sourceBytes } = await loadOfficialWorkbook(projectId);
   const historicalLines = config.currencyEditable ? readBudgetLines(workbook) : await databaseLines(projectId, readBudgetLines(workbook), config.planVersion, config.actualsRevision);
-  const lines = applyExpensePaymentsToBudget(historicalLines, await getWorkbookPayments(projectId), { paymentsModelVersion: config.paymentsModelVersion, currency: config.currency });
+  const payments = await getWorkbookPayments(projectId);
+  const lines = applyExpensePaymentsToBudget(historicalLines, payments, { paymentsModelVersion: config.paymentsModelVersion, currency: config.currency });
+  return { workbook, config, sourceBytes, lines, payments };
+}
+
+export async function budgetPayload(projectId: string) {
+  const { workbook, config, sourceBytes, lines } = await publishedBudgetAndPayments(projectId);
   const purchases = await firestore.collection(PURCHASES).where("projectId", "==", projectId).get();
   const outsideObjective = summarizeOutsideObjectivePurchases(purchases.docs.map((item) => item.data()));
   const outsideLines = lines.filter((line) => line.outsideObjective);

@@ -76,7 +76,7 @@ test.beforeAll(async () => {
       const keys = ${JSON.stringify(WORKSPACE_TABS)};
       const permissions = Object.fromEntries(keys.map(key => [key, params.has('only') ? key === params.get('only') : key !== params.get('deny')]));
       const personal = params.has('personal') && !params.has('sessionProject');
-      const user = {name:'Navigation Tester',email:'navigation@example.test',projectId:params.get('sessionProject')||(personal?'personal-space':'sample-house'),projectName:'Sample',isPersonal:personal,role,permissions,folderAccess:{mode:'all',folderIds:[],allowUnfiled:true},canViewPlatformAnalytics:params.has('platformOwner')};
+      const user = {name:'Navigation Tester',email:'navigation@example.test',projectId:params.get('sessionProject')||(personal?'personal-space':'sample-house'),projectName:'Sample',isPersonal:personal,role,permissions,folderAccess:{mode:'all',folderIds:[],allowUnfiled:true},canViewPlatformAnalytics:params.has('platformOwner'),canAccessFunding:role==='admin'&&!personal};
       localStorage.setItem('house-planner-language','es');
       const destination = readWorkspaceDestination(location.href);
       createRoot(document.getElementById('root')).render(params.has('signedOut') || params.has('gateway')
@@ -270,6 +270,66 @@ for (const [section, label] of Object.entries(sections)) {
     expect(errors).toEqual([]);
   });
 }
+
+test("Funding unlocks with a PIN, compares a saved source, and relocks", async ({ page }) => {
+  await mockProject(page);
+  let configured = false;
+  let locked = true;
+  let sources: unknown[] = [];
+  let requests = 0;
+  const comparison = { objective: 500, quoted: 460, spent: 100, estimate: 480, standalone: 0, otherCurrency: { CRC: 0, USD: 0 }, withoutQuote: 1, unpriced: 0 };
+  await page.route("**/api/funding?*", async (route) => {
+    requests++;
+    const request = route.request();
+    expect(new URL(request.url()).searchParams.get("projectId")).toBe("sample-house");
+    const token = request.headers()["x-funding-unlock"];
+    if (request.method() === "GET" && !token) return route.fulfill({ json: { configured } });
+    if (request.method() === "GET") {
+      expect(token).toBe("example-unlock");
+      expect(locked).toBe(false);
+      return route.fulfill({ json: { sources, revision: sources.length, currency: "CRC", comparison } });
+    }
+    const body = request.postDataJSON();
+    if (body.action === "setup" || body.action === "unlock") {
+      expect(body.pin).toBe("378424");
+      configured = true;
+      locked = false;
+      return route.fulfill({ json: { token: "example-unlock", expiresAt: Date.now() + 900_000 } });
+    }
+    expect(token).toBe("example-unlock");
+    if (body.action === "lock") {
+      locked = true;
+      return route.fulfill({ json: { ok: true } });
+    }
+    expect(body).toMatchObject({ action: "save", currency: "CRC", committed: 400, received: 200, revision: 0 });
+    sources = [{ id: "funding-source", ...body }];
+    return route.fulfill({ json: { sources, revision: 1 } });
+  });
+  await page.goto(`${address}/projects/sample-house/overview`);
+  const item = page.locator(".sidebar nav").getByRole("button", { name: "Funding" });
+  await item.click();
+  await expect(page).toHaveURL(/\/projects\/sample-house\/funding/);
+  await expect(page.getByText("Fuentes de fondos")).toHaveCount(0);
+  await page.getByLabel("Nuevo PIN", { exact: true }).fill("378424");
+  await page.getByLabel("Confirmar PIN").fill("378424");
+  await page.getByRole("button", { name: "Guardar PIN" }).click();
+  await page.getByRole("button", { name: "Agregar fuente" }).click();
+  await page.getByLabel("Nombre de la fuente").fill("Ahorros de prueba");
+  await page.getByLabel("Monto comprometido").fill("400");
+  await page.getByLabel("Monto recibido").fill("200");
+  await page.getByRole("button", { name: "Guardar fuente" }).click();
+  await expect(page.getByText("Ahorros de prueba", { exact: true })).toBeVisible();
+  await expect(page.locator(".funding-metric").filter({ hasText: "Saldo de caja estimado" })).toContainText("100");
+  await expect(page.locator(".funding-metric").filter({ hasText: "Falta financiar" })).toContainText("80");
+  await page.getByRole("button", { name: "Bloquear", exact: true }).click();
+  await expect(page.getByText("Ahorros de prueba", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Desbloquear" })).toBeEnabled();
+  const priorRequests = requests;
+  await page.goto(`${address}/projects/sample-house/funding?role=viewer`);
+  await expect(page.getByText("No tienes acceso a esta sección", { exact: true })).toBeVisible();
+  await expect(item).toHaveCount(0);
+  expect(requests).toBe(priorRequests);
+});
 
 test("Inventory opens from the project menu and follows its own permission", async ({ page }) => {
   const calls = await mockProject(page, { apiFixtures: { "/api/inventory": { receipts: [] } } });
