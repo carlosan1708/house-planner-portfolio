@@ -38,6 +38,7 @@ export async function POST(request: Request) {
   try { activityId = await firestore.runTransaction(async (transaction) => {
     const configRef = firestore.collection(CONFIG).doc(projectConfigDoc(actor.projectId));
     const latest = await transaction.get(configRef);
+    if (latest.data()?.driveBudgetMode === true) throw new Error("Restaurá la versión del presupuesto en Google Sheets.");
     if (Number(latest.data()?.workbookPlanVersion || 1) !== config.planVersion) throw new Error("Official plan changed during rollback");
     await paymentChange.validate(transaction);
     const activity = await appendActivity(transaction, actor, {

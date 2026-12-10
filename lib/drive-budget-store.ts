@@ -5,7 +5,7 @@ import { paymentLedgerState } from "./expense-ledger";
 import { firestore, projectBucket } from "./firebase-admin";
 import { geminiConfigured } from "./gemini";
 import { googleBudgetRef } from "./google-budget";
-import { connectedGoogle, googleFileState, readStableGoogleWorkbook, serviceGoogle, XLSX_MIME } from "./google-sheets";
+import { connectedGoogle, readStableGoogleWorkbook, serviceGoogle, XLSX_MIME } from "./google-sheets";
 import { listInventoryReceiptRecords } from "./inventory-store";
 import { inferInventoryBudgetLine, receiptBudgetLinks } from "./inventory-budget";
 import { generateForTask } from "./model-router";
@@ -22,7 +22,7 @@ const newCandidateMs = 20 * 60_000;
 const sourceChanged = "La hoja cambió después del análisis. Volvé a analizarla antes de aplicar.";
 
 type Candidate = { id: string; fileId: string; version: string; sourceHash: string; planVersion: number; currency: string; analyzedAt: string; items: DriveBudgetItem[] };
-export type DriveBudgetView = { fileUrl: string; analyzedAt: string | null; revision: string | null; changed: boolean | null; sourceUnavailable?: boolean; items: DriveBudgetAnalysis["items"] };
+export type DriveBudgetView = { fileUrl: string; analyzedAt: string | null; revision: string | null; sourceUnavailable?: boolean; items: DriveBudgetAnalysis["items"] };
 
 async function googleClient(projectId: string, link: FirebaseFirestore.DocumentData) {
   return link.authMode === "service_account" ? serviceGoogle() : connectedGoogle(projectId, String(link.ownerUid));
@@ -37,21 +37,17 @@ async function readAnalysisSource(client: Awaited<ReturnType<typeof googleClient
   return { rows, input, version: state.version, sourceHash: createHash("sha256").update(input).digest("hex") };
 }
 
-export async function driveBudgetView(projectId: string, checkVersion: boolean): Promise<DriveBudgetView> {
+export async function driveBudgetView(projectId: string): Promise<DriveBudgetView> {
   const [config, linkSnapshot] = await Promise.all([configRef(projectId).get(), googleBudgetRef(projectId).get()]);
   const applied = config.data()?.driveBudgetApplied as { id: string; fileId: string; version: string; analyzedAt: string } | undefined;
   const link = linkSnapshot.data();
   const fileId = typeof link?.fileId === "string" && /^[\w-]+$/.test(link.fileId) ? link.fileId : "";
-  const result: DriveBudgetView = { fileUrl: fileId ? `https://docs.google.com/spreadsheets/d/${fileId}/edit` : "", analyzedAt: applied?.analyzedAt ?? null, revision: applied?.version ?? null, changed: null, items: {} };
+  const result: DriveBudgetView = { fileUrl: fileId ? `https://docs.google.com/spreadsheets/d/${fileId}/edit` : "", analyzedAt: applied?.analyzedAt ?? null, revision: applied?.version ?? null, items: {} };
   if (applied && projectBucket) {
     try {
       const [bytes] = await projectBucket.file(`${path(projectId, applied.id)}.applied.json`).download();
       result.items = (JSON.parse(bytes.toString("utf8")) as DriveBudgetAnalysis).items;
     } catch { result.sourceUnavailable = true; }
-  }
-  if (checkVersion && fileId && link) {
-    try { result.changed = !applied || applied.fileId !== fileId || (await googleFileState(await googleClient(projectId, link), fileId)).version !== applied.version; }
-    catch { result.changed = null; }
   }
   return result;
 }
@@ -65,7 +61,7 @@ async function readCandidate(projectId: string, id: string): Promise<Candidate> 
 }
 
 async function context(projectId: string, candidate: Candidate) {
-  const official = await loadOfficialWorkbook(projectId, { skipGoogleSync: true });
+  const official = await loadOfficialWorkbook(projectId);
   if (official.config.planVersion !== candidate.planVersion || official.config.currency !== candidate.currency) throw new Error("El presupuesto cambió mientras se analizaba. Volvé a analizar la hoja.");
   const [payments, purchases, inventory] = await Promise.all([
     getWorkbookPayments(projectId),
@@ -110,7 +106,7 @@ const modelResponse = {
 
 export async function analyzeDriveBudget(projectId: string, signal: AbortSignal) {
   if (!projectBucket || !geminiConfigured()) throw new Error("El análisis de presupuesto con IA no está disponible en este entorno.");
-  const official = await loadOfficialWorkbook(projectId, { skipGoogleSync: true });
+  const official = await loadOfficialWorkbook(projectId);
   const linkRef = googleBudgetRef(projectId);
   const id = randomUUID();
   const link = await firestore.runTransaction(async (tx) => {

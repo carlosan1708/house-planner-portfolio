@@ -17,7 +17,7 @@ const iso = (value: unknown) => value && typeof value === "object" && "toDate" i
   : "";
 
 async function expensePayload(projectId: string) {
-  const [budget, storedLinks, folders] = await Promise.all([budgetPayload(projectId, { skipGoogleSync: true }), getExpenseAttachmentLinks(projectId), listProjectFolders(projectId)]);
+  const [budget, storedLinks, folders] = await Promise.all([budgetPayload(projectId), getExpenseAttachmentLinks(projectId), listProjectFolders(projectId)]);
   const invoiceFolder = findExpenseInvoiceFolder(folders);
   const documentIds = [...new Set(storedLinks.filter((link) => !link.deletedAt).map((link) => link.documentId))];
   const snapshots = documentIds.length
@@ -71,7 +71,7 @@ export async function POST(request: Request) {
   const receiptDocumentId = String(body.receiptDocumentId || "");
   if (!budgetLineId || !receiptDocumentId) return NextResponse.json({ error: "A paid budget line and receipt are required" }, { status: 400 });
   const currency = await lockProjectCurrency(actor.projectId);
-  const budget = await budgetPayload(actor.projectId, { skipGoogleSync: true });
+  const budget = await budgetPayload(actor.projectId);
   const line = budget.lines.find((item) => item.id === budgetLineId && item.paid > 0);
   if (!line) return NextResponse.json({ error: "This line has no paid price in the workbook" }, { status: 400 });
   const receipt = await firestore.collection(DOCUMENTS).doc(receiptDocumentId).get();

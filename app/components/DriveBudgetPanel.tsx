@@ -57,7 +57,7 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
     } catch (error) {
       setMessage(error instanceof Error ? error.message : es ? "No se pudo completar el análisis." : "The analysis could not be completed.");
     } finally {
-      if (action === "analyze") await onChanged().catch(() => false);
+      if (action === "analyze" && !active) await onChanged().catch(() => false);
       setWorking("");
     }
   }
@@ -65,8 +65,6 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
   return <section className="google-editing-panel drive-budget-panel" aria-label={es ? "Análisis de Google Sheets" : "Google Sheets analysis"}>
     <div><b>{es ? "Presupuesto en Google Sheets" : "Budget in Google Sheets"}</b>
       {active && <p>{view?.analyzedAt ? `${es ? "Último análisis" : "Last analysis"} · ${new Intl.DateTimeFormat(es ? "es-CR" : "en-US", { dateStyle: "medium", timeStyle: "short" }).format(new Date(view.analyzedAt))} · ${es ? "Revisión" : "Revision"} ${view.revision}` : es ? "El proyecto conserva la versión anterior hasta que se aplique el primer análisis." : "The project keeps the previous budget until its first analysis is applied."}</p>}
-      {view?.changed === true && view.analyzedAt && <p role="status">{es ? "La hoja cambió desde el último análisis." : "The spreadsheet has changed since its last analysis."}</p>}
-      {view?.changed === null && view.analyzedAt && <p>{es ? "No se pudo verificar si la hoja cambió." : "The current spreadsheet revision could not be verified."}</p>}
     </div>
     {message && <p role="alert">{message}</p>}
     <div className="budget-actions">

@@ -55,30 +55,15 @@ async function click(target: HTMLElement) { await act(async () => target.click()
 async function settle(pending: ReturnType<typeof deferred<Response>>, response: Response) { await act(async () => pending.resolve(response)); }
 
 describe("budget action feedback", () => {
-  it("shows synchronization progress and disables category actions until the current budget arrives", async () => {
-    const canonical = deferred<Response>();
-    let openingCount = 0;
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input) === "/api/budget") return new Headers(init?.headers).get("x-house-planner-budget-source") === "stored"
-        ? json({ ...budget, googleSyncPending: true, editingAllowed: false })
-        : canonical.promise;
-      openingCount++;
-      throw new Error(`Unexpected request: ${input}`);
-    }));
+  it("shows the initial load until the published budget arrives", async () => {
+    const pending = deferred<Response>();
+    const api = vi.fn(() => pending.promise);
+    vi.stubGlobal("fetch", api);
     await renderWorkspace({}, false);
-    await vi.waitFor(() => expect(container.querySelector(".budget-metrics")).not.toBeNull());
-    expect(statusText()).toContain("Actualizando desde Google…");
-    expect(button("Editar presupuesto").disabled).toBe(true);
-    expect(categoryButton().disabled).toBe(true);
-    expect([...container.querySelectorAll<HTMLButtonElement>(".chart-legend button")].every((control) => control.disabled)).toBe(true);
-    const segment = container.querySelector('.donut-segment[role="button"]')!;
-    expect(segment.getAttribute("aria-disabled")).toBe("true");
-    act(() => {
-      segment.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      segment.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
-    expect(openingCount).toBe(0);
-    await settle(canonical, json(budget));
+    await vi.waitFor(() => expect(api).toHaveBeenCalledOnce());
+    expect(statusText()).toContain("Cargando presupuesto…");
+    expect(container.querySelector(".budget-metrics")).toBeNull();
+    await settle(pending, json(budget));
     expect(button("Editar presupuesto").disabled).toBe(false);
     expect(categoryButton().disabled).toBe(false);
     expect(statusText()).not.toContain("Actualizando desde Google…");
