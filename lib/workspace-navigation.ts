@@ -1,9 +1,9 @@
 import { WORKSPACE_TABS, type WorkspaceTab } from "./project";
 
-export const WORKSPACE_SECTIONS = [...WORKSPACE_TABS, "furniture", "access", "analytics"] as const;
+export const WORKSPACE_SECTIONS = [...WORKSPACE_TABS, "furniture", "access", "analytics", "funding"] as const;
 export type WorkspaceSection = (typeof WORKSPACE_SECTIONS)[number];
 
-export function workspacePermissionTab(section: Exclude<WorkspaceSection, "access" | "analytics">): WorkspaceTab {
+export function workspacePermissionTab(section: Exclude<WorkspaceSection, "access" | "analytics" | "funding">): WorkspaceTab {
   if (section === "furniture") return "distribution";
   return section;
 }

@@ -10,7 +10,7 @@ import { buildWorkspacePath, parseWorkspaceRoute, readWorkspaceDestination, type
 
 import type { MemberPermissions } from "@/lib/project";
 type FolderAccess = { mode: "all" | "selected"; folderIds: string[]; allowUnfiled: boolean };
-type User = { name: string; email: string; projectId: string; projectName: string; projectCurrency?: "CRC" | "USD"; isPersonal: boolean; role: "admin" | "editor" | "viewer"; status: "pending" | "approved" | "rejected"; permissions: MemberPermissions; folderAccess: FolderAccess; readOnlyLink?: boolean; anonymousLink?: boolean; linkDefaultLanguage?: Language; canViewPlatformAnalytics?: boolean };
+type User = { name: string; email: string; projectId: string; projectName: string; projectCurrency?: "CRC" | "USD"; isPersonal: boolean; role: "admin" | "editor" | "viewer"; status: "pending" | "approved" | "rejected"; permissions: MemberPermissions; folderAccess: FolderAccess; readOnlyLink?: boolean; anonymousLink?: boolean; linkDefaultLanguage?: Language; canViewPlatformAnalytics?: boolean; canAccessFunding?: boolean };
 type Language = "es" | "en";
 type AuthMode = "login" | "signup";
 type View = "landing" | "credentials" | "demo" | "project";
@@ -260,5 +260,5 @@ export default function AuthGateway({ initialUser, initialMode, initialInvite, i
   }
 
   if (!initialUser) return null;
-  return <HousePlanner key={`real:${initialUser.projectId}`} mode="real" initialDestination={initialDestination} initialLanguage={initialLanguage || initialUser.linkDefaultLanguage} user={{ name: initialUser.name, email: initialUser.email, projectId: initialUser.projectId, projectName: initialUser.projectName, projectCurrency: initialUser.projectCurrency, isPersonal: initialUser.isPersonal, role: initialUser.role, permissions: initialUser.permissions, folderAccess: initialUser.folderAccess, readOnlyLink: initialUser.readOnlyLink, anonymousLink: initialUser.anonymousLink, canViewPlatformAnalytics: initialUser.canViewPlatformAnalytics === true }} onSwitchMode={openDemo} onSignOut={logout} />;
+  return <HousePlanner key={`real:${initialUser.projectId}`} mode="real" initialDestination={initialDestination} initialLanguage={initialLanguage || initialUser.linkDefaultLanguage} user={{ name: initialUser.name, email: initialUser.email, projectId: initialUser.projectId, projectName: initialUser.projectName, projectCurrency: initialUser.projectCurrency, isPersonal: initialUser.isPersonal, role: initialUser.role, permissions: initialUser.permissions, folderAccess: initialUser.folderAccess, readOnlyLink: initialUser.readOnlyLink, anonymousLink: initialUser.anonymousLink, canViewPlatformAnalytics: initialUser.canViewPlatformAnalytics === true, canAccessFunding: initialUser.canAccessFunding === true }} onSwitchMode={openDemo} onSignOut={logout} />;
 }
