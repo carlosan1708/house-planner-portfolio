@@ -69,7 +69,9 @@ export async function prepareWorkbookPaymentChange(projectId: string, baselineWo
     return { paymentsModelVersion: 1 as const, revision: expected.paymentLedgerRevision,
       validate: async (transaction: FirebaseFirestore.Transaction) => {
         await validateProjectCurrency(transaction, projectId, currency);
-        const current = paymentLedgerState((await transaction.get(configRef)).data());
+        const config = (await transaction.get(configRef)).data();
+        if (config?.driveBudgetMode === true) throw new PaymentLedgerConflict("Editá el presupuesto del proyecto en Google Sheets.");
+        const current = paymentLedgerState(config);
         if (!sameSource(current, expected)) throw new PaymentLedgerConflict();
       }, write: (transaction: FirebaseFirestore.Transaction) => { void transaction; },
     };
@@ -105,7 +107,9 @@ export async function prepareWorkbookPaymentChange(projectId: string, baselineWo
   return { paymentsModelVersion: 2 as const, revision: expected.paymentLedgerRevision,
     validate: async (transaction: FirebaseFirestore.Transaction) => {
       await validateProjectCurrency(transaction, projectId, currency);
-      if (!sameSource(paymentLedgerState((await transaction.get(configRef)).data()), expected)) throw new PaymentLedgerConflict();
+      const config = (await transaction.get(configRef)).data();
+      if (config?.driveBudgetMode === true) throw new PaymentLedgerConflict("Editá el presupuesto del proyecto en Google Sheets.");
+      if (!sameSource(paymentLedgerState(config), expected)) throw new PaymentLedgerConflict();
       for (const payment of imports) if ((await transaction.get(firestore.collection(EXPENSE_PAYMENTS).doc(payment.id))).exists) throw new PaymentLedgerConflict("La importación ya fue registrada. Actualizá el presupuesto.");
     },
     write: (transaction: FirebaseFirestore.Transaction) => {

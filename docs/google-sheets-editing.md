@@ -2,6 +2,20 @@
 
 Cada proyecto tiene un solo archivo de Google Sheets dentro de una carpeta `House Planner · <proyecto>` en el Drive del propietario. Todas las categorías se consultan como vistas del mismo presupuesto en la aplicación. No se crean archivos por categoría o borrador.
 
+## Edición en Drive y análisis manual
+
+En un proyecto con una hoja vinculada, un administrador puede activar este modo con **Analizar con IA**. A partir de ese momento, el plan se edita en Google Sheets. House Planner usa el último presupuesto aplicado y lee la revisión de Drive para avisar si la hoja cambió. Abrir el panel, reenfocar la pestaña y registrar pagos no invocan el modelo.
+
+- Cada partida necesita un nombre y un **Sí** o **No** explícito en **Fuera de objetivo**. El nombre de la pestaña, la posición de las columnas, la categoría y las filas de apoyo pueden variar. Objetivo y cotización son opcionales, y deben corresponder a celdas numéricas en la moneda del proyecto. El panel muestra **Sin dato** en los indicadores que dependen de importes ausentes.
+- El análisis identifica las partidas y cita sus celdas, sin usar los pagos ni los subtotales de la hoja como importes del plan. El administrador revisa las coincidencias y confirma el resultado. Antes de aplicar, la app verifica la revisión de Drive y el contenido que leyó el modelo. Si cualquiera cambió, se conserva el presupuesto aplicado y se solicita un nuevo análisis.
+- **Pagos**, **Productos** y **Líneas de la hoja** se despliegan por partida. Los dos primeros siguen los permisos de Gastos e Inventario. Las filas de la hoja muestran pestaña y rango del último análisis aplicado.
+- Conciliar una partida conserva su identidad y sus vínculos. Retirar una partida conserva los registros en Gastos e Inventario. Los importes históricos que todavía existen únicamente en el libro requieren conservar el vínculo en la propuesta.
+- Se admiten hasta 250 partidas, 3500 filas con datos y un archivo de 5 MB. El sistema conserva el presupuesto aplicado si una hoja excede estos límites o el análisis queda incompleto.
+
+## Sincronización anterior
+
+Los proyectos que siguen con el flujo anterior conservan los siguientes comportamientos hasta que su administrador active el análisis manual.
+
 - Los proyectos con acceso administrado usan una cuenta de servicio: sus usuarios no necesitan conectar Google para guardar. El archivo permanece privado y su propietario es una cuenta personal. El enlace se conserva al guardar, cargar XLSX o restaurar versiones. La conexión OAuth original sigue disponible para proyectos aún no migrados y para crear archivos en el Drive de un propietario.
 - **Guardar** en la edición básica aplica los cambios y sincroniza la hoja. El guardado automático mantiene un borrador recuperable hasta pulsar Guardar. Los colaboradores conservan el flujo de aprobación por el propietario.
 - Al volver desde Google al panel se consulta la hoja. **Actualizar desde Google** también refresca los importes de **Pagado** y el historial dentro del editor, incluidos los importes eliminados que pasan a cero. Conserva los cambios del borrador abierto, sin reemplazarlo ni cambiar su versión base. Si falla la lectura posterior, **Actualizar presupuesto** reintenta solo esa consulta, sin repetir la sincronización. Si Google cambió la base, se debe reabrir el presupuesto actual desde el panel antes de publicar; el borrador anterior sigue guardado.

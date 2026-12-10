@@ -61,15 +61,18 @@ async function runGoogleBudgetSync(projectId: string, provisionUid?: string, use
   const ref = googleBudgetRef(projectId);
   const initial = (await ref.get()).data();
   if (!initial?.fileId && !provisionUid) { await flushPaymentProjection(projectId); return null; }
+  const configRef = firestore.collection(CONFIG).doc(projectConfigDoc(projectId));
   const operation = randomUUID();
-  await firestore.runTransaction(async (tx) => {
+  const acquired = await firestore.runTransaction(async (tx) => {
     const current = (await tx.get(ref)).data();
+    if ((await tx.get(configRef)).data()?.driveBudgetMode === true) return false;
     if (Number(current?.leaseExpires) > Date.now()) throw new Error("La hoja se está sincronizando. Inténtalo de nuevo en unos segundos.");
     tx.set(ref, { lease: operation, leaseExpires: Date.now() + 600_000 }, { merge: true });
+    return true;
   });
+  if (acquired === false) { await flushPaymentProjection(projectId); return initial?.fileId ? { fileId: initial.fileId, folderId: initial.folderId || "" } : null; }
   try {
     const link = (await ref.get()).data()!;
-    const configRef = firestore.collection(CONFIG).doc(projectConfigDoc(projectId));
     const config = (await configRef.get()).data() || {};
     const currency = await readProjectCurrency(projectId);
     let key = String(config.workbookObjectKey || "");

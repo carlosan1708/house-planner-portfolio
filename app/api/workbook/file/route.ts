@@ -51,6 +51,7 @@ export async function POST(request: Request) {
   let before: Awaited<ReturnType<typeof workbookConfig>>;
   try { before = await workbookConfig(actor.projectId); }
   catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Sincronización pendiente" }, { status: 409 }); }
+  if (before.driveBudgetMode) return NextResponse.json({ error: "Editá el presupuesto del proyecto en Google Sheets." }, { status: 409 });
   const form = await request.formData();
   const file = form.get("file");
   if (!(file instanceof File) || !/\.xlsx$/i.test(file.name)) return NextResponse.json({ error: "An .xlsx file is required" }, { status: 400 });
@@ -107,6 +108,7 @@ export async function POST(request: Request) {
   try {
     activityId = await firestore.runTransaction(async (transaction) => {
       const current = await transaction.get(configRef); const planVersion = Number(current.data()?.workbookPlanVersion || 1) + 1; const actualsRevision = Number(current.data()?.workbookActualsRevision || 0);
+      if (current.data()?.driveBudgetMode === true) throw new Error("Editá el presupuesto del proyecto en Google Sheets.");
       if (current.data()?.workbookObjectKey !== before.objectKey) throw new Error("El presupuesto cambió durante la carga. Inténtalo de nuevo.");
       await paymentChange?.validate(transaction);
       const activity = await appendActivity(transaction, actor, {

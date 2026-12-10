@@ -28,7 +28,7 @@ const EXPENSE_TABS = ["pending", "documents", "payments", "paid"] as const;
 type Tab = (typeof EXPENSE_TABS)[number];
 type PaidStatusFilter = "all" | "needs-detail" | "complete" | "with-files" | "without-files";
 type PaidLine = { id: string; label: string; chapter: string; supplier: string; paid: number; workbookPaid?: number };
-type PaidPayload = { expenses: ExpenseRecord[]; budgetLines: BudgetLine[]; summary: { total: number }; currency?: "CRC" | "USD" };
+type PaidPayload = { expenses: ExpenseRecord[]; budgetLines: BudgetLine[]; summary: { total: number }; currency?: "CRC" | "USD"; driveBudgetMode?: boolean };
 type PurchasePayload = { purchases: PurchaseRecord[] };
 type InventoryPurchasePayload = { purchases: Omit<PurchaseRecord, "documentCount" | "reference">[]; budgetLines: InventoryBudgetLine[] };
 type DocumentPayload = { documents: ExpenseDocumentRecord[]; purchases: Array<{ id: string; title: string; budgetLineId: string | null }> };
@@ -378,6 +378,8 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
   }, [linkAction, isOwner, scopedLine, lineFilter, paid, paymentContext, inventoryView, mode, paymentCurrency, paymentData.payments, paymentsModelVersion]);
 
   const paidLines: PaidLine[] = mode === "demo" ? [projectDemoExpense(demoLine, language)] : (paid?.budgetLines || []).map((line) => ({ id: line.id, label: line.item, chapter: line.chapter, supplier: line.supplier, paid: line.paid, workbookPaid: line.workbookPaid }));
+  const activeBudgetIds = new Set(paidLines.map((line) => line.id));
+  const removedBudgetItem = (payment: ExpensePaymentRecord) => Boolean(paid?.driveBudgetMode && payment.budgetLineId && !activeBudgetIds.has(payment.budgetLineId));
   const purchaseMap = useMemo(() => new Map(purchaseData.purchases.map((item) => [item.id, item])), [purchaseData.purchases]);
   const paymentsByReceipt = useMemo(() => {
     const result = new Map<string, ExpensePaymentRecord[]>();
@@ -462,7 +464,7 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
     newPaymentReceiptIds.current = [];
     setPaymentFields([]); setPaymentFiles([]); setError(""); setSuccess(""); setReceiptToLink(null);
     const newLineId = lineId || purchase?.budgetLineId || "";
-    setPaymentDraft(item ? paymentFromRecord(item) : {
+    setPaymentDraft(item ? paymentFromRecord(removedBudgetItem(item) ? { ...item, budgetLineId: null } : item) : {
       ...paymentBlank(newLineId, paymentCurrency), accountingMode: initialPaymentAccounting(mode, newLineId, paid?.budgetLines || [], paymentData.payments, paymentsModelVersion), documentIds: receiptId ? [receiptId] : [], purchaseId: purchase?.id || "", payee: purchase?.vendor || "",
       paymentKind: settle ? "settlement" : "partial",
       amount: settle && purchase ? String(purchaseBalance(purchase) ?? "") : receiptId ? suggestedReceiptAmount([receiptId], documentData.documents, paymentsByReceipt, paymentCurrency) : "",
@@ -837,10 +839,10 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
     }) : <div className="expense-empty"><b>{tx(language, "No documents found", "No se encontraron comprobantes")}</b><p>{tx(language, "Invoices and payroll evidence can exist without a purchase.", "Facturas y planillas pueden existir sin una compra.")}</p></div>}</section>}
 
     {tab === "payments" && <section className="payment-ledger" aria-label={tx(language, "Payment history", "Historial de pagos")}>
-      <p className="payment-unassigned-total">{tx(language, "Unassigned payments", "Pagos sin asignar")}: <strong>{cash(paymentData.payments.filter((item) => (paymentsModelVersion === 2 || item.accountingMode === "ledger") && !item.budgetLineId).reduce((sum, item) => sum + item.amount, 0), paymentCurrency, language)}</strong> · {tx(language, "Not included in a budget line until assigned.", "Se incluyen en una partida cuando los asignés.")}</p>
+      <p className="payment-unassigned-total">{tx(language, "Unassigned payments", "Pagos sin asignar")}: <strong>{cash(paymentData.payments.filter((item) => (paymentsModelVersion === 2 || item.accountingMode === "ledger") && (!item.budgetLineId || removedBudgetItem(item))).reduce((sum, item) => sum + item.amount, 0), paymentCurrency, language)}</strong> · {tx(language, "Not included in a budget line until assigned.", "Se incluyen en una partida cuando los asignés.")}</p>
       <div className="section-heading"><div><h3>{tx(language, "Payments and receipts", "Pagos y comprobantes")}</h3><p>{tx(language, "A payment may have several receipts and no budget line.", "Un pago puede tener varios comprobantes y quedar sin partida.")}</p></div><input type="search" aria-label={tx(language, "Search payments", "Buscar pagos")} value={query} onChange={(event) => setQuery(event.target.value)} /></div>
       {!visiblePayments.length && <div className="expense-empty"><b>{tx(language, "No payments found", "No se encontraron pagos")}</b><p>{tx(language, "Record an installment or a balance payment when money is paid.", "Registrá un abono o una liquidación cuando hagás el pago.")}</p></div>}
-      {visiblePayments.map((item) => <PaymentHistoryCard key={item.id} payment={item} language={language} currency={paymentCurrency} unifiedPayments={paymentsModelVersion === 2} documents={documentData.documents} isOwner={isOwner} busy={busy} onSelect={() => setSelectedPaymentId(item.id)} onEdit={() => editPayment("", item)} onDelete={() => void remove("payment", item.id, item.payee)} />)}
+      {visiblePayments.map((item) => <PaymentHistoryCard key={item.id} payment={item} removedBudgetItem={removedBudgetItem(item)} language={language} currency={paymentCurrency} unifiedPayments={paymentsModelVersion === 2} documents={documentData.documents} isOwner={isOwner} busy={busy} onSelect={() => setSelectedPaymentId(item.id)} onEdit={() => editPayment("", item)} onDelete={() => void remove("payment", item.id, item.payee)} />)}
     </section>}
     {tab === "paid" && <section className="paid-ledger">
       <div className="section-heading"><div><h3>{tx(language, "Paid budget lines", "Partidas pagadas")}</h3><p>{tx(language, "Open a budget line only when you need its payments or attachments.", "Abrí una partida solo cuando necesités ver sus pagos o adjuntos.")}</p></div></div>
@@ -867,9 +869,10 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
   </div>;
 }
 
-function PaymentHistoryCard({ payment, language, currency, unifiedPayments, documents, isOwner, busy, onSelect, onEdit, onDelete }: {
+function PaymentHistoryCard({ payment, language, currency, unifiedPayments, documents, isOwner, busy, onSelect, onEdit, onDelete, removedBudgetItem }: {
   payment: ExpensePaymentRecord; language: Language; currency: "CRC" | "USD"; unifiedPayments: boolean;
   documents: ExpenseDocumentRecord[]; isOwner: boolean; busy: boolean;
+  removedBudgetItem?: boolean;
   onSelect: () => void; onEdit: () => void; onDelete: () => void;
 }) {
   const title = paymentRecordTitle(payment, language, payment.budgetLineLabel || undefined);
@@ -879,6 +882,7 @@ function PaymentHistoryCard({ payment, language, currency, unifiedPayments, docu
       <small>{payment.paymentDate || tx(language, "No date", "Sin fecha")}</small>
       <button type="button" className="payment-history-concept" aria-label={tx(language, `View payment ${title}`, `Ver pago ${title}`)} onClick={onSelect}>{title}<span aria-hidden="true"> ›</span></button>
       <span>{payment.budgetLineLabel || tx(language, "Unassigned", "Sin asignar")}{payment.purchaseTitle ? ` · ${payment.purchaseTitle}` : ""}</span>
+      {removedBudgetItem && <small>{tx(language, "Previous budget item removed · pending assignment", "Partida anterior retirada · pendiente de reasignar")}</small>}
       <small>{unifiedPayments || payment.accountingMode === "ledger" ? paymentRecordKind(payment, language) : tx(language, "Excel history detail · already included", "Detalle histórico de Excel · ya incluido")}</small>
       {payment.reference && payment.reference !== title && <span>{payment.reference}</span>}
       {payment.notes && <p>{payment.notes}</p>}

@@ -1,7 +1,7 @@
 import type { GenerateContentParameters } from "@google/genai";
 import { assistantModel, geminiClient } from "./gemini";
 
-export type ModelTask = "assistant" | "receipt" | "documentRanking" | "quoteAnalysis" | "quoteWeb" | "planAnalysis" | "planImage";
+export type ModelTask = "assistant" | "receipt" | "documentRanking" | "quoteAnalysis" | "quoteWeb" | "planAnalysis" | "planImage" | "budgetAnalysis";
 export const PRO_IMAGE = "gemini-3-pro-image";
 export const QUICK_IMAGE = "gemini-nano-banana-2.1";
 type Route = { model: string; reason: string; maxReferences?: number; fallback?: string };

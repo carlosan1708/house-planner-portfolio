@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 
 type Connection = { configured: boolean; managed?: boolean; connected: boolean; canCreate: boolean; url: string; folderUrl: string; error?: string };
-export default function GoogleSheetsEditing({ language, busy = false, onSynced, onWorkingChange }: { language: "en" | "es"; busy?: boolean; onSynced?: () => void | Promise<void>; onWorkingChange?: (working: boolean) => void }) {
+export default function GoogleSheetsEditing({ language, busy = false, onSynced, onWorkingChange, onConnectionUrl }: { language: "en" | "es"; busy?: boolean; onSynced?: () => void | Promise<void>; onWorkingChange?: (working: boolean) => void; onConnectionUrl?: (url: string) => void }) {
   const [connection, setConnection] = useState<Connection | null>(null);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
@@ -11,17 +11,18 @@ export default function GoogleSheetsEditing({ language, busy = false, onSynced, 
     let active = true;
     const refresh = () => { void fetch("/api/google-sheets", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error("Connection unavailable");
-      const result = await response.json(); if (active) setConnection(result);
+      const result = await response.json(); if (active) { setConnection(result); onConnectionUrl?.(result.url || ""); }
     }).catch(() => { if (active) setError(es ? "No se pudo consultar la conexión." : "Could not check the connection."); }); };
     refresh(); window.addEventListener("focus", refresh);
     return () => { active = false; window.removeEventListener("focus", refresh); };
-  }, [es]);
+  }, [es, onConnectionUrl]);
   async function synchronize(useGoogle = false) {
     if (useGoogle && !window.confirm(es ? "¿Usar la versión de Google como presupuesto actual? Los cambios del proyecto quedan en el historial. Descarga ambas versiones primero si necesitas conciliarlas." : "Use Google's version as the current budget? Project changes remain in history. Download both versions first if you need to merge them.")) return;
     setWorking(true); onWorkingChange?.(true); setError("");
     try {
       const response = await fetch("/api/google-sheets", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: useGoogle ? "use-google" : connection?.url ? "sync" : "ensure" }) });
       const result = await response.json(); if (!response.ok) throw new Error(result.error);
+      onConnectionUrl?.(result.url || "");
       setConnection((previous) => previous ? { ...previous, ...result, error: "" } : previous); await onSynced?.();
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Google unavailable"); }
     finally { setWorking(false); onWorkingChange?.(false); }
