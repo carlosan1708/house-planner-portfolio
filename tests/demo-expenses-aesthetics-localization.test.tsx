@@ -119,7 +119,7 @@ describe("demo expense and aesthetics language projection", () => {
     const amount = dialog.querySelector<HTMLInputElement>('input[name="expense-payment-crc-amount"]')!;
     expect(dialog.querySelector(".payment-amount-field b")?.textContent).toBe("CRC");
     expect(dialog.querySelector(".payment-amount-input span")?.textContent).toBe("₡");
-    expect(amount.inputMode).toBe("numeric"); expect(amount.placeholder).toBe("e.g. 200000");
+    expect(amount.inputMode).toBe("decimal"); expect(amount.placeholder).toBe("e.g. 200000.50");
     const picker = [...dialog.querySelectorAll("select")].find((item) => [...item.options].some((option) => option.value === purchase.id))!;
     expect([...picker.options].map((option) => option.value)).toEqual(["", purchase.id]);
     await choose(picker, purchase.id);
