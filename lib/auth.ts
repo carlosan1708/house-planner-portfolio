@@ -4,6 +4,7 @@ import { ACTIVE_PROJECT_COOKIE, LEGACY_PROJECT_ID, LEGACY_PROJECT_NAME, MemberRe
 import { isUsageOwner } from "./usage";
 import { resolveMembershipAccess, resolvePublicAccessLink } from "./access-links";
 import { projectCurrency } from "./currency";
+import { canAccessFunding } from "./project";
 
 /** Link acceptance can restore the signed-in account without trusting guest identity. */
 export async function getSessionAccountIdentity(): Promise<Pick<MemberRecord, "uid" | "email" | "name"> | null> {
@@ -96,5 +97,5 @@ export function canAccessFolder(member: MemberRecord, folderId: string | null | 
 
 export function publicMember(member: MemberRecord | null) {
   if (!member) return null;
-  return { name: member.name, email: member.email, projectId: member.projectId, projectName: member.projectName, projectCurrency: projectCurrency(member.projectCurrency), isPersonal: member.isPersonal, role: member.role, status: member.status, permissions: member.permissions, folderAccess: member.folderAccess, readOnlyLink: Boolean(member.accessLinkId), anonymousLink: member.anonymousLink === true, ...(member.linkDefaultLanguage ? { linkDefaultLanguage: member.linkDefaultLanguage } : {}), canViewPlatformAnalytics: member.status === "approved" && !member.anonymousLink && isUsageOwner(member.email, process.env.HOUSE_PLANNER_ADMIN_EMAIL) };
+  return { name: member.name, email: member.email, projectId: member.projectId, projectName: member.projectName, projectCurrency: projectCurrency(member.projectCurrency), isPersonal: member.isPersonal, role: member.role, status: member.status, permissions: member.permissions, folderAccess: member.folderAccess, readOnlyLink: Boolean(member.accessLinkId), anonymousLink: member.anonymousLink === true, ...(member.linkDefaultLanguage ? { linkDefaultLanguage: member.linkDefaultLanguage } : {}), canAccessFunding: canAccessFunding(member), canViewPlatformAnalytics: member.status === "approved" && !member.anonymousLink && isUsageOwner(member.email, process.env.HOUSE_PLANNER_ADMIN_EMAIL) };
 }

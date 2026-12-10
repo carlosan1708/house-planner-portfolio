@@ -21,6 +21,7 @@ import DistributionAdmin from "./components/DistributionAdmin";
 import "./components/distribution.css";
 import SiteFooter from "./SiteFooter";
 import BudgetWorkspace from "./components/BudgetWorkspace";
+import FundingWorkspace from "./components/FundingWorkspace";
 import ExpensesWorkspace from "./components/ExpensesWorkspace";
 import InventoryWorkspace from "./components/InventoryWorkspace";
 import AssistantPanel from "./components/AssistantPanel";
@@ -61,7 +62,7 @@ const DistributionWorkspace = dynamic(() => import("./components/DistributionWor
 type Language = "es" | "en";
 type WorkspaceMode = "demo" | "real";
 type NavKey = WorkspaceDestination["section"];
-type WorkspaceTab = Exclude<NavKey, "access" | "analytics" | "furniture">;
+type WorkspaceTab = Exclude<NavKey, "access" | "analytics" | "furniture" | "funding">;
 type MemberPermissions = Record<WorkspaceTab, boolean>;
 type FolderAccess = {
   mode: "all" | "selected";
@@ -117,6 +118,7 @@ type User = {
   readOnlyLink?: boolean;
   anonymousLink?: boolean;
   canViewPlatformAnalytics?: boolean;
+  canAccessFunding?: boolean;
 };
 type ProjectChoice = CurrencyProject & { kind: "personal" | "shared"; role: "admin" | "editor" | "viewer"; active: boolean; favorite?: boolean; openOnSignIn?: boolean };
 type DocumentRecord = {
@@ -461,6 +463,7 @@ const navMeta: Array<{ id: NavKey; icon: string }> = [
   { id: "overview", icon: "⌂" },
   { id: "activity", icon: "◴" },
   { id: "budget", icon: "▦" },
+  { id: "funding", icon: "◇" },
   { id: "quotes", icon: "⌕" },
   { id: "expenses", icon: "¤" },
   { id: "inventory", icon: "▤" },
@@ -481,6 +484,7 @@ function navLabel(id: NavKey, language: Language) {
     overview: t(language, "Overview", "Resumen"),
     activity: t(language, "Activity", "Actividad"),
     budget: t(language, "Budget", "Presupuesto"),
+    funding: "Funding",
     quotes: t(language, "Quotes", "Cotizaciones"),
     expenses: t(language, "Expenses", "Gastos"),
     inventory: t(language, "Inventory", "Inventario"),
@@ -610,11 +614,13 @@ export default function HousePlanner({
   const projectDataLoaded = useRef(false);
   const workbookInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const hasTabAccess = (tab: Exclude<NavKey, "access" | "analytics">) =>
+  const hasTabAccess = (tab: Exclude<NavKey, "access" | "analytics" | "funding">) =>
     mode === "demo" || (user.isPersonal ? tab === "overview" : user.role === "admin" || user.permissions[workspacePermissionTab(tab)]);
   const hasActivityAccess = mode === "demo" || (!user.isPersonal && (user.role === "admin" || user.permissions.activity));
+  const hasFundingAccess = mode === "real" && user.canAccessFunding === true;
   const enabledNavItems = navMeta.filter((item) => {
     if (item.id === "analytics") return mode === "real" && user.canViewPlatformAnalytics === true;
+    if (item.id === "funding") return hasFundingAccess;
     if (mode === "real" && user.isPersonal) return item.id === "overview";
     if (item.id === "distribution" || item.id === "furniture") return distributionReady && hasTabAccess(item.id);
     if (item.id === "activity") return hasActivityAccess;
@@ -624,11 +630,14 @@ export default function HousePlanner({
   const visibleActive = active;
   const navigationActive = active === "furniture" ? "distribution" : active;
   const projectMismatch = mode === "real" && destination.projectId !== user.projectId;
-  const sectionAccessible = active === "analytics" ? mode === "real" && user.canViewPlatformAnalytics === true : active === "access" ? mode === "real" && user.role === "admin" && !user.isPersonal : active === "activity" ? hasActivityAccess : hasTabAccess(active);
+  const sectionAccessible = active === "analytics" ? mode === "real" && user.canViewPlatformAnalytics === true
+    : active === "funding" ? hasFundingAccess
+    : active === "access" ? mode === "real" && user.role === "admin" && !user.isPersonal
+    : active === "activity" ? hasActivityAccess : hasTabAccess(active);
   const workspaceAvailable = !projectMismatch && sectionAccessible;
   const showingAnalytics = workspaceAvailable && active === "analytics" && user.canViewPlatformAnalytics === true;
 
-  useUsageTracking(!loading && !error && workspaceAvailable && active !== "analytics" ? {
+  useUsageTracking(!loading && !error && workspaceAvailable && active !== "analytics" && active !== "funding" ? {
     context: mode === "demo" ? "demo" : "project", section: active === "access" ? active : workspacePermissionTab(active),
     ...(mode === "real" ? { projectId: user.projectId } : {}),
     expectedEmail: mode === "real" ? user.email : usageEmail,
@@ -2365,7 +2374,7 @@ export default function HousePlanner({
             <h1 aria-live="polite" aria-atomic="true">{user.isPersonal && visibleActive === "overview" ? t(language, "Projects", "Proyectos") : navLabel(navigationActive, language)}</h1>
           </div>
           <div className="top-actions">
-            {mode === "real" && !projectMismatch && sectionAccessible && <CopyWorkspaceLink language={language} destination={active === "documents" || active === "aesthetics" ? destination : { projectId: user.projectId, section: active, budgetScope: null }} />}
+            {mode === "real" && !projectMismatch && sectionAccessible && active !== "funding" && <CopyWorkspaceLink language={language} destination={active === "documents" || active === "aesthetics" ? destination : { projectId: user.projectId, section: active, budgetScope: null }} />}
             {mode === "real" && !user.anonymousLink && projects.length > 0 && (
               <button className="mobile-project-select" aria-label={t(language, "Choose project", "Elegir proyecto")} disabled={busy} onClick={() => setProjectPickerOpen(true)}>{activeWorkspaceName} ⌄</button>
             )}
@@ -2545,6 +2554,9 @@ export default function HousePlanner({
           )}
           {showingAnalytics && (
             <AnalyticsWorkspace language={language} />
+          )}
+          {!loading && !error && workspaceAvailable && active === "funding" && (
+            <FundingWorkspace key={user.projectId} projectId={user.projectId} language={language} />
           )}
           {!loading && !error && workspaceAvailable && visibleActive === "budget" && hasTabAccess("budget") && (
             <BudgetWorkspace

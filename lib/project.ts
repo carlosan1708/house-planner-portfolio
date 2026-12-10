@@ -141,6 +141,11 @@ export type MemberRecord = {
   linkDefaultLanguage?: "es" | "en";
 };
 
+export function canAccessFunding(member: MemberRecord): boolean {
+  return member.status === "approved" && member.role === "admin" && member.projectMembershipVerified === true
+    && !member.isPersonal && !member.accessLinkId && !member.anonymousLink;
+}
+
 export const personalProjectId = (uid: string) => `personal-${uid}`;
 export const membershipId = (projectId: string, uid: string) => `${projectId}__${uid}`;
 export const projectConfigDoc = (projectId: string) => projectId === LEGACY_PROJECT_ID ? CONFIG_DOC : projectId;

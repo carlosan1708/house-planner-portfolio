@@ -272,6 +272,59 @@ test("keeps category amounts and spreadsheet items readable in narrow portrait a
   await expect(items.getByRole("heading", { name: "Suministro adicional 79" })).toBeVisible();
 });
 
+test("copies instructions to update actual spending or create a missing budget item in Sheets", async ({ page }) => {
+  await fixtures(page, { paymentsModelVersion: 2 });
+  let sheetUrl = "https://docs.google.com/spreadsheets/d/synthetic-budget/edit";
+  const budgetAnalysisWrites: unknown[] = [];
+  await page.route("**/api/budget", (route) => route.fulfill({ json: {
+    ...budget, driveBudgetMode: true, editingAllowed: false,
+    driveBudget: { fileUrl: sheetUrl, analyzedAt: null, revision: null, items: {} },
+  } }));
+  await page.route("**/api/budget/analysis", (route) => {
+    if (route.request().method() === "POST") budgetAnalysisWrites.push(route.request().postDataJSON());
+    return route.fulfill({ json: { review: null } });
+  });
+  await page.addInitScript(() => {
+    let clipboardText = "";
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (text: string) => { clipboardText = text; },
+      readText: async () => clipboardText,
+    } });
+  });
+
+  await page.goto(`${address}/projects/house/budget`);
+  const panel = page.getByRole("region", { name: "Análisis de Google Sheets" });
+  const button = panel.getByRole("button", { name: "Copiar prompt de gasto real" });
+  await button.click();
+  await expect(panel.getByRole("status").filter({ hasText: "Prompt copiado para Codex o Claude." })).toBeVisible();
+  const prompt = await page.evaluate(() => navigator.clipboard.readText());
+  expect(prompt).toContain(sheetUrl);
+  expect(prompt).toContain(`Origen del gasto real en House Planner: ${address}/projects/house/budget`);
+  expect(prompt).toContain("Moneda del presupuesto: CRC");
+  expect(prompt).toContain("importe pagado acumulado de cada partida");
+  expect(prompt).toContain("Si la partida ya existe, actualizá solo «Gasto»");
+  expect(prompt).toContain("Conservá «Objetivo», «Cotización»");
+  expect(prompt).toContain("Si la partida no existe, creá una fila");
+  expect(prompt).toContain("la «Cotización» comprobada");
+  expect(budgetAnalysisWrites).toEqual([]);
+
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: {
+    writeText: async () => { throw new Error("Clipboard denied"); },
+  } }));
+  await button.click();
+  const fallback = panel.getByRole("textbox", { name: "Copiá este prompt y pegalo en Codex o Claude." });
+  await expect(fallback).toBeFocused();
+  await expect(fallback).toHaveValue(prompt);
+  await panel.getByRole("button", { name: "Cerrar", exact: true }).click();
+  await expect(fallback).toHaveCount(0);
+  await expect(button).toBeFocused();
+
+  sheetUrl = "";
+  await page.goto(`${address}/projects/house/budget?role=viewer`);
+  await expect(panel).toBeVisible();
+  await expect(button).toHaveCount(0);
+});
+
 test("manually reviews a Google budget analysis and opens three independent subrows", async ({ page }) => {
   await fixtures(page, { paymentHistory: true, paymentsModelVersion: 2 });
   const source = { tab: "Acabados por zona", range: "B21:E21", text: "B21 Porcelanato · E21 Sí" };
@@ -280,6 +333,8 @@ test("manually reviews a Google budget analysis and opens three independent subr
   const view = { fileUrl: "https://docs.google.com/spreadsheets/d/synthetic-budget/edit", analyzedAt: stamp, revision: "7", items: { [line.id]: { summary: "Porcelanato exterior", sources: [source], objective: null, quote: 50000 } } };
   let applied = false;
   let driveRevision = 8;
+  let releaseAnalysis = () => {};
+  const pendingAnalysis = new Promise<void>((resolve) => { releaseAnalysis = resolve; });
   const actions: unknown[] = [];
   await page.route("**/api/budget", (route) => route.fulfill({ json: { ...budget, editingAllowed: false, driveBudgetMode: true, paymentsModelVersion: 2,
     lines: applied ? [updated] : [line], driveBudget: { ...view, revision: applied ? "8" : "7" },
@@ -294,6 +349,7 @@ test("manually reviews a Google budget analysis and opens three independent subr
       applied = true;
       return route.fulfill({ json: { applied: true } });
     }
+    await pendingAnalysis;
     return route.fulfill({ json: { review: { id: `review-${driveRevision}`, analyzedAt: stamp, impactToken: "impact", items: [{ index: 0, name: updated.item, primary: source, previousId: null, objective: null, quote: 50000, outsideObjective: true }], previous: [before] } } });
   });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -312,7 +368,15 @@ test("manually reviews a Google budget analysis and opens three independent subr
   await expect(card.getByRole("button", { name: /Abono de porcelanato/ })).toBeVisible();
   await expect(card.getByText(source.range, { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Analizar con IA", exact: true }).click();
+  const analysisProgress = page.getByRole("progressbar", { name: "Progreso del análisis de presupuesto" });
+  try {
+    await expect(analysisProgress).toBeVisible();
+    await expect(page.getByText("Analizando la hoja con IA", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Analizando…" })).toBeDisabled();
+  } finally { releaseAnalysis(); }
   await expect(page.getByRole("heading", { name: "Revisar antes de aplicar" })).toBeVisible();
+  await expect(analysisProgress).toHaveCount(0);
+  await expect(page.getByText("El análisis está listo para revisar.")).toBeVisible();
   await expect(page.getByLabel("Partidas con vínculos afectadas")).toContainText("2 pagos · 1 productos");
   await expect(card.getByRole("heading", { name: line.item })).toBeVisible();
   await page.getByRole("combobox", { name: `Partida anterior de ${updated.item}` }).selectOption(line.id);
