@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { FUNDING_KINDS, fundingTotals, type FundingKind, type FundingSource, type FundingView } from "@/lib/funding";
+import { FUNDING_KINDS, FUNDING_NOTE_LIMIT, fundingTotals, type FundingKind, type FundingSource, type FundingView } from "@/lib/funding";
 import "./funding.css";
 
 type Session = { token: string; expiresAt: number };
-type SourceDraft = { id?: string; name: string; kind: FundingKind; committed: string; received: string };
-const newSource: SourceDraft = { name: "", kind: "own", committed: "", received: "" };
+type SourceDraft = { id?: string; name: string; kind: FundingKind; committed: string; received: string; notes: string };
+const newSource: SourceDraft = { name: "", kind: "own", committed: "", received: "", notes: "" };
 const kindLabels = {
   own: ["Aporte propio", "Own funds"], loan: ["Crédito", "Loan"],
   family: ["Aporte familiar", "Family contribution"], other: ["Otro", "Other"],
@@ -121,6 +121,7 @@ export default function FundingWorkspace({ projectId, language }: { projectId: s
     locked: t("Funding está bloqueado. Ingresá el PIN para continuar.", "Funding is locked. Enter your PIN to continue."),
     already_configured: t("Ya hay un PIN para el proyecto. Ingresalo para continuar.", "The project already has a PIN. Enter it to continue."),
     invalid_source: t("Revisá que el monto recibido esté entre cero y el comprometido.", "Check that the received amount is between zero and the committed amount."),
+    invalid_notes: t("La nota admite hasta 1 000 caracteres.", "The note can contain up to 1,000 characters."),
     source_limit: t("Se alcanzó el límite de 100 fuentes.", "The 100-source limit has been reached."),
     forbidden: t("Tu cuenta no tiene acceso a Funding.", "Your account cannot access Funding."),
   };
@@ -157,6 +158,8 @@ export default function FundingWorkspace({ projectId, language }: { projectId: s
 
   const { sources, comparison, currency } = view;
   const totals = fundingTotals(sources, comparison);
+  const outsideObjective = comparison?.outsideObjective;
+  const outsideCategory = view.outsideObjectiveCategory === "gifts" ? t("Regalos", "Gifts") : t("Otros gastos", "Other expenses");
   const amount = new Intl.NumberFormat(es ? "es-CR" : "en-US", { style: "currency", currency, maximumFractionDigits: 2 });
   const money = (value: number | null) => value === null ? "—" : amount.format(value);
   const receivedRows = [
@@ -184,15 +187,15 @@ export default function FundingWorkspace({ projectId, language }: { projectId: s
     <div className="funding-metrics">
       <div className="funding-metric"><span>{t("Saldo de caja estimado", "Estimated cash balance")}</span>
         <strong className={totals.cash !== null && totals.cash < 0 ? "funding-negative" : undefined}>{money(totals.cash)}</strong>
-        <small>{t("Fondos recibidos menos gasto real", "Received funding less actual spending")}</small></div>
+        <small>{t("Fondos recibidos menos el gasto aplicado a la obra", "Received funding less spending counted toward the build")}</small></div>
       <div className="funding-metric"><span>{totals.coverage !== null && totals.coverage < 0 ? t("Falta financiar", "Funding shortfall") : t("Margen de financiación", "Funding headroom")}</span>
         <strong className={totals.coverage !== null && totals.coverage < 0 ? "funding-negative" : undefined}>{money(totals.coverage === null ? null : Math.abs(totals.coverage))}</strong>
-        <small>{t("Fondos comprometidos frente al costo proyectado", "Committed funding versus projected cost")}</small></div>
+        <small>{t("Fondos comprometidos frente al costo proyectado de la obra", "Committed funding versus the projected build cost")}</small></div>
       <div className="funding-metric"><span>{t("Pendiente de recibir", "Still to receive")}</span><strong>{money(totals.pending)}</strong>
         <small>{t("Fondos comprometidos aún sin desembolsar", "Committed funding not yet received")}</small></div>
     </div>
     <section className="funding-card" aria-labelledby="funding-comparison">
-      <h3 id="funding-comparison">{t("Fondos, gastos y presupuesto", "Funding, spending and budget")}</h3>
+      <h3 id="funding-comparison">{t("Fondos y presupuesto de obra", "Funding and construction budget")}</h3>
       {receivedRows.map(({ label, value, color }) => <div className="funding-bar-row" key={color}>
         <span>{label}</span><strong>{money(value)}</strong>
         <div className="funding-bar-track" aria-hidden="true"><div className={`funding-bar ${color}`} style={{ width: `${Math.max(0, value ?? 0) / scale * 100}%` }} /></div>
@@ -202,13 +205,33 @@ export default function FundingWorkspace({ projectId, language }: { projectId: s
         <div><dt>{t("Total cotizado dentro del objetivo", "Quoted total within the target")}</dt><dd>{money(comparison?.quoted ?? null)}</dd></div>
       </dl>
       {comparison ? <>
-        <p>{t("La proyección usa la cotización o el objetivo de cada partida y respeta lo ya pagado si fue mayor. Incluye partidas fuera de objetivo y pagos sin partida vigente.", "The projection uses the quote or target for each line, with actual spending as a minimum. It includes out-of-scope lines and payments without an active budget line.")}</p>
+        <p>{t("La proyección usa la cotización o el objetivo de cada partida de obra y respeta lo ya pagado si fue mayor.", "The projection uses the quote or target for each construction line, with actual spending as a minimum.")}</p>
         {comparison.withoutQuote > 0 && <p className="funding-warning">{t(`${comparison.withoutQuote} partidas sin cotización. ${comparison.unpriced} tampoco tienen objetivo asignado.`, `${comparison.withoutQuote} lines have no quote. ${comparison.unpriced} also lack a target.`)}</p>}
         {comparison.standalone > 0 && <p>{t("Pagos sin partida vigente incluidos", "Payments without an active line included")} · {money(comparison.standalone)}</p>}
         {(["CRC", "USD"] as const).filter((code) => code !== currency && comparison.otherCurrency[code] > 0).map((code) => <p className="funding-warning" key={code}>
           {t("Pagos en otra moneda, fuera de esta comparación", "Payments in another currency, outside this comparison")} · {new Intl.NumberFormat(es ? "es-CR" : "en-US", { style: "currency", currency: code }).format(comparison.otherCurrency[code])}
         </p>)}
       </> : <p className="funding-warning">{t("El presupuesto o los pagos no están disponibles en este momento.", "The budget or payments are currently unavailable.")}</p>}
+    </section>
+    <section className="funding-card" aria-labelledby="funding-outside-objective">
+      <h3 id="funding-outside-objective">{t("Fuera de objetivo", "Outside objective")}</h3>
+      <div className="funding-outside-category">
+        <h4>{outsideCategory}</h4>
+        {!outsideObjective ? <p>{t("El presupuesto publicado no está disponible.", "The published budget is unavailable.")}</p>
+          : outsideObjective.lines.length === 0 ? <p>{t("Aún no hay partidas en esta categoría.", "There are no lines in this category yet.")}</p>
+          : <>
+            <dl className="funding-outside-metrics">
+              <div><dt>{t("Cotización total", "Total quoted")}</dt><dd>{money(outsideObjective.quoted)}</dd></div>
+              <div><dt>{t("Valor registrado", "Recorded value")}</dt><dd>{money(outsideObjective.spent)}</dd></div>
+              <div><dt>{t("Valor proyectado", "Projected value")}</dt><dd>{money(outsideObjective.estimate)}</dd></div>
+              <div><dt>{t("Pendiente estimado", "Estimated remaining")}</dt><dd>{money(outsideObjective.remaining)}</dd></div>
+            </dl>
+            <details className="funding-outside-lines">
+              <summary>{t("Ver partidas", "View budget items")} ({outsideObjective.lines.length})</summary>
+              <ul>{outsideObjective.lines.map((line) => <li key={line.id}><span>{line.item}</span><strong>{money(line.spent)}</strong></li>)}</ul>
+            </details>
+          </>}
+      </div>
     </section>
     <section className="funding-card" aria-labelledby="funding-sources">
       <header className="funding-header"><h3 id="funding-sources">{t("Fuentes de fondos", "Funding sources")}</h3>
@@ -224,6 +247,9 @@ export default function FundingWorkspace({ projectId, language }: { projectId: s
         </select></label>
         <label>{t("Monto comprometido", "Committed amount")} ({currency})<input value={draft.committed} type="number" step=".01" min=".01" required onChange={(event) => setDraft({ ...draft, committed: event.target.value })} /></label>
         <label>{t("Monto recibido", "Received amount")} ({currency})<input value={draft.received} type="number" step=".01" min="0" onChange={(event) => setDraft({ ...draft, received: event.target.value })} /></label>
+        <label className="funding-source-note-field">{t("Notas (opcional)", "Notes (optional)")}
+          <textarea value={draft.notes} maxLength={FUNDING_NOTE_LIMIT} rows={3} onChange={(event) => setDraft({ ...draft, notes: event.target.value })} />
+        </label>
         <div className="funding-actions">
           <button className="primary-button" disabled={busy}>{t("Guardar fuente", "Save source")}</button>
           <button type="button" className="secondary-button" disabled={busy} onClick={() => setDraft(null)}>{t("Cancelar", "Cancel")}</button>
@@ -239,12 +265,13 @@ export default function FundingWorkspace({ projectId, language }: { projectId: s
           </dl>
           <div className="funding-actions">
             <button className="secondary-button" type="button" disabled={busy} onClick={() => {
-              setError(""); setDraft({ ...source, committed: String(source.committed), received: String(source.received) });
+              setError(""); setDraft({ ...source, committed: String(source.committed), received: String(source.received), notes: source.notes ?? "" });
             }}>{t("Editar", "Edit")}</button>
             <button className="secondary-button" type="button" disabled={busy} onClick={() => {
               if (window.confirm(t(`¿Eliminar «${source.name}» de Funding?`, `Remove "${source.name}" from Funding?`))) updateSource("remove", { id: source.id });
             }}>{t("Eliminar", "Remove")}</button>
           </div>
+          {source.notes && <p className="funding-source-note">{source.notes}</p>}
         </li>)}
       </ul>}
     </section>

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET, PATCH, POST } from "@/app/api/funding/route";
-import { fundingTotals } from "@/lib/funding";
+import { FUNDING_NOTE_LIMIT, fundingComparison, fundingTotals } from "@/lib/funding";
+import { LEGACY_PROJECT_ID } from "@/lib/project";
 
 const fixtures = vi.hoisted(() => {
   type RecordData = Record<string, unknown>;
@@ -47,10 +48,10 @@ beforeEach(() => {
   fixtures.published.mockResolvedValue({
     config: { currency: "CRC", paymentsModelVersion: 2 },
     lines: [
-      { id: "a", objective: 100, quote: 140, paid: 50 },
-      { id: "b", objective: 80, quote: 0, paid: 5 },
-      { id: "c", objective: 0, quote: 20, paid: 30, outsideObjective: true },
-      { id: "d", objective: 0, quote: 0, paid: 0 },
+      { id: "a", item: "Materiales", objective: 100, quote: 140, paid: 50 },
+      { id: "b", item: "Instalación", objective: 80, quote: 0, paid: 5 },
+      { id: "c", item: "Acabado de regalo", objective: 0, quote: 20, paid: 30, outsideObjective: true },
+      { id: "d", item: "Imprevistos", objective: 0, quote: 0, paid: 0 },
     ],
     payments: [
       { budgetLineId: "a", amount: 50 }, { budgetLineId: "missing", amount: 4.1 },
@@ -90,14 +91,59 @@ describe("Funding endpoint", () => {
     const response = await GET(request(undefined, token));
     const view = await response.json();
     expect(view.sources).toEqual([expect.objectContaining({ name: input.name })]);
+    expect(view.outsideObjectiveCategory).toBe("other");
     expect(view.comparison).toEqual({
-      objective: 180, quoted: 140, spent: 89.1, estimate: 254.1, standalone: 4.1,
+      objective: 180, quoted: 140, spent: 59.1, estimate: 224.1, standalone: 4.1,
       otherCurrency: { CRC: 0, USD: 5 }, withoutQuote: 2, unpriced: 1,
+      outsideObjective: {
+        lines: [{ id: "c", item: "Acabado de regalo", spent: 30 }],
+        quoted: 20, spent: 30, estimate: 30, remaining: 0,
+      },
     });
-    expect(fundingTotals(view.sources, view.comparison)).toEqual({ committed: 250, received: 100, pending: 150, cash: 10.9, coverage: -4.1 });
+    expect(fundingTotals(view.sources, view.comparison)).toEqual({ committed: 250, received: 100, pending: 150, cash: 40.9, coverage: 25.9 });
     expect((await PATCH(request({ ...input, id: view.sources[0].id, revision: 1, received: 110 }, token))).status).toBe(200);
     expect((await PATCH(request({ action: "remove", id: view.sources[0].id, revision: 2, currency: "CRC" }, token))).status).toBe(200);
     expect((await (await GET(request(undefined, token))).json()).sources).toEqual([]);
+  });
+
+  it("labels the configured original project's separate category as gifts", async () => {
+    fixtures.identity.mockResolvedValue({ ...fixtures.admin, projectId: LEGACY_PROJECT_ID });
+    const unlocked = await POST(request({ action: "setup", pin }, undefined, LEGACY_PROJECT_ID));
+    expect(unlocked.status).toBe(200);
+    const { token } = await unlocked.json();
+    expect((await (await GET(request(undefined, token, LEGACY_PROJECT_ID))).json()).outsideObjectiveCategory).toBe("gifts");
+  });
+
+  it("keeps gifts with pending costs apart when they are the only published lines", () => {
+    const comparison = fundingComparison(
+      [{ id: "gift", item: "Regalo", objective: 80, quote: 0, paid: 20.5, outsideObjective: true }],
+      [{ budgetLineId: "gift", amount: 20.5 }],
+      "CRC",
+      2,
+    );
+    expect(comparison).toMatchObject({
+      spent: 0, estimate: null, withoutQuote: 0,
+      outsideObjective: { quoted: 0, spent: 20.5, estimate: 80, remaining: 59.5 },
+    });
+    expect(fundingTotals([], comparison)).toMatchObject({ cash: 0, coverage: null });
+  });
+
+  it("saves, preserves and clears optional source notes", async () => {
+    const token = await uncover();
+    const source = { action: "save", currency: "CRC", revision: 0, name: "Aporte de prueba", kind: "own", committed: 150, received: 50 };
+    const created = await (await PATCH(request(source, token))).json();
+    expect(created.sources[0]).not.toHaveProperty("notes");
+    const edit = { ...source, id: created.sources[0].id, revision: 1 };
+    expect((await PATCH(request({ ...edit, notes: "x".repeat(FUNDING_NOTE_LIMIT + 1) }, token))).status).toBe(400);
+    expect((await PATCH(request({ ...edit, notes: { text: "Inválida" } }, token))).status).toBe(400);
+    const notes = "Primer desembolso\nPendiente de confirmar el siguiente.";
+    expect((await PATCH(request({ ...edit, notes: " " + notes + " " }, token))).status).toBe(200);
+    expect(await (await GET(request())).json()).toEqual({ configured: true });
+    expect((await (await GET(request(undefined, token))).json()).sources[0].notes).toBe(notes);
+    const saved = await (await PATCH(request({ ...edit, revision: 2, received: 75 }, token))).json();
+    expect(saved.sources[0]).toMatchObject({ notes, received: 75 });
+    expect((await PATCH(request({ ...edit, revision: 3, received: 75, notes: "" }, token))).status).toBe(200);
+    expect((await (await GET(request(undefined, token))).json()).sources[0]).toMatchObject({ notes: "", received: 75 });
   });
 
   it("binds unlocks to each account and invalidates expired or replaced PIN sessions", async () => {

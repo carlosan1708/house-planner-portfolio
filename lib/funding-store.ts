@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "no
 import { promisify } from "node:util";
 import { firestore } from "./firebase-admin";
 import { isProjectCurrency, projectCurrency } from "./currency";
-import { FUNDING_KINDS, type FundingKind, type FundingSource } from "./funding";
+import { FUNDING_KINDS, FUNDING_NOTE_LIMIT, type FundingKind, type FundingSource } from "./funding";
 import { cleanExpenseAmount } from "./expense-records";
 import { PROJECTS, type MemberRecord } from "./project";
 
@@ -92,11 +92,15 @@ export async function saveFundingSource(actor: Actor, token: string, body: Recor
     || !Number.isSafeInteger(revision) || Number(revision) < 0 || !isProjectCurrency(currency)) throw new FundingError(400, "invalid_source");
   const name = typeof body.name === "string" ? body.name.trim() : "";
   const kind = body.kind as FundingKind;
+  const notes = typeof body.notes === "string" ? body.notes.trim() : undefined;
+  if (!remove && body.notes !== undefined && (notes === undefined || notes.length > FUNDING_NOTE_LIMIT)) {
+    throw new FundingError(400, "invalid_notes");
+  }
   const committed = typeof body.committed === "number" ? cleanExpenseAmount(body.committed) : null;
   const received = typeof body.received === "number" ? cleanExpenseAmount(body.received) : null;
   const next = !remove && name.length > 0 && name.length <= 120 && FUNDING_KINDS.includes(kind)
     && committed !== null && committed > 0 && received !== null && received <= committed
-    ? { id: typeof id === "string" ? id : randomUUID(), name, kind, committed, received } : null;
+    ? { id: typeof id === "string" ? id : randomUUID(), name, kind, committed, received, ...(notes === undefined ? {} : { notes }) } : null;
   if (!remove && !next) throw new FundingError(400, "invalid_source");
 
   return firestore.runTransaction(async (tx) => {
@@ -110,7 +114,7 @@ export async function saveFundingSource(actor: Actor, token: string, body: Recor
     const index = sources.findIndex((source) => source.id === id);
     if (id && index === -1) throw new FundingError(404, "source_not_found");
     if (remove) sources.splice(index, 1);
-    else if (index >= 0) sources[index] = next!;
+    else if (index >= 0) sources[index] = { ...sources[index], ...next! };
     else {
       if (sources.length >= 100) throw new FundingError(400, "source_limit");
       sources.push(next!);

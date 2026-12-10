@@ -276,8 +276,13 @@ test("Funding unlocks with a PIN, compares a saved source, and relocks", async (
   let configured = false;
   let locked = true;
   let sources: unknown[] = [];
+  let revision = 0;
   let requests = 0;
-  const comparison = { objective: 500, quoted: 460, spent: 100, estimate: 480, standalone: 0, otherCurrency: { CRC: 0, USD: 0 }, withoutQuote: 1, unpriced: 0 };
+  const comparison = {
+    objective: 500, quoted: 460, spent: 100, estimate: 480, standalone: 0,
+    otherCurrency: { CRC: 0, USD: 0 }, withoutQuote: 1, unpriced: 0,
+    outsideObjective: { lines: [{ id: "gift", item: "Acabado de regalo", spent: 20.5 }], quoted: 75, spent: 20.5, estimate: 80.75, remaining: 60.25 },
+  };
   await page.route("**/api/funding?*", async (route) => {
     requests++;
     const request = route.request();
@@ -287,7 +292,7 @@ test("Funding unlocks with a PIN, compares a saved source, and relocks", async (
     if (request.method() === "GET") {
       expect(token).toBe("example-unlock");
       expect(locked).toBe(false);
-      return route.fulfill({ json: { sources, revision: sources.length, currency: "CRC", comparison } });
+      return route.fulfill({ json: { sources, revision, currency: "CRC", outsideObjectiveCategory: "gifts", comparison } });
     }
     const body = request.postDataJSON();
     if (body.action === "setup" || body.action === "unlock") {
@@ -301,29 +306,54 @@ test("Funding unlocks with a PIN, compares a saved source, and relocks", async (
       locked = true;
       return route.fulfill({ json: { ok: true } });
     }
-    expect(body).toMatchObject({ action: "save", currency: "CRC", committed: 400, received: 200, revision: 0 });
-    sources = [{ id: "funding-source", ...body }];
-    return route.fulfill({ json: { sources, revision: 1 } });
+    expect(body).toMatchObject({ action: "save", currency: "CRC", committed: 400, received: 200, revision });
+    if (revision > 0) expect(body.id).toBe("funding-source");
+    const { name, kind, committed, received, notes } = body;
+    sources = [{ id: "funding-source", name, kind, committed, received, notes }];
+    return route.fulfill({ json: { sources, revision: ++revision } });
   });
   await page.goto(`${address}/projects/sample-house/overview`);
   const item = page.locator(".sidebar nav").getByRole("button", { name: "Funding" });
   await item.click();
   await expect(page).toHaveURL(/\/projects\/sample-house\/funding/);
   await expect(page.getByText("Fuentes de fondos")).toHaveCount(0);
+  const outsideObjective = page.getByRole("region", { name: "Fuera de objetivo", exact: true });
+  await expect(outsideObjective).toHaveCount(0);
   await page.getByLabel("Nuevo PIN", { exact: true }).fill("378424");
   await page.getByLabel("Confirmar PIN").fill("378424");
   await page.getByRole("button", { name: "Guardar PIN" }).click();
+  await expect(outsideObjective).toBeVisible();
+  await expect(outsideObjective.getByRole("heading", { name: "Regalos", exact: true })).toBeVisible();
+  const construction = page.getByRole("region", { name: "Fondos y presupuesto de obra", exact: true });
+  await expect(construction.locator(".funding-bar-row").filter({ hasText: "Costo proyectado" })).toContainText("₡480");
+  await expect(outsideObjective.locator("dl > div").filter({ hasText: "Cotización total" })).toContainText("₡75");
+  await expect(outsideObjective.locator("dl > div").filter({ hasText: "Valor registrado" })).toContainText("₡20,50");
+  await expect(outsideObjective.locator("dl > div").filter({ hasText: "Valor proyectado" })).toContainText("₡80,75");
+  await expect(outsideObjective.locator("dl > div").filter({ hasText: "Pendiente estimado" })).toContainText("₡60,25");
+  await outsideObjective.getByText("Ver partidas (1)", { exact: true }).click();
+  await expect(outsideObjective.getByRole("listitem")).toContainText("Acabado de regalo");
   await page.getByRole("button", { name: "Agregar fuente" }).click();
   await page.getByLabel("Nombre de la fuente").fill("Ahorros de prueba");
   await page.getByLabel("Monto comprometido").fill("400");
   await page.getByLabel("Monto recibido").fill("200");
+  const notes = page.getByRole("textbox", { name: "Notas (opcional)" });
+  await notes.fill("En dos desembolsos.");
   await page.getByRole("button", { name: "Guardar fuente" }).click();
-  await expect(page.getByText("Ahorros de prueba", { exact: true })).toBeVisible();
+  const source = page.getByRole("listitem").filter({ hasText: "Ahorros de prueba" });
+  await expect(source).toContainText("En dos desembolsos.");
+  await source.getByRole("button", { name: "Editar", exact: true }).click();
+  await expect(notes).toHaveValue("En dos desembolsos.");
+  await notes.fill("Segundo desembolso en enero.");
+  await page.getByRole("button", { name: "Guardar fuente" }).click();
+  await expect(source).toContainText("Segundo desembolso en enero.");
+  await page.getByRole("button", { name: "Actualizar cifras", exact: true }).click();
+  await expect(source).toContainText("Segundo desembolso en enero.");
   await expect(page.locator(".funding-metric").filter({ hasText: "Saldo de caja estimado" })).toContainText("100");
   await expect(page.locator(".funding-metric").filter({ hasText: "Falta financiar" })).toContainText("80");
   await page.getByRole("button", { name: "Bloquear", exact: true }).click();
   await expect(page.getByText("Ahorros de prueba", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Desbloquear" })).toBeEnabled();
+  await expect(outsideObjective).toHaveCount(0);
   const priorRequests = requests;
   await page.goto(`${address}/projects/sample-house/funding?role=viewer`);
   await expect(page.getByText("No tienes acceso a esta sección", { exact: true })).toBeVisible();

@@ -28,13 +28,23 @@
 .funding-bar.projected { background: #474e68; }
 .funding-budget-reference, .funding-source-list dl { display: flex; flex-wrap: wrap; gap: 12px 25px; font-variant-numeric: tabular-nums; }
 .funding-budget-reference { border-top: 1px solid var(--line); padding-top: 14px; }
+.funding-outside-category { display: grid; gap: 12px; }
+.funding-outside-category h4 { margin: 0; font-size: 1rem; }
+.funding-outside-lines summary { width: fit-content; min-height: 40px; padding-block: 10px; cursor: pointer; font-weight: 650; }
+.funding-outside-lines ul { margin: 0; padding: 0; list-style: none; }
+.funding-outside-lines li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 20px; padding: 10px 0; border-top: 1px solid var(--line); font-size: .9rem; overflow-wrap: anywhere; }
+.funding-outside-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); gap: 12px; font-variant-numeric: tabular-nums; }
+.funding-outside-metrics > div { min-width: 0; padding: 12px; border-radius: 10px; background: var(--paper); overflow-wrap: anywhere; }
+.funding-outside-metrics dd { font-size: 1.1rem; }
 .funding dd { margin-top: 3px; font-size: .95rem; font-weight: 650; }
 .funding-pin-form, .funding-source-form { display: grid; gap: 12px; }
 .funding-source-form { grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); padding: 15px; background: var(--paper); border-radius: 10px; }
-.funding-source-form .funding-actions { grid-column: 1 / -1; }
+.funding-source-form .funding-actions, .funding-source-note-field, .funding-source-note { grid-column: 1 / -1; }
+.funding-source-note { white-space: pre-wrap; }
+.funding textarea { resize: vertical; font: inherit; font-weight: 400; }
 .funding label, .funding-source-list li > div:first-child { display: grid; gap: 5px; }
 .funding label { font-size: .9rem; font-weight: 650; }
-.funding input, .funding select { width: 100%; min-width: 0; min-height: 44px; border: 1px solid #b3b6c1; border-radius: 8px; background: var(--card); color: var(--ink); padding: 8px 11px; font-size: 1rem; }
+.funding input, .funding select, .funding textarea { width: 100%; min-width: 0; min-height: 44px; border: 1px solid #b3b6c1; border-radius: 8px; background: var(--card); color: var(--ink); padding: 8px 11px; font-size: 1rem; }
 .funding-source-list { margin: 0; padding: 0; list-style: none; }
 .funding-source-list li { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(0, 2fr) auto; align-items: center; gap: 12px; border-top: 1px solid var(--line); padding: 15px 0; overflow-wrap: anywhere; }
 @media (max-width: 1050px) {
