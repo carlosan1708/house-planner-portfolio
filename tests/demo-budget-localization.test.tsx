@@ -201,10 +201,10 @@ describe("demo budget language projection", () => {
     expect(container.querySelector(".budget-metrics strong")!.textContent).toContain("100");
     expect(container.querySelector(".budget-paid-amount")!.textContent).toMatch(/CRC|₡/);
     expect(container.textContent).not.toContain("USD");
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
     await render("en", { mode: "real", canEdit: false });
     expect(container.textContent).toContain("Concrete and reinforcement");
     expect(container.textContent).toContain("Structure · Construction · Foundation");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 });
