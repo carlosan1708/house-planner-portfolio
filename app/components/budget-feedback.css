@@ -54,16 +54,64 @@
   .budget-spinner { animation: none; }
 }
 
-.drive-budget-line h4 { margin: 0 0 4px; overflow-wrap: anywhere; }
-.drive-budget-line > p { margin: 6px 0; }
-.drive-budget-line details { border-top: 1px solid #dce5ea; padding: 4px 0 4px 10px; overflow-wrap: anywhere; }
-.drive-budget-line summary { cursor: pointer; min-height: 32px; padding-block: 5px; font-weight: 650; }
-.drive-budget-line details > ul, .drive-budget-review ul { margin: 6px 0; padding-inline-start: 24px; }
-.drive-budget-line details > ul > li, .drive-budget-review li { margin-block: 6px; }
+#budget-sheet-lines { margin: 0; scroll-margin-top: 104px; font: 500 clamp(23px, 2.4vw, 30px)/1.2 Georgia, serif; color: #182437; }
+#budget-sheet-lines:focus-visible { outline: 2px solid #2563eb; outline-offset: 4px; }
+.budget-sheet-count { margin: 6px 0 0; color: #465973; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.budget-sheet-search { display: grid; gap: 6px; color: #334963; font-size: 14px; font-weight: 630; }
+.budget-sheet-search input { min-height: 44px; max-width: 100%; border-color: #c3d1e0; font-size: 16px; color: #172741; }
+.budget-sheet-search input::placeholder { color: #52657d; }
+.budget-clear-filter { min-height: 44px; margin-bottom: 12px; }
+.budget-sheet-empty { padding: 14px; border-radius: 10px; background: #f2f6fa; color: #394e6a; font-size: 14px; }
+.budget-sheet-lines { container: budget-sheet / inline-size; padding: clamp(12px, 2vw, 20px); }
+.budget-sheet-table { width: 100%; scroll-margin-top: 104px; table-layout: fixed; border-collapse: separate; border-spacing: 0; color: #213751; text-align: left; }
+.budget-sheet-table thead th { padding: 10px 9px; background: #edf3fa; color: #3a506b; text-align: left; font-size: 14px; font-weight: 670; }
+.budget-sheet-table thead th:first-child { width: 32%; border-radius: 8px 0 0 8px; }
+.budget-sheet-table thead th:nth-child(n+2):nth-child(-n+4) { width: 12%; }
+.budget-sheet-table thead th:last-child { width: 32%; border-radius: 0 8px 8px 0; }
+.drive-budget-line { outline: none; scroll-margin-top: 104px; }
+.drive-budget-line:focus-visible .budget-sheet-main-row { outline: 2px solid #2563eb; outline-offset: -2px; }
+.budget-sheet-main-row > :is(th,td) { padding: 12px 9px; border-bottom: 1px solid #dce5ef; vertical-align: top; }
+.budget-sheet-item { text-align: left; }
+.budget-sheet-item h4 { margin: 0; color: #182a44; font-size: 16px; font-weight: 700; line-height: 1.38; overflow-wrap: anywhere; }
+.budget-sheet-item p { margin: 5px 0 0; color: #465973; font-size: 13px; font-weight: 450; line-height: 1.45; overflow-wrap: anywhere; }
+.budget-sheet-outside { display: inline-block; margin-top: 6px; padding: 4px 7px; border-radius: 6px; background: #fff1de; color: #804309; font-size: 12px; font-weight: 650; }
+.budget-sheet-value span { display: none; }
+.budget-sheet-value strong { display: block; color: #172741; font-size: 15px; font-variant-numeric: tabular-nums; font-weight: 690; line-height: 1.38; overflow-wrap: anywhere; }
+.budget-sheet-disclosures { display: flex; flex-wrap: wrap; gap: 5px; }
+.budget-sheet-disclosures button { display: inline-flex; flex: 0 1 auto; min-height: 44px; max-width: 100%; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border: 1px solid #d1deeb; border-radius: 8px; background: #f6f9fd; color: #29476a; font: inherit; font-size: 13px; font-weight: 650; line-height: 1.3; text-align: left; cursor: pointer; }
+.budget-sheet-disclosures button::after { content: ""; flex: 0 0 auto; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
+.budget-sheet-disclosures button[aria-expanded="true"]::after { transform: translateY(1px) rotate(225deg); }
+.budget-sheet-disclosures button:hover, .budget-sheet-disclosures button[aria-expanded="true"] { border-color: #9ebce0; background: #e8f1fd; color: #174780; }
+.budget-sheet-disclosures button:focus-visible, .budget-sheet-detail button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.budget-sheet-subrow > td { padding: 7px 10px 5px 24px; }
+.budget-sheet-detail { padding: 11px 14px; border: 1px solid #d9e6f3; border-inline-start: 3px solid #7fa6d4; border-radius: 8px; background: #f4f8fd; color: #344b68; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.budget-sheet-detail h5 { margin: 0; color: #223b5a; font-size: 15px; }
+.budget-sheet-detail > :is(p,ul,button) { margin: 8px 0 0; }
+.budget-sheet-detail ul { padding-inline-start: 19px; }
+.budget-sheet-detail li + li { margin-top: 6px; }
+.budget-sheet-detail li small { display: block; margin-top: 3px; color: #465973; font-size: 13px; }
+.budget-sheet-detail button { min-height: 44px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.budget-sheet-detail .budget-sheet-sources { padding: 0; list-style: none; }
+.budget-sheet-sources li { padding: 9px 11px; border: 1px solid #e0e9f3; border-radius: 8px; background: #fff; }
+.budget-sheet-sources p { margin: 3px 0 0; }
+@container budget-sheet (max-width: 860px) {
+  .budget-sheet-table, .drive-budget-line { display: block; }
+  .budget-sheet-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .drive-budget-line { margin-bottom: 10px; border: 1px solid #d5e0ec; border-radius: 12px; background: #fff; }
+  .budget-sheet-main-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 10px; }
+  .budget-sheet-main-row > :is(td,th) { display: block; min-width: 0; padding: 8px 5px; border: 0; }
+  .budget-sheet-main-row :is(.budget-sheet-item,.budget-sheet-controls) { grid-column: 1 / -1; }
+  .budget-sheet-item h4 { font-size: 17px; }
+  .budget-sheet-value { border-radius: 6px; background: #f2f6fb; }
+  .budget-sheet-value span { display: block; margin-bottom: 2px; color: #445975; font-size: 12px; line-height: 1.3; }
+  .budget-sheet-value strong { font-size: 14px; }
+  .budget-sheet-subrow, .budget-sheet-subrow > td { display: block; }
+  .budget-sheet-subrow > td { padding: 0 10px 9px; }
+}
+.drive-budget-review ul { margin: 6px 0; padding-inline-start: 24px; }
 .drive-budget-review { border-top: 1px solid #dce5ea; margin-top: 12px; padding-top: 12px; overflow-wrap: anywhere; }
 .drive-budget-review select { max-width: 100%; }
 
 @media (max-width: 520px) {
-  .drive-budget-line .budget-line-card-heading { flex-wrap: wrap; gap: 5px 10px; }
-  .drive-budget-line summary { min-height: 40px; }
+  #budget-sheet-lines, .drive-budget-line { scroll-margin-top: 82px; }
 }
