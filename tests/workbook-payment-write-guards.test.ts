@@ -105,6 +105,16 @@ async function prepareMutation(kind: string, column: number, value: number | str
 }
 
 describe("historical paid protection on every workbook write path", () => {
+  it.each(["approval", "legacy"])("preserves Drive as the only budget source when approving a saved %s", async (kind) => {
+    const mutate = await prepareMutation(kind, 7, 700);
+    mocks.records.set(configKey, { ...mocks.records.get(configKey), driveBudgetMode: true });
+    const response = await mutate();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: "Editá el presupuesto del proyecto en Google Sheets." });
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.set).not.toHaveBeenCalled();
+  });
+
   it("rejects legacy approvals after a denomination correction before preparing writes", async () => {
     const mutate = await prepareMutation("legacy", 7, 700);
     mocks.records.set(configKey, { ...mocks.records.get(configKey), currencyCorrectionPlanVersion: 2 });

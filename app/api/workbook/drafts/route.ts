@@ -120,6 +120,7 @@ async function mutateDraft(request: Request) {
       activityId = await firestore.runTransaction(async (transaction) => {
         const configRef = firestore.collection(CONFIG).doc(projectConfigDoc(actor.projectId)); const [freshDraft, freshConfig] = await Promise.all([transaction.get(ref), transaction.get(configRef)]);
         if ((freshDraft.data()?.googleOperation && Number(freshDraft.data()?.googleOperationExpires) > Date.now()) || freshDraft.data()?.status !== "editing" || freshDraft.data()?.snapshotObjectKey !== data.snapshotObjectKey) throw new Error("Draft changed while publishing");
+        if (freshConfig.data()?.driveBudgetMode === true) throw new Error("Editá el presupuesto del proyecto en Google Sheets.");
         const currentPlanVersion = Number(freshConfig.data()?.workbookPlanVersion || 1); const actualsRevision = Number(freshConfig.data()?.workbookActualsRevision || 0);
         if (!canCommitWorkbookVersion(config.planVersion, currentPlanVersion, config.actualsRevision, actualsRevision)) throw new Error("Official workbook changed while publishing");
         await paymentChange.validate(transaction);

@@ -74,6 +74,12 @@ export async function PATCH(request: Request) {
   const pending = await ref.get();
   if (!pending.exists || pending.data()?.projectId !== actor.projectId || pending.data()?.status !== "pending") return NextResponse.json({ error: "Approval is unavailable" }, { status: 409 });
   const pendingData = pending.data()!;
+  const configRef = firestore.collection(CONFIG).doc(projectConfigDoc(actor.projectId));
+  const driveOnlyError = "Editá el presupuesto del proyecto en Google Sheets.";
+  if (body.action === "approved" && (pendingData.kind === "workbook_draft" || pendingData.kind === "workbook_changes")
+    && (await configRef.get()).data()?.driveBudgetMode === true) {
+    return NextResponse.json({ error: driveOnlyError }, { status: 409 });
+  }
   let promoted: { objectKey: string; planVersion: number; draftId: string; lines: BudgetLine[] } | null = null;
   let auditChanges: Array<{ field: string; before: unknown; after: unknown; format: "currency_crc" | "currency_usd" | "number" | "text" }> = [];
   let activityDetailsObjectKey: string | null = null;
@@ -157,8 +163,8 @@ export async function PATCH(request: Request) {
     if (!snap.exists || snap.data()?.projectId !== actor.projectId || snap.data()?.status !== "pending") throw new Error("Approval is unavailable");
     const data = snap.data()!;
     if (data.kind === "workbook_changes" && body.action === "approved" && JSON.stringify(data.payload?.changes) !== JSON.stringify(pendingData.payload?.changes)) throw new Error("Approval changed while reviewing its historical payments");
-    const configRef = firestore.collection(CONFIG).doc(projectConfigDoc(actor.projectId));
     const config = body.action === "approved" && (data.kind === "workbook_draft" || data.kind === "workbook_changes") ? await transaction.get(configRef) : null;
+    if (config?.data()?.driveBudgetMode === true) throw new Error(driveOnlyError);
     if (body.action === "approved" && data.kind === "workbook_changes" && Number(config?.data()?.currencyCorrectionPlanVersion || 0) > 0) throw new Error("legacy_currency_stale");
     await paymentChange?.validate(transaction);
     const previewChanges = auditChanges.length ? auditChanges : (Array.isArray(data.payload?.preview) ? data.payload.preview.slice(0, 80).map((change: { sheet?: string; row?: number; column?: number; before?: { v?: unknown }; after?: { v?: unknown } }) => ({ field: `${change.sheet || "Workbook"} · R${change.row || ""}C${change.column || ""}`, before: change.before?.v ?? null, after: change.after?.v ?? null, format: typeof (change.after?.v ?? change.before?.v) === "number" ? "number" as const : "text" as const })) : []);
@@ -201,6 +207,7 @@ export async function PATCH(request: Request) {
     if (promoted && projectBucket) await projectBucket.file(promoted.objectKey).delete({ ignoreNotFound: true }).catch(() => undefined);
     if (legacyProjection && projectBucket) await projectBucket.file(legacyProjection.objectKey).delete({ ignoreNotFound: true }).catch(() => undefined);
     if (activityDetailsObjectKey && projectBucket) await projectBucket.file(activityDetailsObjectKey).delete({ ignoreNotFound: true }).catch(() => undefined);
+    if (error instanceof Error && error.message === driveOnlyError) return NextResponse.json({ error: driveOnlyError }, { status: 409 });
     if (error instanceof Error && error.message === "legacy_currency_stale") return NextResponse.json({ error: "Project currency changed. Reopen these changes in a new budget draft.", code: "stale_currency" }, { status: 409 });
     throw error;
   }

@@ -95,7 +95,7 @@ describe("budget-line expense attachments", () => {
     expect(second.status).toBe(201);
 
     const payload = await (await GET()).json();
-    expect(mocks.budgetPayload).toHaveBeenCalledWith("project-1", { skipGoogleSync: true });
+    expect(mocks.budgetPayload).toHaveBeenCalledWith("project-1");
     expect(payload.expenses).toHaveLength(1);
     expect(payload.expenses[0]).toMatchObject({ id: "line-1", amount: 100, source: "workbook" });
     expect(payload.expenses[0].attachments.map((item: { documentId: string }) => item.documentId).sort()).toEqual(["pdf-1", "photo-1"]);

@@ -36,7 +36,6 @@ type Payload = {
   summaries: Record<GroupKey, Summary[]>;
   unsupported: string[]; editingAllowed: boolean; planVersion: number; actualsRevision: number;
   googleSyncError?: string;
-  googleSyncPending?: boolean;
   driveBudgetMode?: boolean;
   driveBudget?: DriveBudgetView;
 };
@@ -284,7 +283,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   const [googleNotice, setGoogleNotice] = useState("");
   const [googleRefreshFailed, setGoogleRefreshFailed] = useState(false);
   const googleLocked = false;
-  const savedBudgetOnly = Boolean(payload?.googleSyncError || payload?.googleSyncPending);
+  const savedBudgetOnly = Boolean(payload?.googleSyncError);
   const driveMode = payload?.driveBudgetMode === true;
   useEffect(() => {
     if (!driveMode || !canManageInventory || !productsRequested || mode !== "real") return;
@@ -322,8 +321,6 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   const openingCompletionRef = useRef<{ promise: Promise<boolean>; resolve: (ready: boolean) => void } | null>(null);
   const mountedRef = useRef(true);
   const budgetRequestRef = useRef(0);
-  const budgetReadRef = useRef<{ projectId: string | undefined; request: number; promise: Promise<boolean> } | null>(null);
-  const budgetShownProjectRef = useRef<string | undefined | null>(null);
   const budgetProjectRef = useRef(projectId);
   const saveInFlightRef = useRef(false);
   const pendingSnapshotRef = useRef<UniverWorkbook | null>(null);
@@ -343,72 +340,46 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
     return () => {
       mountedRef.current = false;
       budgetRequestRef.current += 1;
-      budgetReadRef.current = null;
       openingCompletionRef.current?.resolve(false);
       openingCompletionRef.current = null;
     };
   }, []);
   useEffect(() => () => { if (autosaveTimer.current) clearTimeout(autosaveTimer.current); }, []);
-  const refreshBudget = useCallback((options: { background?: boolean; storedFirst?: boolean } = {}): Promise<boolean> => {
-    const pending = budgetReadRef.current;
-    if (options.background && pending && pending.projectId === projectId) return pending.promise;
+  const refreshBudget = useCallback(async (): Promise<boolean> => {
     const request = ++budgetRequestRef.current;
     const isCurrent = () => mountedRef.current && request === budgetRequestRef.current && budgetProjectRef.current === projectId;
     setBudgetRefreshing(true);
-    const read = async (stored = false) => {
-      const response = await fetch("/api/budget", { cache: "no-store", ...(stored ? { headers: { "x-house-planner-budget-source": "stored" } } : {}) });
+    try {
+      const response = await fetch("/api/budget", { cache: "no-store" });
       const data = await readApiResponse(response);
+      if (!isCurrent()) return false;
       if (!response.ok) throw new Error(data.error);
-      return data;
-    };
-    const operation: Promise<boolean> = (async () => {
-      try {
-        if (options.storedFirst && budgetShownProjectRef.current !== projectId) {
-          // Show the saved plan and current ledger without waiting for Drive.
-          // If that snapshot is unavailable, the normal read can still recover it.
-          try {
-            const saved = await read(true);
-            if (!isCurrent()) return false;
-            budgetShownProjectRef.current = projectId;
-            setPayload({ ...saved, editingAllowed: false, googleSyncPending: !saved.driveBudgetMode }); setError("");
-          } catch { if (!isCurrent()) return false; }
-        }
-        const data = await read();
-        if (!isCurrent()) return false;
-        budgetShownProjectRef.current = projectId;
-        // Keep the draft snapshot and its base version; only replace official totals.
-        setPayload(data); setError("");
-        return true;
-      } catch (reason) {
-        if (!isCurrent()) return false;
-        const message = reason instanceof Error ? reason.message : "Budget unavailable";
-        setPayload((current) => current?.googleSyncPending ? { ...current, googleSyncPending: false, googleSyncError: message, editingAllowed: false } : current);
-        throw reason;
-      } finally {
-        if (isCurrent()) setBudgetRefreshing(false);
-        if (budgetReadRef.current?.request === request) budgetReadRef.current = null;
-      }
-    })();
-    budgetReadRef.current = { projectId, request, promise: operation };
-    return operation;
+      setPayload(data);
+      setError("");
+      return true;
+    } catch (reason) {
+      if (!isCurrent()) return false;
+      throw reason;
+    } finally {
+      if (isCurrent()) setBudgetRefreshing(false);
+    }
   }, [projectId]);
-  useEffect(() => () => { budgetRequestRef.current += 1; budgetReadRef.current = null; budgetShownProjectRef.current = null; }, [mode, projectId]);
+  useEffect(() => () => { budgetRequestRef.current += 1; }, [mode, projectId]);
   useEffect(() => {
     if (mode === "demo") return;
     const timer = window.setTimeout(() => {
-      void refreshBudget({ background: true, storedFirst: true }).catch((reason) => setError(reason instanceof Error ? reason.message : "Budget unavailable"));
+      void refreshBudget().catch((reason) => setError(reason instanceof Error ? reason.message : "Budget unavailable"));
     }, 0);
     return () => { window.clearTimeout(timer); };
-  }, [mode, projectId, refreshRevision, refreshBudget]);
+  }, [mode, refreshRevision, refreshBudget]);
 
   useEffect(() => {
     if (mode !== "real" || editor) return;
-    const refresh = () => setRefreshRevision((value) => value + 1);
     const refreshCommittedChange = () => {
-      void refreshBudget({ storedFirst: true }).catch((reason) => setError(reason instanceof Error ? reason.message : "Budget unavailable"));
+      void refreshBudget().catch((reason) => setError(reason instanceof Error ? reason.message : "Budget unavailable"));
     };
-    window.addEventListener("focus", refresh); window.addEventListener("houseplanner-budget-updated", refreshCommittedChange);
-    return () => { window.removeEventListener("focus", refresh); window.removeEventListener("houseplanner-budget-updated", refreshCommittedChange); };
+    window.addEventListener("houseplanner-budget-updated", refreshCommittedChange);
+    return () => { window.removeEventListener("houseplanner-budget-updated", refreshCommittedChange); };
   }, [mode, editor, refreshBudget]);
 
   const filtered = useMemo(() => payload?.lines.filter((line) => {
@@ -879,7 +850,6 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   const paymentFeedback = paymentNotice && <div className="budget-payment-notice" role="status">{paymentNotice}{paymentRefreshFailed && <button type="button" className="secondary-button" onClick={() => void refreshAfterPayment()}>{t(language, "Refresh total", "Actualizar total")}</button>}</div>;
   const googleFeedback = googleNotice && <div className="budget-payment-notice" role={googleRefreshFailed ? "alert" : "status"}>{googleNotice}{googleRefreshFailed && <button type="button" className="secondary-button" disabled={googleBusy} onClick={() => void refreshAfterGoogle()}>{t(language, "Refresh budget", "Actualizar presupuesto")}</button>}</div>;
   const googleSyncWarning = payload.googleSyncError && <div className="warning-banner" role="alert"><strong>{t(language, "Showing the saved budget in read-only mode.", "Mostrando el presupuesto guardado en modo de solo lectura.")}</strong> {t(language, "Google changes are pending synchronization. Recorded payments remain included. Retry Google synchronization before editing the budget.", "Los cambios de Google están pendientes de sincronización. Se incluyen los pagos registrados. Reintenta la sincronización con Google antes de editar el presupuesto.")} <span>{payload.googleSyncError}</span></div>;
-  const googleSyncProgress = payload.googleSyncPending && !payload.googleSyncError && <div className="budget-payment-notice" role="status"><BudgetSpinner />{t(language, "Showing the saved budget and recorded payments. Updating from Google…", "Mostrando el presupuesto guardado y los pagos registrados. Actualizando desde Google…")}</div>;
   if (editor && !driveMode) return <div className="budget-editor-page">
     <div className="budget-editor-bar">
       <button className="secondary-button" disabled={savingNow || submitting || googleBusy} onClick={() => void closeEditor()}>← {t(language, "Dashboard", "Panel")}</button>
@@ -896,7 +866,6 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
     {paymentFeedback}
     {googleFeedback}
     {googleSyncWarning}
-    {googleSyncProgress}
     {googleOpen && <GoogleSheetsEditing language={language} busy={savingNow || submitting} onWorkingChange={setGoogleBusy} onSynced={refreshAfterGoogle} />}
     {googleLocked && <p role="status">{t(language, "Editing in Google Sheets. Import changes before continuing here.", "Edición en Google Sheets. Trae los cambios antes de continuar aquí.")}</p>}
     {<BudgetTableEditor key={`${draftId}-${editorGeneration}`} ref={editorHandleRef} data={displayedEditor || editor} language={language} currency={currency} canEdit={canEdit} projectId={projectId} purchaseLines={canManageInventory ? payload.lines : []} paymentTotals={mode === "real" ? Object.fromEntries(payload.lines.map((line) => [line.id, line.paid])) : undefined} canCreatePurchases={canEdit && canViewPurchases && canManageInventory} onRegisterPayment={canRegisterPayments && !googleBusy ? (budgetLineId, item) => setPaymentContext({ budgetLineId, item, paymentsModelVersion: payload.paymentsModelVersion }) : undefined} renderPaymentHistory={renderPaymentHistory} quoteDefaultsAllowed={canEdit && !submitted && !googleBusy && !googleLocked && !savedBudgetOnly} demo={mode === "demo"} formatDemoValue={formatDemoValue} readOnly={!canEdit || submitted || googleBusy || googleLocked || savedBudgetOnly || savingNow || submitting} onSnapshot={(snapshot) => { if (mode === "demo") { void autosave(snapshot); return; } if (autosaveTimer.current) clearTimeout(autosaveTimer.current); autosaveTimer.current = setTimeout(() => void autosave(snapshot), 650); setSaveState(t(language, "Unsaved changes…", "Cambios sin guardar…")); }} />}
@@ -917,11 +886,9 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
       </div>
     </div>
     {openingEditor && <div className="budget-action-status" role="status"><BudgetSpinner /><span>{saveState}</span></div>}
-    {budgetRefreshing && !openingEditor && !savedBudgetOnly && !googleBusy && <div className="budget-refresh-status" role="status"><BudgetSpinner />{t(language, "Updating budget…", "Actualizando presupuesto…")}</div>}
     {mode === "real" && canEdit && !driveMode && <GoogleSheetsEditing language={language} busy={openingEditor} onWorkingChange={setGoogleBusy} onSynced={refreshAfterGoogle} onConnectionUrl={setConnectionUrl} />}
     {mode === "real" && <DriveBudgetPanel key={projectId} language={language} currency={currency} view={payload.driveBudget} fileUrl={connectionUrl} canAnalyze={isOwner && canEdit} onChanged={refreshBudget} />}
     {googleSyncWarning}
-    {googleSyncProgress}
     {paymentFeedback}
     {googleFeedback}
     {publishNotice && <div className="version-state published-notice" role="status">✓ {publishNotice}</div>}

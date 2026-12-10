@@ -165,10 +165,14 @@ it("returns 409 and preserves the published budget when a source cell changes un
 
   const refreshed = await analyzeDriveBudget(projectId, new AbortController().signal);
   expect((await confirmAnalysis(refreshed, [line.id])).status).toBe(200);
-  expect(await driveBudgetView(projectId, true)).toMatchObject({
-    revision: version, changed: false,
+  mocks.googleState.mockClear();
+  mocks.googleRead.mockClear();
+  expect(await driveBudgetView(projectId)).toMatchObject({
+    revision: version,
     items: { [line.id]: { sources: [{ tab: "Plan" }, { tab: "Alcance", text: "D6 14 tubos de PVC" }] } },
   });
+  expect(mocks.googleState).not.toHaveBeenCalled();
+  expect(mocks.googleRead).not.toHaveBeenCalled();
 });
 
 it("discards staged files when the analyzed content changes while preparing a publication", async () => {
@@ -272,7 +276,7 @@ it("preserves linked payments and products when applying a rename and rejects a 
     ...receipt.inventory,
     products: [receipt.inventory.products[0], { ...receipt.inventory.products[1], budgetLineId: line.id }, receipt.inventory.products[2]],
   });
-  expect((await driveBudgetView(projectId, true))).toMatchObject({ revision: "10", changed: false, items: { [line.id]: { sources: [
+  expect((await driveBudgetView(projectId))).toMatchObject({ revision: "10", items: { [line.id]: { sources: [
     { tab: sheet.name, range: "A8:E8" }, { tab: "Alcance", text: "B2 Diseño integral de vivienda con informe" },
   ] } } });
   expect(await pendingDriveBudgetReview(projectId)).toBeNull();

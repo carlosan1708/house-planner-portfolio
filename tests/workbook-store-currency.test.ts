@@ -16,7 +16,6 @@ const state = vi.hoisted(() => {
 
 vi.mock("firebase-admin/firestore", () => ({ FieldValue: { serverTimestamp: () => "server-time" } }));
 vi.mock("@/lib/project-currency", () => ({ readProjectCurrency: state.read, lockProjectCurrency: state.lock }));
-vi.mock("@/lib/google-budget", () => ({ syncGoogleBudget: async () => null }));
 vi.mock("@/lib/firebase-admin", () => ({
   firestore: {
     collection: (collection: string) => ({ doc: (id: string) => state.ref(collection, id), where: (_field: string, _operator: string, value: unknown) => state.query(collection, value) }),
@@ -46,14 +45,14 @@ beforeEach(() => { vi.clearAllMocks(); state.records.clear(); state.objects.clea
 
 describe("canonical project currency in stored workbooks", () => {
   it("creates an editable USD zero starter without locking currency or materializing financial records", async () => {
-    const config = await workbookConfig(projectId, { skipGoogleSync: true });
+    const config = await workbookConfig(projectId);
     expect(config).toMatchObject({ currency: "USD", currencyEditable: true });
     expect(state.records.get(configKey)?.currencyEditable).toBe(true);
     expect(state.lock).not.toHaveBeenCalled();
     const workbook = await loadWorkbook(state.objects.get(config.objectKey)!);
     expect(workbookCurrency(workbook)).toBe("USD");
     expect(readBudgetLines(workbook)[0].objective).toBe(0);
-    await budgetPayload(projectId, { skipGoogleSync: true });
+    await budgetPayload(projectId);
     expect(state.batchWrites).not.toHaveBeenCalled();
     expect([...state.records.keys()]).toEqual([configKey]);
   });
@@ -64,7 +63,7 @@ describe("canonical project currency in stored workbooks", () => {
     state.objects.set(key, await writeWorkbook(workbook));
     state.records.set(configKey, { workbookObjectKey: key, currencyEditable: true });
     state.records.set(`${PROJECTS}/${projectId}`, { currency: "USD" });
-    const result = await loadOfficialWorkbook(projectId, { skipGoogleSync: true });
+    const result = await loadOfficialWorkbook(projectId);
     expect(result.config.currency).toBe("USD");
     expect(workbookCurrency(result.workbook)).toBe("USD");
     expect(readBudgetLines(result.workbook)[0].objective).toBe(123.45);
@@ -79,7 +78,7 @@ describe("canonical project currency in stored workbooks", () => {
     state.records.set(configKey, { workbookObjectKey: key, paymentsModelVersion: 2, workbookPlanVersion: 2 });
     state.records.set(`${EXPENSE_PAYMENTS}/usd-payment`, { projectId, budgetLineId: id, currency: "USD", amount: 25.5 });
     state.records.set(`${PURCHASES}/outside-crc`, { projectId, outsideObjective: true, currency: "CRC", amount: 700 });
-    const payload = await budgetPayload(projectId, { skipGoogleSync: true });
+    const payload = await budgetPayload(projectId);
     expect(payload).toMatchObject({ currency: "USD", objective: 0, spent: 0, outsideObjective: { USD: 25.5, CRC: 700, budgetLinesUSD: 25.5, budgetLinesCRC: 0 } });
   });
 
@@ -89,7 +88,7 @@ describe("canonical project currency in stored workbooks", () => {
     state.records.set(configKey, { workbookObjectKey: key });
     state.records.set(`${OVERRIDES}/old-paid`, { projectId, sheetName: "Presupuesto", rowIndex: 3, columnIndex: 14, value: 375.75 });
     state.records.set(`${OVERRIDES}/old-status`, { projectId, sheetName: "Presupuesto", rowIndex: 3, columnIndex: 13, value: "Completada" });
-    const { workbook } = await loadOfficialWorkbook(projectId, { skipGoogleSync: true });
+    const { workbook } = await loadOfficialWorkbook(projectId);
     expect(readBudgetLines(workbook)[0]).toMatchObject({ paid: 375.75, status: "Completada", objective: 1000, quote: 1100 });
     expect(workbook.getWorksheet("Presupuesto")!.getCell("O4").value).toBe("");
     expect(workbook.getWorksheet("Presupuesto")!.getCell("J4").numFmt).toBe("$#,##0.00");
@@ -103,7 +102,7 @@ describe("canonical project currency in stored workbooks", () => {
     state.records.set(configKey, { workbookObjectKey: key, paymentsModelVersion: 2 });
     state.records.set(`${OVERRIDES}/paid`, { projectId, sheetName: "Presupuesto", rowIndex: 3, columnIndex: legacy ? 14 : 9, value: 9999 });
     state.records.set(`${OVERRIDES}/regulatory`, { projectId, sheetName: "Presupuesto", rowIndex: 3, columnIndex: legacy ? 9 : 16, value: "Updated regulation" });
-    const result = await loadOfficialWorkbook(projectId, { skipGoogleSync: true });
+    const result = await loadOfficialWorkbook(projectId);
     expect(readBudgetLines(result.workbook)[0].paid).toBe(125.5);
     expect(result.workbook.getWorksheet("Presupuesto")!.getCell("Q4").value).toBe("Updated regulation");
   });

@@ -1,6 +1,5 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { createHash } from "node:crypto";
-import { syncGoogleBudget } from "./google-budget";
 import { readProjectCurrency } from "./project-currency";
 import { paymentLedgerState } from "./expense-ledger";
 import { applyExpensePaymentsToBudget, summarizeOutsideObjectivePurchases } from "./expense-records";
@@ -33,8 +32,7 @@ export async function getWorkbookPayments(projectId: string): Promise<WorkbookPa
   return snapshot.docs.map((document) => ({ ...document.data(), id: document.id }));
 }
 
-export async function workbookConfig(projectId: string, options: { skipGoogleSync?: boolean } = {}) {
-  if (!options.skipGoogleSync) await syncGoogleBudget(projectId);
+export async function workbookConfig(projectId: string) {
   const ref = firestore.collection(CONFIG).doc(projectConfigDoc(projectId)); let snapshot = await ref.get();
   const currency = await readProjectCurrency(projectId);
   if (!snapshot.exists && projectId !== LEGACY_PROJECT_ID) {
@@ -58,9 +56,9 @@ export async function workbookConfig(projectId: string, options: { skipGoogleSyn
   };
 }
 
-export async function loadOfficialWorkbook(projectId: string, options: { legacyOverrides?: boolean; skipGoogleSync?: boolean } = {}) {
+export async function loadOfficialWorkbook(projectId: string, options: { legacyOverrides?: boolean } = {}) {
   if (!projectBucket) throw new Error("Storage is unavailable");
-  const config = await workbookConfig(projectId, { skipGoogleSync: options.skipGoogleSync });
+  const config = await workbookConfig(projectId);
   const [bytes] = await projectBucket.file(config.objectKey).download();
   const workbook = await loadWorkbook(bytes);
   if (options.legacyOverrides !== false && !config.driveBudgetApplied) {
@@ -99,8 +97,8 @@ async function databaseLines(projectId: string, fallback: BudgetLine[], planVers
   return fallback;
 }
 
-export async function budgetPayload(projectId: string, options: { skipGoogleSync?: boolean } = {}) {
-  const { workbook, config, sourceBytes } = await loadOfficialWorkbook(projectId, { skipGoogleSync: options.skipGoogleSync });
+export async function budgetPayload(projectId: string) {
+  const { workbook, config, sourceBytes } = await loadOfficialWorkbook(projectId);
   const historicalLines = config.currencyEditable ? readBudgetLines(workbook) : await databaseLines(projectId, readBudgetLines(workbook), config.planVersion, config.actualsRevision);
   const lines = applyExpensePaymentsToBudget(historicalLines, await getWorkbookPayments(projectId), { paymentsModelVersion: config.paymentsModelVersion, currency: config.currency });
   const purchases = await firestore.collection(PURCHASES).where("projectId", "==", projectId).get();

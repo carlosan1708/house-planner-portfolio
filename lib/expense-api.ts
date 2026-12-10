@@ -12,7 +12,7 @@ export function expenseIso(value: unknown) {
 }
 
 export async function paidBudgetLines(projectId: string) {
-  const budget = await budgetPayload(projectId, { skipGoogleSync: true });
+  const budget = await budgetPayload(projectId);
   return budget.lines.filter((line) => line.paid > 0).map((line) => ({
     id: line.id,
     label: line.item,
@@ -23,13 +23,13 @@ export async function paidBudgetLines(projectId: string) {
 }
 
 export async function expenseBudgetLines(projectId: string) {
-  const budget = await budgetPayload(projectId, { skipGoogleSync: true });
+  const budget = await budgetPayload(projectId);
   return budget.lines.map((line) => ({ id: line.id, label: line.item, chapter: line.chapter, supplier: line.supplier, paid: line.paid }));
 }
 
 export async function validateExpenseBudgetLine(projectId: string, id: string | null) {
   if (!id) return null;
-  const budget = await budgetPayload(projectId, { skipGoogleSync: true });
+  const budget = await budgetPayload(projectId);
   const line = budget.lines.find((item) => item.id === id);
   return line ? { id: line.id, label: line.item, chapter: line.chapter, supplier: line.supplier, paid: line.paid,
     // budgetPayload retains the official workbook's historical amount separately

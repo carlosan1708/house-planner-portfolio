@@ -189,12 +189,12 @@ test("manually reviews a Google budget analysis and opens three independent subr
   const source = { tab: "Acabados por zona", range: "B21:E21", text: "B21 Porcelanato · E21 Sí" };
   const before = { id: line.id, name: line.item, payments: 2, products: 1, purchases: 1, historicalPaid: 0 };
   const updated = { ...line, item: "Porcelanato de baño", outsideObjective: true };
-  const view = { fileUrl: "https://docs.google.com/spreadsheets/d/synthetic-budget/edit", analyzedAt: stamp, revision: "7", changed: true, items: { [line.id]: { summary: "Porcelanato exterior", sources: [source], objective: null, quote: 50000 } } };
+  const view = { fileUrl: "https://docs.google.com/spreadsheets/d/synthetic-budget/edit", analyzedAt: stamp, revision: "7", items: { [line.id]: { summary: "Porcelanato exterior", sources: [source], objective: null, quote: 50000 } } };
   let applied = false;
   let driveRevision = 8;
   const actions: unknown[] = [];
   await page.route("**/api/budget", (route) => route.fulfill({ json: { ...budget, editingAllowed: false, driveBudgetMode: true, paymentsModelVersion: 2,
-    lines: applied ? [updated] : [line], driveBudget: { ...view, changed: !applied, revision: applied ? "8" : "7" },
+    lines: applied ? [updated] : [line], driveBudget: { ...view, revision: applied ? "8" : "7" },
   } }));
   await page.route("**/api/inventory", (route) => route.fulfill({ json: { receipts: [{ id: "receipt", products: [{ name: "Porcelanato mate", quantity: 12, unit: "cajas", budgetLineId: line.id }] }] } }));
   await page.route("**/api/budget/analysis", async (route) => {
@@ -210,7 +210,8 @@ test("manually reviews a Google budget analysis and opens three independent subr
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${address}/projects/house/budget`);
-  await expect(page.getByText("La hoja cambió desde el último análisis.")).toBeVisible();
+  await expect(page.getByText(/Último análisis.*Revisión 7/)).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByRole("button", { name: "Editar presupuesto", exact: true })).toHaveCount(0);
   expect(actions).toEqual([]);
   const card = page.locator(".drive-budget-line");
@@ -266,29 +267,25 @@ test("opens the exact payment, purchase and budget line from receipt links", asy
   await expect(card).toBeInViewport();
 });
 
-test("shows the saved budget before a slow Google read and shares background refreshes", async ({ page }) => {
-  const writes = await fixtures(page);
-  let canonicalRead: Route | null = null, budgetReads = 0;
+test("imports changes only when the Google update button is clicked", async ({ page }) => {
+  const writes = await fixtures(page, { historicalPaid: 685349, googleSync: { nextWorkbookPaid: 0 } });
+  let budgetReads = 0;
   await page.route("**/api/budget", async (route) => {
     budgetReads++;
-    if (route.request().headers()["x-house-planner-budget-source"] === "stored") return route.fallback();
-    canonicalRead = route;
+    await route.fallback();
   });
   await page.goto(`${address}/projects/house/budget`);
-  await expect(paidValue(page, line.item)).toHaveText(crc(line.paid));
-  await expect(page.getByRole("status").filter({ hasText: "Actualizando desde Google" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Editar presupuesto", exact: true })).toBeDisabled();
-  await expect.poll(() => Boolean(canonicalRead)).toBe(true);
-  for (let index = 0; index < 4; index++) {
-    await page.evaluate(() => { window.dispatchEvent(new Event("focus")); });
-    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  }
-  expect(budgetReads).toBe(2);
-  expect(writes).toHaveLength(0);
-  await (canonicalRead as unknown as Route).fulfill({ json: budget });
-  await expect(page.getByRole("status").filter({ hasText: "Actualizando desde Google" })).toHaveCount(0);
+  await expect(paidValue(page, line.item)).toHaveText(crc(685349));
   await expect(page.getByRole("button", { name: "Editar presupuesto", exact: true })).toBeEnabled();
-  await expect(paidValue(page, line.item)).toHaveText(crc(line.paid));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect(budgetReads).toBe(1);
+  expect(googleSyncWrites(writes)).toHaveLength(0);
+  await expect(page.getByRole("status").filter({ hasText: "Actualizando" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Actualizar desde Google", exact: true }).click();
+  await expect(paidValue(page, line.item)).toHaveText(crc(0));
+  expect(budgetReads).toBe(2);
+  expect(googleSyncWrites(writes)).toHaveLength(1);
 });
 
 for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 }]) {
@@ -520,7 +517,7 @@ test("ignores an older dashboard budget read that arrives after the Google edito
   await page.goto(`${address}/projects/house/budget`);
   await expect(paidValue(page, line.item)).toHaveText(crc(685349));
   holdNext = true;
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.evaluate(() => window.dispatchEvent(new Event("houseplanner-budget-updated")));
   await expect.poll(() => Boolean(staleRoute)).toBe(true);
   await page.getByRole("button", { name: "Editar presupuesto", exact: true }).click();
   await expect(page.getByRole("spinbutton", { name: `${line.item} Objetivo`, exact: true })).toBeVisible();
@@ -617,7 +614,7 @@ test("keeps dashboard editing disabled through the Google mutation and canonical
   expect(writes.filter((body) => body.action === "create")).toHaveLength(0);
 });
 
-test("shares a pending Google refresh with focus and retries a failed canonical read", async ({ page }) => {
+test("keeps a pending Google refresh manual and retries a failed budget read", async ({ page }) => {
   const writes = await fixtures(page, { historicalPaid: 685349, googleSync: { nextWorkbookPaid: 0 } });
   let synchronized = false, readsAfterSync = 0, googleRead: Route | null = null;
   await page.route("**/api/google-sheets", async (route) => {

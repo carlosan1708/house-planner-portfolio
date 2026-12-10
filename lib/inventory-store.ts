@@ -6,7 +6,7 @@ import { loadOfficialWorkbook } from "./workbook-store";
 import { readBudgetLines } from "./workbook";
 
 export async function getInventoryBudgetCatalogue(projectId: string) {
-  const { workbook } = await loadOfficialWorkbook(projectId, { skipGoogleSync: true });
+  const { workbook } = await loadOfficialWorkbook(projectId);
   return readBudgetLines(workbook).map(({ id, item, chapter }) => ({ id, item, chapter }));
 }
 

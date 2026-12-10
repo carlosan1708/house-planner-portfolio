@@ -18,7 +18,7 @@ describe("expense budget-line reads", () => {
 
   it("reads the stored official workbook without starting another Google sync", async () => {
     expect(await paidBudgetLines("project-1")).toEqual([{ id: "paid", label: "Arquitectura", chapter: "Profesionales", supplier: "Arquitecto", paid: 900000 }]);
-    expect(mocks.budgetPayload).toHaveBeenCalledWith("project-1", { skipGoogleSync: true });
+    expect(mocks.budgetPayload).toHaveBeenCalledWith("project-1");
   });
 
   it("retains raw historical paid and source versions instead of using ledger-inclusive actuals", async () => {
@@ -26,7 +26,7 @@ describe("expense budget-line reads", () => {
       { id: "permit", item: "Permiso municipal", chapter: "Permisos", supplier: "Municipalidad", paid: 1030600, workbookPaid: 515300 },
     ] });
     expect(await validateExpenseBudgetLine("project-1", "permit")).toEqual({ id: "permit", label: "Permiso municipal", chapter: "Permisos", supplier: "Municipalidad", paid: 1030600, workbookPaid: 515300, planVersion: 3, actualsRevision: 7 });
-    expect(mocks.budgetPayload).toHaveBeenCalledWith("project-1", { skipGoogleSync: true });
+    expect(mocks.budgetPayload).toHaveBeenCalledWith("project-1");
     expect(await validateExpenseBudgetLine("project-1", "missing")).toBeNull();
   });
 });

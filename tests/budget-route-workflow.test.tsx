@@ -59,137 +59,51 @@ async function awaitSheet() { await vi.waitFor(() => expect(container.querySelec
 async function clickDashboard() { await act(async () => { [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("← Panel"))!.click(); }); }
 
 describe("budget category URLs", () => {
-  it("shows the saved budget while Google is slow and coalesces repeated background refreshes", async () => {
-    let finishCanonical!: (response: Response) => void;
-    const canonical = new Promise<Response>((resolve) => { finishCanonical = resolve; });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input) !== "/api/budget") throw new Error(`Unexpected request: ${input}`);
-      if (new Headers(init?.headers).get("x-house-planner-budget-source") === "stored")
-        return new Response(JSON.stringify({ ...budget, editingAllowed: false, googleSyncPending: true }));
-      return canonical;
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    vi.useFakeTimers();
-    try {
-      await renderWorkspace({ routeScope: null });
-      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get("x-house-planner-budget-source")).toBe("stored");
-      expect(new Headers(fetchMock.mock.calls[1][1]?.headers).has("x-house-planner-budget-source")).toBe(false);
-      expect(container.querySelector(".budget-metrics")).not.toBeNull();
-      expect(container.textContent).toContain("Baldosas");
-      expect(container.textContent).not.toContain("Cargando presupuesto");
-      const editButton = () => [...container.querySelectorAll("button")].find((button) => button.textContent === "Editar presupuesto");
-      expect(editButton()?.disabled).toBe(true);
-      for (let repeat = 0; repeat < 4; repeat++) {
-        await act(async () => {
-          window.dispatchEvent(new Event("focus"));
-        });
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(3_000);
-        });
-        expect(fetchMock).toHaveBeenCalledTimes(2);
-        expect(container.querySelector(".budget-metrics")).not.toBeNull();
-      }
-      await act(async () => {
-        finishCanonical(new Response(JSON.stringify({ ...budget, lines: [{ ...line, item: "Baldosas actualizadas" }], planVersion: 2 })));
-      });
-      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-      expect(container.textContent).toContain("Baldosas actualizadas");
-      expect(editButton()?.disabled).toBe(false);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-    } finally { vi.useRealTimers(); }
-  });
-
-  it("lets a confirmed workbook update supersede an older in-flight Google read", async () => {
-    let finishOlder!: (response: Response) => void;
-    const older = new Promise<Response>((resolve) => { finishOlder = resolve; });
-    let canonicalReads = 0;
-    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      if (new Headers(init?.headers).get("x-house-planner-budget-source") === "stored")
-        return new Response(JSON.stringify({ ...budget, editingAllowed: false, googleSyncPending: true }));
-      if (++canonicalReads === 1) return older;
-      return new Response(JSON.stringify({ ...budget, lines: [{ ...line, item: "Partida importada" }], planVersion: 2 }));
-    }));
+  it("loads the published budget once and keeps it when the tab regains focus", async () => {
+    const api = vi.fn(async () => new Response(JSON.stringify(budget)));
+    vi.stubGlobal("fetch", api);
     await renderWorkspace({ routeScope: null });
-    await vi.waitFor(() => expect(container.querySelector(".budget-metrics")).not.toBeNull());
-    await act(async () => { window.dispatchEvent(new Event("houseplanner-budget-updated")); });
-    await vi.waitFor(() => expect(container.textContent).toContain("Partida importada"));
-    await act(async () => { finishOlder(new Response(JSON.stringify(budget))); });
-    expect(canonicalReads).toBe(2);
-    expect(container.textContent).toContain("Partida importada");
+    await vi.waitFor(() => expect(container.textContent).toContain("Baldosas"));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(api).toHaveBeenCalledExactlyOnceWith("/api/budget", { cache: "no-store" });
+    expect(container.textContent).not.toContain("Actualizando presupuesto");
     expect(container.textContent).not.toContain("Actualizando desde Google");
   });
 
-  it("lets a slow saved read finish despite focus events every three seconds", async () => {
-    let finishSaved!: (response: Response) => void;
-    let finishCanonical!: (response: Response) => void;
-    const saved = new Promise<Response>((resolve) => { finishSaved = resolve; });
-    const canonical = new Promise<Response>((resolve) => { finishCanonical = resolve; });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input) !== "/api/budget") throw new Error(`Unexpected request: ${input}`);
-      return new Headers(init?.headers).get("x-house-planner-budget-source") === "stored" ? saved : canonical;
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    vi.useFakeTimers();
-    try {
-      await renderWorkspace({ routeScope: null });
-      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-      expect(fetchMock).toHaveBeenCalledOnce();
-      for (let repeat = 0; repeat < 4; repeat++) {
-        await act(async () => {
-          window.dispatchEvent(new Event("focus"));
-        });
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(3_000);
-        });
-        expect(fetchMock).toHaveBeenCalledOnce();
-      }
-      await act(async () => {
-        finishSaved(new Response(JSON.stringify({ ...budget, editingAllowed: false, googleSyncPending: true })));
-      });
-      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-      expect(container.querySelector(".budget-metrics")).not.toBeNull();
-      expect(container.textContent).not.toContain("Cargando presupuesto");
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-      await act(async () => {
-        finishCanonical(new Response(JSON.stringify(budget)));
-      });
-      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-      expect(container.querySelector(".budget-metrics")).not.toBeNull();
-    } finally { vi.useRealTimers(); }
+  it("lets a committed workbook update supersede an older in-flight read", async () => {
+    let finishOlder!: (response: Response) => void;
+    const older = new Promise<Response>((resolve) => { finishOlder = resolve; });
+    const api = vi.fn(async () => new Response(JSON.stringify(budget)));
+    api.mockImplementationOnce(() => older);
+    api.mockImplementationOnce(async () => new Response(JSON.stringify({ ...budget, lines: [{ ...line, item: "Partida importada" }], planVersion: 2 })));
+    vi.stubGlobal("fetch", api);
+    await renderWorkspace({ routeScope: null });
+    await vi.waitFor(() => expect(api).toHaveBeenCalledOnce());
+    await act(async () => { window.dispatchEvent(new Event("houseplanner-budget-updated")); });
+    await vi.waitFor(() => expect(container.textContent).toContain("Partida importada"));
+    await act(async () => { finishOlder(new Response(JSON.stringify(budget))); });
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Partida importada");
   });
 
-  it("waits for the canonical budget before opening a linked category from the saved snapshot", async () => {
-    let finishCanonical!: (response: Response) => void;
-    const canonical = new Promise<Response>((resolve) => { finishCanonical = resolve; });
+  it("waits for the published budget before opening a linked category", async () => {
+    let finishBudget!: (response: Response) => void;
+    const saved = new Promise<Response>((resolve) => { finishBudget = resolve; });
     const actions: unknown[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "/api/budget") {
-        if (new Headers(init?.headers).get("x-house-planner-budget-source") === "stored")
-          return new Response(JSON.stringify({ ...budget, editingAllowed: false, googleSyncPending: true }));
-        return canonical;
-      }
+      if (url === "/api/budget") return saved;
       if (url === "/api/workbook/drafts") {
-        const body = JSON.parse(String(init?.body || "{}")); actions.push(body);
+        actions.push(JSON.parse(String(init?.body || "{}")));
         return new Response(JSON.stringify({ id: "new-private-draft", revision: 1, workbook: workbook(), rowMaps: { Pisos: { 4: 4 } } }), { status: 201 });
       }
       throw new Error(`Unexpected request: ${url}`);
     }));
-    vi.useFakeTimers();
-    try {
-      await renderWorkspace();
-      await act(async () => { await vi.advanceTimersByTimeAsync(5); });
-      expect(container.querySelector(".budget-metrics")).not.toBeNull();
-      expect(actions).toEqual([]);
-      await act(async () => {
-        finishCanonical(new Response(JSON.stringify(budget)));
-      });
-      await act(async () => { await vi.advanceTimersByTimeAsync(5); });
-      expect(actions).toEqual([{ action: "create", scope: { key: "chapter", label: "Pisos" }, expectedCurrency: "CRC" }]);
-      expect(container.querySelector('input[aria-label="Baldosas Objetivo"]')).not.toBeNull();
-    } finally { vi.useRealTimers(); }
+    await renderWorkspace();
+    expect(actions).toEqual([]);
+    await act(async () => { finishBudget(new Response(JSON.stringify(budget))); });
+    await awaitSheet();
+    expect(actions).toEqual([{ action: "create", scope: { key: "chapter", label: "Pisos" }, expectedCurrency: "CRC" }]);
   });
 
   it.each([

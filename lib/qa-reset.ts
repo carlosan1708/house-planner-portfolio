@@ -111,7 +111,7 @@ export async function resetQaWorkspace(actor: MemberRecord) {
     await firestore.recursiveDelete(distributionRef(actor.projectId));
     await firestore.recursiveDelete(distributionRequestRef(actor.projectId));
     await projectBucket.deleteFiles({ prefix: `${projectStoragePrefix(actor.projectId)}/`, force: true });
-    await workbookConfig(actor.projectId, { skipGoogleSync: true });
+    await workbookConfig(actor.projectId);
     await Promise.all([
       ensureExpenseInvoiceFolder(actor.projectId, actor.email),
       ensureExpensePurchaseFolder(actor.projectId, actor.email),
