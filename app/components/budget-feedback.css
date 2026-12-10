@@ -110,6 +110,11 @@
   .budget-sheet-subrow > td { padding: 0 10px 9px; }
 }
 .drive-budget-review ul { margin: 6px 0; padding-inline-start: 24px; }
+.drive-budget-panel .drive-budget-copy-status { flex-basis: 100%; color: #2d5a46; }
+.drive-budget-copy-fallback { display: grid; flex: 1 1 100%; gap: 10px; min-width: 0; }
+.drive-budget-copy-fallback label { display: grid; gap: 6px; font-size: 14px; }
+.drive-budget-copy-fallback textarea { width: 100%; min-width: 0; resize: vertical; padding: 10px; font: inherit; line-height: 1.5; }
+.drive-budget-copy-fallback button { justify-self: start; min-height: 44px; }
 .drive-budget-review { border-top: 1px solid #dce5ea; margin-top: 12px; padding-top: 12px; overflow-wrap: anywhere; }
 .drive-budget-review select { max-width: 100%; }
 
