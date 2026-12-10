@@ -314,6 +314,7 @@ test("copies instructions for the linked Google Sheet and offers manual copy whe
   await expect(fallback).toHaveValue(prompt);
   await panel.getByRole("button", { name: "Cerrar", exact: true }).click();
   await expect(fallback).toHaveCount(0);
+  await expect(button).toBeFocused();
 
   sheetUrl = "";
   await page.goto(`${address}/projects/house/budget?role=viewer`);

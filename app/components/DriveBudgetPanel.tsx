@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { readJsonResponse } from "@/lib/api-client";
 import { budgetSheetEditPrompt } from "@/lib/budget-sheet-edit-prompt";
 import type { ProjectCurrency } from "@/lib/currency";
@@ -17,6 +17,7 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
   const [working, setWorking] = useState("");
   const [message, setMessage] = useState("");
   const [copyState, setCopyState] = useState<{ url: string; result: "copied" | "manual" } | null>(null);
+  const copyButtonRef = useRef<HTMLButtonElement>(null);
   const es = language === "es";
   const active = Boolean(view);
   const url = view?.fileUrl || fileUrl;
@@ -89,7 +90,7 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
     {message && <p role="alert">{message}</p>}
     <div className="budget-actions">
       {url && active && <a className="secondary-button link-button" href={url} target="_blank" rel="noopener noreferrer">{es ? "Abrir en Google Sheets ↗" : "Open in Google Sheets ↗"}</a>}
-      {spreadsheetUrl && <button className="secondary-button" type="button" onClick={() => void copyEditPrompt()}>{es ? "Copiar prompt de edición" : "Copy AI editing prompt"}</button>}
+      {spreadsheetUrl && <button ref={copyButtonRef} className="secondary-button" type="button" onClick={() => void copyEditPrompt()}>{es ? "Copiar prompt de edición" : "Copy AI editing prompt"}</button>}
       {canAnalyze && url && <button className="primary-button" type="button" disabled={Boolean(working)} onClick={() => void submit("analyze")}>{working === "analyze" ? es ? "Analizando…" : "Analyzing…" : es ? "Analizar con IA" : "Analyze with AI"}</button>}
     </div>
     {copyResult === "copied" && <p className="drive-budget-copy-status" role="status">{es ? "Prompt copiado para Codex o Claude." : "Prompt copied for Codex or Claude."}</p>}
@@ -98,7 +99,10 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
         {es ? "Copiá este prompt y pegalo en Codex o Claude." : "Copy this prompt into Codex or Claude."}
         <textarea rows={9} readOnly autoFocus onFocus={(event) => event.currentTarget.select()} value={budgetSheetEditPrompt(spreadsheetUrl, currency, language)} />
       </label>
-      <button type="button" className="secondary-button" onClick={() => setCopyState(null)}>{es ? "Cerrar" : "Close"}</button>
+      <button type="button" className="secondary-button" onClick={() => {
+        setCopyState(null);
+        copyButtonRef.current?.focus();
+      }}>{es ? "Cerrar" : "Close"}</button>
     </div>}
     {review && <section className="drive-budget-review" aria-label={es ? "Revisión del análisis" : "Analysis review"}>
       <h3>{es ? "Revisar antes de aplicar" : "Review before applying"}</h3>
