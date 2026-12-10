@@ -53,9 +53,10 @@ export default function DriveBudgetPanel({ language, currency, projectId, view, 
 
   async function copyEditPrompt() {
     if (!spreadsheetUrl || !projectId) return;
-    const path = buildWorkspacePath({ projectId, section: "budget", budgetScope: null });
-    const budgetUrl = new URL(path, window.location.origin).href;
-    const prompt = budgetSheetEditPrompt(spreadsheetUrl, budgetUrl, currency, language);
+    const path = buildWorkspacePath({ projectId, section: "expenses", budgetScope: null });
+    const paymentsUrl = new URL(path, window.location.origin);
+    paymentsUrl.searchParams.set("expenseTab", "payments");
+    const prompt = budgetSheetEditPrompt(spreadsheetUrl, paymentsUrl.href, currency, language);
     try {
       await navigator.clipboard.writeText(prompt);
       setCopyState({ url: spreadsheetUrl, result: "copied" });

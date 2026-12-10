@@ -10,4 +10,16 @@ describe("expense payment amount input", () => {
   ])("normalizes %s as whole colones", (input, expected) => {
     expect(normalizeCrcAmountInput(input)).toBe(expected);
   });
+
+  it.each([
+    ["3636987,85", "3636987.85"],
+    ["3636987.85", "3636987.85"],
+    ["₡3.636.987,85", "3636987.85"],
+    ["CRC 3,636,987.85", "3636987.85"],
+    ["₡3 636 987,85", "3636987.85"],
+    ["600,", "600."],
+    ["1.234.56", ""],
+  ])("normalizes %s without converting decimal digits to colones", (input, expected) => {
+    expect(normalizeCrcAmountInput(input)).toBe(expected);
+  });
 });

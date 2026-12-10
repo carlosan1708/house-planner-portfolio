@@ -102,6 +102,15 @@ describe("independent receipts and real payments", () => {
     await click("Guardar pago", dialog()); expect(JSON.parse(String(mock.writes()[0][1]!.body))).toMatchObject({ amount: 600.7, paymentKind: "partial" });
   });
 
+  it("records a new CRC payment with the exact amount entered with a decimal comma", async () => {
+    const mock = api();
+    await render();
+    await click("Registrar pago");
+    await value('input[name="expense-payment-crc-amount"]', "₡1.234,56");
+    await click("Guardar pago", dialog());
+    expect(JSON.parse(String(mock.writes()[0][1]!.body))).toMatchObject({ amount: 1234.56 });
+  });
+
   it("automatically saves on upload and reuses the uploaded receipt and payment mutation identity on retry", async () => {
     const mock = api({ failSave: true }); await render(); await click("Registrar pago"); await value('input[name="expense-payment-crc-amount"]', "80"); await upload(dialog());
     expect(dialog().textContent).toContain("Temporal"); await click("Guardar pago", dialog());

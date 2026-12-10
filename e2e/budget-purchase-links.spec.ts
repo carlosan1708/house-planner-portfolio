@@ -299,12 +299,17 @@ test("copies instructions to update actual spending or create a missing budget i
   await expect(panel.getByRole("status").filter({ hasText: "Prompt copiado para Codex o Claude." })).toBeVisible();
   const prompt = await page.evaluate(() => navigator.clipboard.readText());
   expect(prompt).toContain(sheetUrl);
-  expect(prompt).toContain(`Origen del gasto real en House Planner: ${address}/projects/house/budget`);
+  expect(prompt).toContain("Registrá en House Planner los pagos confirmados");
+  expect(prompt).toContain(`Registro de pagos en House Planner: ${address}/projects/house/expenses?expenseTab=payments`);
+  expect(prompt).toContain("abrí el Google Sheet vinculado en Google Drive y escribí directamente en ese archivo para actualizar la columna «Gasto»");
+  expect(prompt).not.toContain("/projects/house/budget");
   expect(prompt).toContain("Moneda del presupuesto: CRC");
-  expect(prompt).toContain("importe pagado acumulado de cada partida");
-  expect(prompt).toContain("Si la partida ya existe, actualizá solo «Gasto»");
+  expect(prompt).toContain("Usá los pagos confirmados que te comparta en este chat");
+  expect(prompt).toContain("Creá los pagos nuevos mediante «Registrar pago»");
+  expect(prompt).toContain("Si hay una coincidencia dudosa o un posible duplicado, preguntame antes de guardar");
+  expect(prompt).toContain("actualizá solo «Gasto» con el total pagado verificado");
   expect(prompt).toContain("Conservá «Objetivo», «Cotización»");
-  expect(prompt).toContain("Si la partida no existe, creá una fila");
+  expect(prompt).toContain("Si falta la partida en la hoja, insertá una fila antes de los subtotales");
   expect(prompt).toContain("la «Cotización» comprobada");
   expect(budgetAnalysisWrites).toEqual([]);
 
