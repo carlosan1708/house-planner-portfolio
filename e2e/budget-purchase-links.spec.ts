@@ -272,7 +272,7 @@ test("keeps category amounts and spreadsheet items readable in narrow portrait a
   await expect(items.getByRole("heading", { name: "Suministro adicional 79" })).toBeVisible();
 });
 
-test("copies instructions to update only actual spending in the linked Google Sheet", async ({ page }) => {
+test("copies instructions to update actual spending or create a missing budget item in Sheets", async ({ page }) => {
   await fixtures(page, { paymentsModelVersion: 2 });
   let sheetUrl = "https://docs.google.com/spreadsheets/d/synthetic-budget/edit";
   const budgetAnalysisWrites: unknown[] = [];
@@ -301,9 +301,11 @@ test("copies instructions to update only actual spending in the linked Google Sh
   expect(prompt).toContain(sheetUrl);
   expect(prompt).toContain(`Origen del gasto real en House Planner: ${address}/projects/house/budget`);
   expect(prompt).toContain("Moneda del presupuesto: CRC");
-  expect(prompt).toContain("Actualizá únicamente la columna «Gasto»");
   expect(prompt).toContain("importe pagado acumulado de cada partida");
+  expect(prompt).toContain("Si la partida ya existe, actualizá solo «Gasto»");
   expect(prompt).toContain("Conservá «Objetivo», «Cotización»");
+  expect(prompt).toContain("Si la partida no existe, creá una fila");
+  expect(prompt).toContain("la «Cotización» comprobada");
   expect(budgetAnalysisWrites).toEqual([]);
 
   await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: {
