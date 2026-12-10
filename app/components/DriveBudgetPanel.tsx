@@ -6,24 +6,26 @@ import { budgetSheetEditPrompt } from "@/lib/budget-sheet-edit-prompt";
 import type { ProjectCurrency } from "@/lib/currency";
 import type { DriveBudgetReview } from "@/lib/drive-budget";
 import type { DriveBudgetView } from "@/lib/drive-budget-store";
+import { buildWorkspacePath } from "@/lib/workspace-navigation";
 
 type Review = DriveBudgetReview & { impactToken: string };
+type CopyState = { url: string; result: "copied" } | { url: string; result: "manual"; prompt: string };
 
-export default function DriveBudgetPanel({ language, currency, view, fileUrl, canAnalyze, onChanged }: {
-  language: "en" | "es"; currency: ProjectCurrency; view?: DriveBudgetView; fileUrl?: string; canAnalyze: boolean; onChanged: () => Promise<boolean>;
+export default function DriveBudgetPanel({ language, currency, projectId, view, fileUrl, canAnalyze, onChanged }: {
+  language: "en" | "es"; currency: ProjectCurrency; projectId?: string; view?: DriveBudgetView; fileUrl?: string; canAnalyze: boolean; onChanged: () => Promise<boolean>;
 }) {
   const [review, setReview] = useState<Review | null>(null);
   const [choices, setChoices] = useState<Array<string | null>>([]);
   const [working, setWorking] = useState("");
   const [message, setMessage] = useState("");
   const [analysisReady, setAnalysisReady] = useState(false);
-  const [copyState, setCopyState] = useState<{ url: string; result: "copied" | "manual" } | null>(null);
+  const [copyState, setCopyState] = useState<CopyState | null>(null);
   const copyButtonRef = useRef<HTMLButtonElement>(null);
   const es = language === "es";
   const active = Boolean(view);
   const url = view?.fileUrl || fileUrl;
   const spreadsheetUrl = view?.fileUrl;
-  const copyResult = copyState?.url === spreadsheetUrl ? copyState?.result : undefined;
+  const copyResult = copyState?.url === spreadsheetUrl ? copyState : null;
   const money = (value: number | null) => value === null ? (es ? "Sin dato" : "No data") : new Intl.NumberFormat(es ? "es-CR" : "en-US", { style: "currency", currency, maximumFractionDigits: 2 }).format(value);
 
   useEffect(() => {
@@ -50,12 +52,15 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
   const duplicate = choices.filter(Boolean).length !== new Set(choices.filter(Boolean)).size;
 
   async function copyEditPrompt() {
-    if (!spreadsheetUrl) return;
+    if (!spreadsheetUrl || !projectId) return;
+    const path = buildWorkspacePath({ projectId, section: "budget", budgetScope: null });
+    const budgetUrl = new URL(path, window.location.origin).href;
+    const prompt = budgetSheetEditPrompt(spreadsheetUrl, budgetUrl, currency, language);
     try {
-      await navigator.clipboard.writeText(budgetSheetEditPrompt(spreadsheetUrl, currency, language));
+      await navigator.clipboard.writeText(prompt);
       setCopyState({ url: spreadsheetUrl, result: "copied" });
     } catch {
-      setCopyState({ url: spreadsheetUrl, result: "manual" });
+      setCopyState({ url: spreadsheetUrl, result: "manual", prompt });
     }
   }
 
@@ -92,14 +97,14 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
     {message && <p role="alert">{message}</p>}
     <div className="budget-actions">
       {url && active && <a className="secondary-button link-button" href={url} target="_blank" rel="noopener noreferrer">{es ? "Abrir en Google Sheets ↗" : "Open in Google Sheets ↗"}</a>}
-      {spreadsheetUrl && <button ref={copyButtonRef} className="secondary-button" type="button" onClick={() => void copyEditPrompt()}>{es ? "Copiar prompt de edición" : "Copy AI editing prompt"}</button>}
+      {spreadsheetUrl && projectId && <button ref={copyButtonRef} className="secondary-button" type="button" onClick={() => void copyEditPrompt()}>{es ? "Copiar prompt de gasto real" : "Copy actual spending prompt"}</button>}
       {canAnalyze && url && <button className="primary-button" type="button" disabled={Boolean(working)} onClick={() => void submit("analyze")}>{working === "analyze" ? es ? "Analizando…" : "Analyzing…" : es ? "Analizar con IA" : "Analyze with AI"}</button>}
     </div>
-    {copyResult === "copied" && <p className="drive-budget-copy-status" role="status">{es ? "Prompt copiado para Codex o Claude." : "Prompt copied for Codex or Claude."}</p>}
-    {copyResult === "manual" && spreadsheetUrl && <div className="drive-budget-copy-fallback">
+    {copyResult?.result === "copied" && <p className="drive-budget-copy-status" role="status">{es ? "Prompt copiado para Codex o Claude." : "Prompt copied for Codex or Claude."}</p>}
+    {copyResult?.result === "manual" && <div className="drive-budget-copy-fallback">
       <label>
         {es ? "Copiá este prompt y pegalo en Codex o Claude." : "Copy this prompt into Codex or Claude."}
-        <textarea rows={9} readOnly autoFocus onFocus={(event) => event.currentTarget.select()} value={budgetSheetEditPrompt(spreadsheetUrl, currency, language)} />
+        <textarea rows={9} readOnly autoFocus onFocus={(event) => event.currentTarget.select()} value={copyResult.prompt} />
       </label>
       <button type="button" className="secondary-button" onClick={() => {
         setCopyState(null);

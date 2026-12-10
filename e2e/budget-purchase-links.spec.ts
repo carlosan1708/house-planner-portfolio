@@ -272,7 +272,7 @@ test("keeps category amounts and spreadsheet items readable in narrow portrait a
   await expect(items.getByRole("heading", { name: "Suministro adicional 79" })).toBeVisible();
 });
 
-test("copies instructions for the linked Google Sheet and offers manual copy when clipboard access fails", async ({ page }) => {
+test("copies instructions to update only actual spending in the linked Google Sheet", async ({ page }) => {
   await fixtures(page, { paymentsModelVersion: 2 });
   let sheetUrl = "https://docs.google.com/spreadsheets/d/synthetic-budget/edit";
   const budgetAnalysisWrites: unknown[] = [];
@@ -294,15 +294,16 @@ test("copies instructions for the linked Google Sheet and offers manual copy whe
 
   await page.goto(`${address}/projects/house/budget`);
   const panel = page.getByRole("region", { name: "Análisis de Google Sheets" });
-  const button = panel.getByRole("button", { name: "Copiar prompt de edición" });
+  const button = panel.getByRole("button", { name: "Copiar prompt de gasto real" });
   await button.click();
   await expect(panel.getByRole("status").filter({ hasText: "Prompt copiado para Codex o Claude." })).toBeVisible();
   const prompt = await page.evaluate(() => navigator.clipboard.readText());
   expect(prompt).toContain(sheetUrl);
+  expect(prompt).toContain(`Origen del gasto real en House Planner: ${address}/projects/house/budget`);
   expect(prompt).toContain("Moneda del presupuesto: CRC");
-  expect(prompt).toContain("«Fuera de objetivo»");
-  expect(prompt).toContain("Confirmar y aplicar presupuesto");
-  expect(prompt).toContain("Cambios solicitados:");
+  expect(prompt).toContain("Actualizá únicamente la columna «Gasto»");
+  expect(prompt).toContain("importe pagado acumulado de cada partida");
+  expect(prompt).toContain("Conservá «Objetivo», «Cotización»");
   expect(budgetAnalysisWrites).toEqual([]);
 
   await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: {
