@@ -57,6 +57,7 @@ export async function confirmAssistantProposal(actor: MemberRecord, proposalId: 
     await firestore.runTransaction(async (transaction) => {
       await validateProjectCurrency(transaction, actor.projectId, currency);
       const currentConfig = await transaction.get(firestore.collection(CONFIG).doc(projectConfigDoc(actor.projectId)));
+      if (currentConfig.data()?.driveBudgetMode === true) throw new Error("editing_disabled");
       if (Number(currentConfig.data()?.workbookPlanVersion || 1) !== config.planVersion || Number(currentConfig.data()?.workbookActualsRevision || 0) !== config.actualsRevision
         || config.objectKey && currentConfig.data()?.workbookObjectKey !== config.objectKey) throw new Error("stale_proposal");
       if (thread && (await transaction.get(thread)).data()?.deletedAt) throw new Error("proposal_not_pending");

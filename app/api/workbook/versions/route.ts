@@ -27,6 +27,7 @@ export async function POST(request: Request) {
   const source = await firestore.collection(WORKBOOK_VERSIONS).doc(body.versionId).get(); const data = source.data(); if (!source.exists || data?.projectId !== actor.projectId || !data.objectKey) return NextResponse.json({ error: "Version not found" }, { status: 404 });
   const [sourceBytes] = await projectBucket.file(data.objectKey).download(); const workbook = await loadWorkbook(sourceBytes);
   const { workbook: currentWorkbook, config } = await loadOfficialWorkbook(actor.projectId, { legacyOverrides: true });
+  if (config.driveBudgetMode) return NextResponse.json({ error: "Restaurá la versión del presupuesto en Google Sheets." }, { status: 409 });
   setWorkbookCurrency(workbook, config.currency);
   let paymentChange: Awaited<ReturnType<typeof prepareWorkbookPaymentChange>>;
   try { paymentChange = await prepareWorkbookPaymentChange(actor.projectId, currentWorkbook, workbook, { restorePlanOnly: true }); }

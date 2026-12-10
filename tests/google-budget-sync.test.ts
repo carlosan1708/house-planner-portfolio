@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import ExcelJS from "exceljs";
 
 const mocks = vi.hoisted(() => {
   type Data = Record<string, unknown>;
@@ -40,13 +41,14 @@ const mocks = vi.hoisted(() => {
   });
   const googleState = vi.fn(async () => ({ version: remote.version, etag: remote.etag }));
   const googleRead = vi.fn(async () => ({ bytes: Buffer.from(remote.bytes), state: { version: remote.version, etag: remote.etag } }));
+  const generate = vi.fn();
   const googleUpdate = vi.fn(async (_client: unknown, _fileId: string, bytes: Buffer, etag: string) => {
     if (etag !== remote.etag) throw Object.assign(new Error("Google file changed"), { response: { status: 412 } });
     remote.bytes = Buffer.from(bytes); remote.version = String(Number(remote.version) + 1); remote.etag = `"google-${remote.version}"`;
     return remote.version;
   });
   return {
-    records, objects, remote, hooks, ref, set, query, transaction, save, googleState, googleRead, googleUpdate,
+    records, objects, remote, hooks, ref, set, query, transaction, save, googleState, googleRead, googleUpdate, generate,
     reset: () => { records.clear(); objects.clear(); sequence = 0; remote.bytes = Buffer.alloc(0); remote.version = "1"; remote.etag = '"google-1"'; hooks.afterSave = null; hooks.beforeGet = null; },
   };
 });
@@ -61,10 +63,14 @@ vi.mock("@/lib/firebase-admin", () => ({
   }) },
 }));
 vi.mock("@/lib/google-sheets", () => ({
+  XLSX_MIME: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   googleConfigured: () => true, connectedGoogle: async () => ({ synthetic: true }), serviceGoogle: async () => ({ synthetic: true }),
   googleFileState: mocks.googleState, readStableGoogleWorkbook: mocks.googleRead, updateGoogleWorkbook: mocks.googleUpdate,
   createGoogleFolder: vi.fn(), createGoogleWorkbook: vi.fn(),
 }));
+vi.mock("@/lib/gemini", () => ({ geminiConfigured: () => true }));
+vi.mock("@/lib/model-router", () => ({ generateForTask: mocks.generate }));
+vi.mock("@/lib/auth", () => ({ requireTabAccess: async () => ({ projectId, role: "admin", uid: "uid", email: "admin@example.test" }) }));
 vi.mock("@/lib/project-currency", () => ({
   readProjectCurrency: async (id: string) => mocks.records.get(`housePlannerProjects/${id}`)?.currency === "USD" ? "USD" : "CRC",
   lockProjectCurrency: async (id: string) => mocks.records.get(`housePlannerProjects/${id}`)?.currency === "USD" ? "USD" : "CRC",
@@ -73,9 +79,12 @@ vi.mock("@/lib/project-currency", () => ({
 
 // Exercise the real synchronizer, ledger reconciler and XLSX transformations.
 import { syncGoogleBudget } from "@/lib/google-budget";
+import { POST as postBudgetAnalysis } from "@/app/api/budget/analysis/route";
+import { GET as getInventory } from "@/app/api/inventory/route";
+import { analyzeDriveBudget, applyDriveBudget, driveBudgetView, pendingDriveBudgetReview } from "@/lib/drive-budget-store";
 import { consolidatedWorkbook } from "@/lib/consolidated-workbook";
 import { addPaymentWorkbookProjection, removePaymentWorkbookProjection, PAYMENT_PROJECTION_SHEET } from "@/lib/payment-workbook";
-import { CONFIG, EXPENSE_PAYMENTS, PROJECTS, projectConfigDoc, projectStoragePrefix } from "@/lib/project";
+import { CONFIG, EXPENSE_DOCUMENTS, EXPENSE_PAYMENTS, PROJECTS, projectConfigDoc, projectStoragePrefix } from "@/lib/project";
 import { createStarterWorkbook, loadWorkbook, readBudgetLines, writeWorkbook } from "@/lib/workbook";
 
 const projectId = "qa-google-ledger-v2";
@@ -115,6 +124,165 @@ async function currentPaid() {
 }
 
 beforeEach(() => { vi.clearAllMocks(); mocks.reset(); });
+
+function confirmAnalysis(review: { id: string; impactToken: string }, choices: (string | null)[]) {
+  return postBudgetAnalysis(new Request("http://localhost/api/budget/analysis", {
+    method: "POST", body: JSON.stringify({ action: "apply", id: review.id, choices, impactToken: review.impactToken, confirm: true }),
+  }));
+}
+
+async function reviewWithSupportingRow() {
+  const line = await seed();
+  const source = new ExcelJS.Workbook();
+  source.addWorksheet("Plan").getRow(4).values = ["Arquitectura QA", 4000, "No"];
+  const detail = source.addWorksheet("Alcance").getCell("D6");
+  detail.value = "12 tubos de PVC";
+  const saveRemote = async () => { mocks.remote.bytes = Buffer.from(await source.xlsx.writeBuffer()); };
+  await saveRemote();
+  mocks.generate.mockResolvedValue({ text: JSON.stringify([
+    { nameCell: "1:4:A4", objectiveCell: "1:4:B4", outsideCell: "1:4:C4", currency: "CRC", relatedRows: ["2:6"] },
+  ]) });
+  const review = await analyzeDriveBudget(projectId, new AbortController().signal);
+  return { line, review, detail, saveRemote };
+}
+
+it("returns 409 and preserves the published budget when a source cell changes under the same Drive revision", async () => {
+  const { line, review, detail, saveRemote } = await reviewWithSupportingRow();
+  const { version, etag, bytes } = mocks.remote;
+  const records = structuredClone(mocks.records);
+  const objects = new Map(mocks.objects);
+  detail.value = "14 tubos de PVC";
+  await saveRemote();
+  expect(mocks.remote).toMatchObject({ version, etag });
+  expect(mocks.remote.bytes).not.toEqual(bytes);
+
+  const result = await confirmAnalysis(review, [line.id]);
+  expect(result.status).toBe(409);
+  expect(await result.json()).toEqual({ error: "La hoja cambió después del análisis. Volvé a analizarla antes de aplicar." });
+  expect(mocks.records).toEqual(records);
+  expect(mocks.objects).toEqual(objects);
+  expect(mocks.generate).toHaveBeenCalledTimes(1);
+
+  const refreshed = await analyzeDriveBudget(projectId, new AbortController().signal);
+  expect((await confirmAnalysis(refreshed, [line.id])).status).toBe(200);
+  expect(await driveBudgetView(projectId, true)).toMatchObject({
+    revision: version, changed: false,
+    items: { [line.id]: { sources: [{ tab: "Plan" }, { tab: "Alcance", text: "D6 14 tubos de PVC" }] } },
+  });
+});
+
+it("discards staged files when the analyzed content changes while preparing a publication", async () => {
+  const { line, review, detail, saveRemote } = await reviewWithSupportingRow();
+  const records = structuredClone(mocks.records);
+  const objects = new Map(mocks.objects);
+  mocks.hooks.afterSave = async (key) => {
+    if (!key.endsWith(".applied.json")) return;
+    detail.value = "14 tubos de PVC";
+    await saveRemote();
+  };
+
+  const result = await confirmAnalysis(review, [line.id]);
+  expect(result.status).toBe(409);
+  expect(await result.json()).toEqual({ error: "La hoja cambió después del análisis. Volvé a analizarla antes de aplicar." });
+  expect(mocks.googleRead).toHaveBeenCalledTimes(3);
+  expect(mocks.records).toEqual(records);
+  expect(mocks.objects).toEqual(objects);
+  expect(mocks.generate).toHaveBeenCalledTimes(1);
+});
+
+it("accepts the same analyzed values in a differently formatted export", async () => {
+  const { line, review, detail, saveRemote } = await reviewWithSupportingRow();
+  const { version, etag, bytes } = mocks.remote;
+  detail.font = { bold: true };
+  await saveRemote();
+  expect(mocks.remote).toMatchObject({ version, etag });
+  expect(mocks.remote.bytes).not.toEqual(bytes);
+
+  expect((await confirmAnalysis(review, [line.id])).status).toBe(200);
+  expect(currentConfig().workbookPlanVersion).toBe(5);
+  expect(active().map(({ budgetLineId }) => budgetLineId)).toEqual(Array(4).fill(line.id));
+  expect(mocks.generate).toHaveBeenCalledTimes(1);
+});
+
+it("requires reanalysis before applying a pending proposal stored without a content hash", async () => {
+  const { line, review } = await reviewWithSupportingRow();
+  const key = `${projectStoragePrefix(projectId)}/workbooks/drive-analysis/${review.id}.candidate.json`;
+  const candidate = JSON.parse(mocks.objects.get(key)!.toString("utf8"));
+  delete candidate.sourceHash;
+  mocks.objects.set(key, Buffer.from(JSON.stringify(candidate)));
+
+  const result = await confirmAnalysis(review, [line.id]);
+  expect(result.status).toBe(409);
+  expect(await result.json()).toEqual({ error: "Volvé a analizar la hoja para verificar el contenido antes de aplicar." });
+  expect(currentConfig()).toMatchObject({ workbookObjectKey: baselineKey, workbookPlanVersion: 4 });
+  expect(mocks.googleRead).toHaveBeenCalledTimes(1);
+});
+
+it("preserves linked payments and products when applying a rename and rejects a stale proposal", async () => {
+  const line = await seed();
+  const before = structuredClone(active());
+  const receiptPath = `${EXPENSE_DOCUMENTS}/receipt-1`;
+  const receipt = { projectId, budgetLineId: line.id, title: "Comprobante QA", inventory: { vendor: "Proveedor QA", date: "2026-12-09", reference: "", products: [
+    { name: "Planos impresos", budgetLineId: line.id },
+    { name: "Arquitectura", notes: "Producto anterior a la asignación explícita" },
+    { name: "Arquitectura sin asignar", budgetLineId: null },
+  ] } };
+  mocks.records.set(receiptPath, receipt);
+  const products = async () => (await (await getInventory()).json()).receipts[0].products.map(({ budgetLineId }: { budgetLineId: string | null }) => budgetLineId);
+  expect(await products()).toEqual([line.id, line.id, null]);
+  const source = new ExcelJS.Workbook();
+  const sheet = source.addWorksheet("Remodelación por zona");
+  sheet.getRow(8).values = [2450, "No", "Diseño integral de vivienda", 3400, 99_999];
+  sheet.getRow(10).values = [0, "Sí", "Trabajo extra"];
+  source.addWorksheet("Alcance").getCell("B2").value = "Diseño integral de vivienda";
+  mocks.remote.bytes = Buffer.from(await source.xlsx.writeBuffer());
+  mocks.remote.version = "9";
+  mocks.generate.mockResolvedValue({ text: JSON.stringify([
+    { row: "2:2", nameCell: "1:8:C8", outsideCell: "1:8:B8", objectiveCell: "1:8:D8", quoteCell: "'Remodelación por zona'!A8", currency: "CRC", relatedRows: ["2:2"] },
+    { nameCell: "1:10:C10", outsideCell: "1:10:B10", relatedRows: [] },
+  ]) });
+  const review = await analyzeDriveBudget(projectId, new AbortController().signal);
+  expect(mocks.generate).toHaveBeenCalledTimes(1);
+  expect(mocks.generate.mock.calls[0][1].config.responseJsonSchema.items.properties).not.toHaveProperty("row");
+  expect(review.previous[0]).toMatchObject({ id: line.id, payments: 4, products: 2 });
+  expect(review.items[0]).toMatchObject({ name: "Diseño integral de vivienda", previousId: null });
+  expect(currentConfig()).toMatchObject({ workbookObjectKey: baselineKey, workbookPlanVersion: 4, driveBudgetMode: true });
+  mocks.googleRead.mockClear();
+  await syncGoogleBudget(projectId);
+  expect(mocks.googleUpdate).not.toHaveBeenCalled();
+  expect(mocks.googleRead).not.toHaveBeenCalled();
+  expect((await pendingDriveBudgetReview(projectId))?.id).toBe(review.id);
+  const keysBeforeStaleApply = [...mocks.objects.keys()];
+  source.getWorksheet("Alcance")!.getCell("B2").value = "Diseño integral de vivienda con informe";
+  mocks.remote.bytes = Buffer.from(await source.xlsx.writeBuffer());
+  mocks.remote.version = "10";
+  const stale = await confirmAnalysis(review, [line.id, null]);
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toEqual({ error: "La hoja cambió después del análisis. Volvé a analizarla antes de aplicar." });
+  expect(currentConfig().workbookObjectKey).toBe(baselineKey);
+  expect([...mocks.objects.keys()]).toEqual(keysBeforeStaleApply);
+  expect(mocks.records.get(receiptPath)).toEqual(receipt);
+  const refreshed = await analyzeDriveBudget(projectId, new AbortController().signal);
+  await applyDriveBudget(projectId, "uid", "admin@example.test", refreshed.id, [line.id, null], refreshed.impactToken);
+  const next = readBudgetLines(await loadWorkbook(mocks.objects.get(String(currentConfig().workbookObjectKey))!));
+  expect(next).toMatchObject([{ id: line.id, item: "Diseño integral de vivienda", objective: 3400, paid: 1600 }, { item: "Trabajo extra", outsideObjective: true, paid: 0 }]);
+  expect(active()).toEqual(before);
+  expect(await products()).toEqual([line.id, line.id, null]);
+  expect(mocks.records.get(receiptPath)?.inventory).toEqual({
+    ...receipt.inventory,
+    products: [receipt.inventory.products[0], { ...receipt.inventory.products[1], budgetLineId: line.id }, receipt.inventory.products[2]],
+  });
+  expect((await driveBudgetView(projectId, true))).toMatchObject({ revision: "10", changed: false, items: { [line.id]: { sources: [
+    { tab: sheet.name, range: "A8:E8" }, { tab: "Alcance", text: "B2 Diseño integral de vivienda con informe" },
+  ] } } });
+  expect(await pendingDriveBudgetReview(projectId)).toBeNull();
+  const replacement = await analyzeDriveBudget(projectId, new AbortController().signal);
+  await applyDriveBudget(projectId, "uid", "admin@example.test", replacement.id, [null, next[1].id], replacement.impactToken);
+  const detached = readBudgetLines(await loadWorkbook(mocks.objects.get(String(currentConfig().workbookObjectKey))!));
+  expect(detached.find((item) => item.id === line.id)).toBeUndefined();
+  expect(detached[0].paid).toBe(0);
+  expect(active()).toEqual(before);
+});
 
 describe("Google synchronization with the single payment ledger", () => {
   it("keeps an unchanged Google source a no-op rather than rebuilding payments", async () => {

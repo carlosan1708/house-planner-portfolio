@@ -59,6 +59,7 @@ async function mutateDraft(request: Request) {
   const actor = await requireTabAccess("budget", ["admin", "editor"]); if (!actor) return NextResponse.json({ error: "Workbook editor access required" }, { status: 403 });
   if (!projectBucket) return NextResponse.json({ error: "Storage unavailable" }, { status: 503 });
   const body = await request.json() as { action?: string; id?: string; revision?: number; workbook?: UniverWorkbook; scope?: WorkbookScope; expectedCurrency?: unknown };
+  if ((await firestore.collection(CONFIG).doc(projectConfigDoc(actor.projectId)).get()).data()?.driveBudgetMode === true) return NextResponse.json({ error: "Editá el presupuesto del proyecto en Google Sheets." }, { status: 409 });
   if (body.action === "create") {
     if (body.expectedCurrency !== undefined && !isProjectCurrency(body.expectedCurrency)) return NextResponse.json({ error: "Invalid project currency" }, { status: 400 });
     const currency = await lockProjectCurrency(actor.projectId);

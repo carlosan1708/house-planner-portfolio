@@ -3,6 +3,11 @@ import type { InventoryBudgetLine } from "./inventory";
 const normalize = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const stopWords = new Set(["para", "como", "otros", "material", "accesorio", "colore", "pieza", "metro", "incluido", "inicial", "interior", "exterior"]);
 
+export function receiptBudgetLinks(data: { budgetLineId?: unknown; budgetLineIds?: unknown }): string[] {
+  const links = Array.isArray(data.budgetLineIds) ? data.budgetLineIds : [];
+  return [data.budgetLineId, ...links].filter((id): id is string => typeof id === "string" && Boolean(id));
+}
+
 // Give recognizable product types more weight than words shared by many lines.
 const productTypes: Array<[RegExp, RegExp]> = [
   [/\b(gfci|decora|interruptor|apagador|receptaculo|outlet|switch|dimmer|enchufe)\b|(?:placa|plato|toma) de pared/, /\b(toma|tomas|apagador|apagadores|tomacorriente|tomacorrientes)\b/],

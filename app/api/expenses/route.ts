@@ -52,6 +52,7 @@ async function expensePayload(projectId: string) {
     budgetLines: budget.lines,
     paymentsModelVersion: budget.paymentsModelVersion,
     paymentLedgerRevision: budget.paymentLedgerRevision,
+    ...(budget.driveBudgetMode ? { driveBudgetMode: true } : {}),
     source: "workbook" as const,
   };
 }

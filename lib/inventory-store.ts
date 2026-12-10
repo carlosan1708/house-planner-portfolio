@@ -40,22 +40,25 @@ export function inventoryReceiptData(target: ReceiptTarget, data: FirebaseFirest
   return source?.section === "expenses" && source.expenseReceiptId === target.id ? receipt : null;
 }
 
-export async function listInventoryReceiptRecords(projectId: string) {
+export async function listInventoryReceiptRecords(projectId: string, transaction?: FirebaseFirestore.Transaction) {
+  function read(query: FirebaseFirestore.Query) {
+    return transaction ? transaction.get(query) : query.get();
+  }
   const [receipts, folders] = await Promise.all([
-    firestore.collection(EXPENSE_DOCUMENTS).where("projectId", "==", projectId).get(),
+    read(firestore.collection(EXPENSE_DOCUMENTS).where("projectId", "==", projectId)),
     ragFolderState(projectId),
   ]);
-  const legacy = folders.invoiceFolderId ? await firestore.collection(DOCUMENTS)
-    .where("projectId", "==", projectId).where("folderId", "==", folders.invoiceFolderId).get() : null;
+  const legacy = folders.invoiceFolderId ? await read(firestore.collection(DOCUMENTS)
+    .where("projectId", "==", projectId).where("folderId", "==", folders.invoiceFolderId)) : null;
   const records = [
-    ...receipts.docs.map((doc) => ({ id: doc.id, data: liveInventoryReceipt(doc.data(), projectId) })),
+    ...receipts.docs.map((doc) => ({ id: doc.id, ref: doc.ref, data: liveInventoryReceipt(doc.data(), projectId) })),
     ...(legacy?.docs.map((doc) => {
       const id = `legacy:${doc.id}`;
-      return { id, data: inventoryReceiptData({ id, legacy: true, ref: doc.ref }, doc.data(), projectId, folders) };
+      return { id, ref: doc.ref, data: inventoryReceiptData({ id, legacy: true, ref: doc.ref }, doc.data(), projectId, folders) };
     }) || []),
   ];
-  return records.flatMap(({ id, data }) => {
+  return records.flatMap(({ id, ref, data }) => {
     const inventory = data?.inventory as ReceiptInventory | undefined;
-    return data && inventory && Array.isArray(inventory.products) && inventory.products.length ? [{ id, data, inventory }] : [];
+    return data && inventory && Array.isArray(inventory.products) && inventory.products.length ? [{ id, ref, data, inventory }] : [];
   });
 }

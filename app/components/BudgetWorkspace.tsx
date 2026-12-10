@@ -13,6 +13,11 @@ import type { ExpensePaymentRecord } from "@/lib/expense-records";
 import CopyWorkspaceLink from "./CopyWorkspaceLink";
 import { readApiResponse } from "@/lib/read-api-response";
 import GoogleSheetsEditing from "./GoogleSheetsEditing";
+import DriveBudgetPanel from "./DriveBudgetPanel";
+import type { DriveBudgetView } from "@/lib/drive-budget-store";
+import type { InventoryReceipt } from "@/lib/inventory";
+import { readJsonResponse } from "@/lib/api-client";
+import { paymentRecordTitle } from "./payment-record-display";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BudgetLine, UniverWorkbook } from "@/lib/workbook";
 import type { UniverEditorHandle } from "./UniverEditor";
@@ -32,6 +37,8 @@ type Payload = {
   unsupported: string[]; editingAllowed: boolean; planVersion: number; actualsRevision: number;
   googleSyncError?: string;
   googleSyncPending?: boolean;
+  driveBudgetMode?: boolean;
+  driveBudget?: DriveBudgetView;
 };
 type WorkbookVersion = { id: string; kind: string; planVersion: number; actualsRevision: number; createdBy: string; createdAt: string | null };
 
@@ -261,6 +268,9 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   const [paymentNotice, setPaymentNotice] = useState("");
   const [paymentRefreshFailed, setPaymentRefreshFailed] = useState(false);
   const canRegisterPayments = mode === "real" && canEdit && canViewPurchases;
+  const [connectionUrl, setConnectionUrl] = useState("");
+  const [productsRequested, setProductsRequested] = useState(false);
+  const [budgetProducts, setBudgetProducts] = useState<{ projectId?: string; receipts: InventoryReceipt[]; failed?: boolean } | null>(null);
   const [selectedPayment, setSelectedPayment] = useState<ExpensePaymentRecord | null>(null);
   const [paymentHistoryRevision, setPaymentHistoryRevision] = useState(0);
   const paymentHistoryData = useBudgetPayments({ enabled: mode === "real" && canViewPurchases, projectId, revision: paymentHistoryRevision });
@@ -275,6 +285,15 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   const [googleRefreshFailed, setGoogleRefreshFailed] = useState(false);
   const googleLocked = false;
   const savedBudgetOnly = Boolean(payload?.googleSyncError || payload?.googleSyncPending);
+  const driveMode = payload?.driveBudgetMode === true;
+  useEffect(() => {
+    if (!driveMode || !canManageInventory || !productsRequested || mode !== "real") return;
+    const controller = new AbortController();
+    void fetch("/api/inventory", { cache: "no-store", signal: controller.signal }).then((response) => readJsonResponse<{ receipts: InventoryReceipt[] }>(response)).then(({ receipts }) => {
+      if (!controller.signal.aborted) setBudgetProducts({ projectId, receipts });
+    }).catch(() => { if (!controller.signal.aborted) setBudgetProducts({ projectId, receipts: [], failed: true }); });
+    return () => controller.abort();
+  }, [driveMode, canManageInventory, productsRequested, mode, projectId, payload?.planVersion]);
   const editorGeneration = 0;
   const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editorScope, setEditorScope] = useState<EditorScope>(null);
@@ -351,7 +370,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
             const saved = await read(true);
             if (!isCurrent()) return false;
             budgetShownProjectRef.current = projectId;
-            setPayload({ ...saved, editingAllowed: false, googleSyncPending: true }); setError("");
+            setPayload({ ...saved, editingAllowed: false, googleSyncPending: !saved.driveBudgetMode }); setError("");
           } catch { if (!isCurrent()) return false; }
         }
         const data = await read();
@@ -478,7 +497,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   }, [assistantDraftId, payload, editor, mode, googleBusy]);
 
   const openEditor = async (scope: EditorScope = null, fromRoute = false) => {
-    if (googleBusy || openingEditorRef.current || (!fromRoute && editor) || !payload || savedBudgetOnly) return;
+    if (googleBusy || openingEditorRef.current || (!fromRoute && editor) || !payload || savedBudgetOnly || driveMode) return;
     if (scope && !scope.all && !payload.lines.some((line) => (line[scope.key] || "Unassigned") === scope.label)) {
       setError(t(language, `The category “${scope.label}” no longer exists in the official budget.`, `La categoría «${scope.label}» ya no existe en el presupuesto oficial.`));
       return;
@@ -839,6 +858,11 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
 
   if (error && !payload && !budgetRefreshing) return <div className="empty-state"><h2>{t(language, "Budget unavailable", "Presupuesto no disponible")}</h2><p role="alert">{error}</p><button className="secondary-button" onClick={() => { setError(""); setRefreshRevision((value) => value + 1); }}>{t(language, "Retry", "Reintentar")}</button><GoogleSheetsEditing language={language} onSynced={() => setRefreshRevision((value) => value + 1)} /></div>;
   if (!payload) return <div className="editor-loading budget-initial-loading" role="status"><BudgetSpinner />{t(language, "Loading budget…", "Cargando presupuesto…")}</div>;
+  const sourceItems = payload.driveBudget?.items || {};
+  const sourceUnavailable = payload.driveBudget?.sourceUnavailable === true;
+  const missingObjective = sourceUnavailable || payload.lines.some((line) => !line.outsideObjective && sourceItems[line.id]?.objective === null);
+  const missingQuote = sourceUnavailable || payload.lines.some((line) => !line.outsideObjective && sourceItems[line.id]?.quote === null);
+  const noData = t(language, "No data", "Sin dato");
   const openingBlocked = !payload.editingAllowed || savedBudgetOnly || openingEditor || googleBusy || Boolean(restoringVersion);
   const categoryOpening = (label: string) => openingEditor && openingScope?.key === group && (openingScope.all || openingScope.label === label);
   const paymentDialog = paymentContext && canRegisterPayments && <ExpensesWorkspace key={`${paymentContext.budgetLineId}:${paymentContext.paymentId || "new"}`} mode={mode} language={language} projectId={projectId} isOwner canManageInventory={canManageInventory} paymentContext={paymentContext} onPaymentClose={() => setPaymentContext(null)} onPaymentSaved={async () => { setPaymentHistoryRevision((value) => value + 1); await refreshAfterPayment(); }} />;
@@ -856,7 +880,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   const googleFeedback = googleNotice && <div className="budget-payment-notice" role={googleRefreshFailed ? "alert" : "status"}>{googleNotice}{googleRefreshFailed && <button type="button" className="secondary-button" disabled={googleBusy} onClick={() => void refreshAfterGoogle()}>{t(language, "Refresh budget", "Actualizar presupuesto")}</button>}</div>;
   const googleSyncWarning = payload.googleSyncError && <div className="warning-banner" role="alert"><strong>{t(language, "Showing the saved budget in read-only mode.", "Mostrando el presupuesto guardado en modo de solo lectura.")}</strong> {t(language, "Google changes are pending synchronization. Recorded payments remain included. Retry Google synchronization before editing the budget.", "Los cambios de Google están pendientes de sincronización. Se incluyen los pagos registrados. Reintenta la sincronización con Google antes de editar el presupuesto.")} <span>{payload.googleSyncError}</span></div>;
   const googleSyncProgress = payload.googleSyncPending && !payload.googleSyncError && <div className="budget-payment-notice" role="status"><BudgetSpinner />{t(language, "Showing the saved budget and recorded payments. Updating from Google…", "Mostrando el presupuesto guardado y los pagos registrados. Actualizando desde Google…")}</div>;
-  if (editor) return <div className="budget-editor-page">
+  if (editor && !driveMode) return <div className="budget-editor-page">
     <div className="budget-editor-bar">
       <button className="secondary-button" disabled={savingNow || submitting || googleBusy} onClick={() => void closeEditor()}>← {t(language, "Dashboard", "Panel")}</button>
       <span role="status" aria-live="polite">{(savingNow || submitting) && <BudgetSpinner />}{saveState || (editorScope?.all
@@ -882,19 +906,20 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
 
   return <div className="budget-dashboard">
     <div className="page-intro">
-      <div><span className="overline">{t(language, `CONSOLIDATED PLAN + ACTUALS · ${currency}`, `PRESUPUESTO CONSOLIDADO · ${currency}`)}</span><h2>{t(language, "Budget dashboard", "Panel de presupuesto")}</h2><p>{canRegisterPayments ? t(language, "Set objectives and quotes here. Select View payments beside the paid amount to review payments and receipts or add another payment.", "Define objetivos y cotizaciones aquí. Junto al importe pagado, pulsa Ver pagos para consultar pagos y comprobantes o agregar otro pago.") : t(language, "Review objectives, quotes and accumulated payments for each item.", "Consulta objetivos, cotizaciones y pagos acumulados de cada partida.")}</p></div>
+      <div><span className="overline">{t(language, `CONSOLIDATED PLAN + ACTUALS · ${currency}`, `PRESUPUESTO CONSOLIDADO · ${currency}`)}</span><h2>{t(language, "Budget dashboard", "Panel de presupuesto")}</h2><p>{driveMode ? t(language, "Review the plan from Google Sheets and the payments recorded in House Planner.", "Consultá el plan de Google Sheets y los pagos registrados en House Planner.") : canRegisterPayments ? t(language, "Set objectives and quotes here. Select View payments beside the paid amount to review payments and receipts or add another payment.", "Define objetivos y cotizaciones aquí. Junto al importe pagado, pulsa Ver pagos para consultar pagos y comprobantes o agregar otro pago.") : t(language, "Review objectives, quotes and accumulated payments for each item.", "Consulta objetivos, cotizaciones y pagos acumulados de cada partida.")}</p></div>
       <div className="budget-actions">
-        <button className="primary-button" aria-busy={openingEditor} disabled={openingBlocked} onClick={() => void openEditor({ key: group, all: true })}>{openingEditor ? <><BudgetSpinner />{t(language, "Opening…", "Abriendo…")}</> : canEdit ? t(language, "Edit budget", "Editar presupuesto") : t(language, "View budget", "Ver presupuesto")}</button>
+        {!driveMode && <button className="primary-button" aria-busy={openingEditor} disabled={openingBlocked} onClick={() => void openEditor({ key: group, all: true })}>{openingEditor ? <><BudgetSpinner />{t(language, "Opening…", "Abriendo…")}</> : canEdit ? t(language, "Edit budget", "Editar presupuesto") : t(language, "View budget", "Ver presupuesto")}</button>}
         <a className="secondary-button link-button" onClick={() => trackUsageInteraction("workbook.download")} href={mode === "demo" ? `/demo/House_Planner_Demo_${language}.xlsx` : "/api/workbook/file"}>↓ XLSX</a>
-        {canEdit && mode === "real" && <button className="secondary-button" aria-busy={draftsLoading} disabled={draftsLoading || openingEditor || googleBusy} aria-expanded={draftsLoading || savedDrafts !== null} onClick={() => void openSavedDrafts()}>{draftsLoading ? <><BudgetSpinner />{t(language, "Loading drafts…", "Cargando borradores…")}</> : t(language, "Saved drafts", "Borradores guardados")}</button>}
+        {!driveMode && canEdit && mode === "real" && <button className="secondary-button" aria-busy={draftsLoading} disabled={draftsLoading || openingEditor || googleBusy} aria-expanded={draftsLoading || savedDrafts !== null} onClick={() => void openSavedDrafts()}>{draftsLoading ? <><BudgetSpinner />{t(language, "Loading drafts…", "Cargando borradores…")}</> : t(language, "Saved drafts", "Borradores guardados")}</button>}
         {isOwner && mode === "real" && <button className="secondary-button" aria-busy={versionsLoading} disabled={versionsLoading || openingEditor || googleBusy || Boolean(restoringVersion)} onClick={() => void openVersions()}>{versionsLoading ? <><BudgetSpinner />{t(language, "Loading history…", "Cargando historial…")}</> : t(language, "Version history", "Historial de versiones")}</button>}
         {canViewPurchases && projectId && <a className="secondary-button link-button" href={`${buildWorkspacePath({ projectId, section: "expenses", budgetScope: null })}?expenseTab=payments${mode === "demo" ? "&mode=demo" : ""}`}>{t(language, "View project expenses", "Ver gastos del proyecto")}</a>}
-        {canReplace && <button className="secondary-button" disabled={openingEditor || googleBusy || Boolean(restoringVersion)} onClick={onReplace}>{t(language, "Upload offline XLSX", "Subir XLSX trabajado sin conexión")}</button>}
+        {!driveMode && canReplace && <button className="secondary-button" disabled={openingEditor || googleBusy || Boolean(restoringVersion)} onClick={onReplace}>{t(language, "Upload offline XLSX", "Subir XLSX trabajado sin conexión")}</button>}
       </div>
     </div>
     {openingEditor && <div className="budget-action-status" role="status"><BudgetSpinner /><span>{saveState}</span></div>}
     {budgetRefreshing && !openingEditor && !savedBudgetOnly && !googleBusy && <div className="budget-refresh-status" role="status"><BudgetSpinner />{t(language, "Updating budget…", "Actualizando presupuesto…")}</div>}
-    {mode === "real" && canEdit && <GoogleSheetsEditing language={language} busy={openingEditor} onWorkingChange={setGoogleBusy} onSynced={refreshAfterGoogle} />}
+    {mode === "real" && canEdit && !driveMode && <GoogleSheetsEditing language={language} busy={openingEditor} onWorkingChange={setGoogleBusy} onSynced={refreshAfterGoogle} onConnectionUrl={setConnectionUrl} />}
+    {mode === "real" && <DriveBudgetPanel key={projectId} language={language} currency={currency} view={payload.driveBudget} fileUrl={connectionUrl} canAnalyze={isOwner && canEdit} onChanged={refreshBudget} />}
     {googleSyncWarning}
     {googleSyncProgress}
     {paymentFeedback}
@@ -914,22 +939,22 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
     </section>}
     {payload.unsupported.length > 0 && <div className="warning-banner">{t(language, "Browser editing is disabled to protect unsupported Excel content: ", "La edición web está desactivada para proteger contenido de Excel no compatible: ")}{payload.unsupported.join(", ")}.</div>}
     <div className="budget-metrics">
-      <Metric label={t(language, "Objective", "Objetivo")} value={money(payload.objective, language, currency)} />
-      <Metric label={t(language, "Quote", "Cotización")} value={money(quoteTotal, language, currency)} />
-      <Metric className={payload.excess > 0 ? "danger" : "accent"} label={t(language, "Excess over objective", "Exceso sobre objetivo")} value={money(payload.excess, language, currency)} />
+      <Metric label={t(language, "Objective", "Objetivo")} value={missingObjective ? noData : money(payload.objective, language, currency)} />
+      <Metric label={t(language, "Quote", "Cotización")} value={missingQuote ? noData : money(quoteTotal, language, currency)} />
+      <Metric className={!missingObjective && !missingQuote && payload.excess > 0 ? "danger" : "accent"} label={t(language, "Excess over objective", "Exceso sobre objetivo")} value={missingObjective || missingQuote ? noData : money(payload.excess, language, currency)} />
       <Metric label={t(language, "Actual spent", "Gasto real")} value={money(payload.spent, language, currency)} />
-      <Metric className={payload.remaining < 0 ? "danger" : "accent"} label={t(language, "Remaining", "Restante")} value={money(payload.remaining, language, currency)} />
-      <Metric label={t(language, "Used", "Usado")} value={`${percentage(payload.percentUsed, language)}%`} />
+      <Metric className={!missingObjective && payload.remaining < 0 ? "danger" : "accent"} label={t(language, "Remaining", "Restante")} value={missingObjective ? noData : money(payload.remaining, language, currency)} />
+      <Metric label={t(language, "Used", "Usado")} value={missingObjective ? noData : `${percentage(payload.percentUsed, language)}%`} />
     </div>
     <div className="budget-outside-objective"><span>{t(language, "Outside objective", "Fuera de objetivo")} · <b>{money(payload.outsideObjective?.[currency] || 0, language, currency)}</b>{Boolean(payload.outsideObjective?.[currency === "USD" ? "CRC" : "USD"]) && <> · <b>{money(payload.outsideObjective?.[currency === "USD" ? "CRC" : "USD"] || 0, language, currency === "USD" ? "CRC" : "USD")}</b></>}</span><small>{t(language, "Marked budget lines and additional purchases; separate from the budget objective.", "Partidas marcadas y compras adicionales; separadas del objetivo del presupuesto.")}{Boolean(payload.outsideObjective?.unpricedCount) && ` ${payload.outsideObjective?.unpricedCount} ${t(language, "without amount", "sin monto")}`}</small></div>
-    <div className="budget-progress"><i style={{ width: `${Math.min(Math.max(payload.percentUsed, 0), 100)}%` }} /></div>
+    {!missingObjective && <div className="budget-progress"><i style={{ width: `${Math.min(Math.max(payload.percentUsed, 0), 100)}%` }} /></div>}
     <section className="budget-chart-section">
       <div className="budget-chart-heading">
         <div><span className="overline">{t(language, "BUDGET VIEWS", "VISTAS DEL PRESUPUESTO")}</span><h3>{t(language, "Plan and actuals by category", "Presupuesto y gasto por categoría")}</h3><p>{t(language, "Explore categories from the same consolidated budget.", "Explora las categorías del mismo presupuesto consolidado.")}</p></div>
         <div className="segmented">{(["chapter", "type", "subcategory"] as const).map((key) => <button key={key} disabled={openingEditor} aria-pressed={group === key} className={group === key ? "selected" : ""} onClick={() => setGroup(key)}>{t(language, key === "chapter" ? "Chapter" : key === "type" ? "Type" : "Subcategory", key === "chapter" ? "Capítulo" : key === "type" ? "Tipo" : "Subcategoría")}</button>)}</div>
       </div>
       <div className="budget-chart-grid">
-        <DonutChart title={t(language, "Planned budget", "Presupuesto planificado")} total={payload.objective} valueKey="objective" items={displayedSummaries} language={language} currency={currency} disabled={openingBlocked} isOpening={categoryOpening} onSelect={(label) => void openEditor({ key: group, label })} />
+        {!missingObjective && <DonutChart title={t(language, "Planned budget", "Presupuesto planificado")} total={payload.objective} valueKey="objective" items={displayedSummaries} language={language} currency={currency} disabled={openingBlocked} isOpening={categoryOpening} onSelect={(label) => void openEditor({ key: group, label })} />}
         <DonutChart title={t(language, "Actual spent", "Gasto real")} total={payload.spent} valueKey="spent" items={displayedSummaries} language={language} currency={currency} disabled={openingBlocked} isOpening={categoryOpening} onSelect={(label) => void openEditor({ key: group, label })} />
       </div>
     </section>
@@ -938,6 +963,36 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
       <div className="budget-line-list">{filtered.map((line) => {
         const status = line.excess > 0 ? "over-objective" : "within";
         const displayed = mode === "demo" ? demoDisplayLine(line, language) : line;
+        if (driveMode) {
+          const source = sourceItems[line.id];
+          const payments = paymentHistoryData.payments.filter((payment) => payment.budgetLineId === line.id);
+          const productsData = budgetProducts?.projectId === projectId ? budgetProducts : null;
+          const products = productsData?.receipts.flatMap((receipt) => receipt.products.filter((item) => item.budgetLineId === line.id)) || [];
+          const historical = Math.max(0, (line.workbookPaid || 0) - payments.filter((payment) => payment.accountingMode !== "ledger").reduce((sum, payment) => sum + payment.amount, 0));
+          return <article className="budget-line-card drive-budget-line" id={budgetLineAnchor(line.id)} tabIndex={-1} key={line.id}>
+            <div className="budget-line-card-heading"><div><h4>{line.item}</h4><small>{[line.chapter, line.type, line.subcategory, line.outsideObjective ? t(language, "Outside objective", "Fuera de objetivo") : ""].filter(Boolean).join(" · ")}</small></div>
+              <strong>{t(language, "Paid", "Pagado")} {money(line.paid, language, currency)}</strong>
+            </div>
+            <p>{t(language, "Objective", "Objetivo")} {sourceUnavailable || source?.objective === null ? noData : money(line.objective, language, currency)} · {t(language, "Quote", "Cotización")} {sourceUnavailable || source?.quote === null ? noData : money(line.quote, language, currency)}</p>
+            {canViewPurchases && <details onToggle={(event) => { if (event.currentTarget.open) paymentHistoryData.load(); }}>
+              <summary aria-label={`${t(language, "Payments for", "Pagos de")} ${line.item}`}>{t(language, "Payments", "Pagos")}</summary>
+              {paymentHistoryData.error ? <p role="alert">{paymentHistoryData.error} <button className="secondary-button" type="button" onClick={paymentHistoryData.retry}>{t(language, "Retry", "Reintentar")}</button></p> : paymentHistoryData.loading ? <p role="status">{t(language, "Loading payments…", "Cargando pagos…")}</p> : <>
+                {!payments.length && !historical && <p>{t(language, "No payments recorded.", "Todavía no hay pagos registrados.")}</p>}
+                {historical > 0 && payload.paymentsModelVersion !== 2 && <p>{t(language, "Historical Excel amount", "Importe histórico de Excel")} · {money(historical, language, currency)}</p>}
+                {payments.length > 0 && <ul>{payments.map((payment) => <li key={payment.id}><button type="button" className="secondary-button" onClick={() => setSelectedPayment(payment)}>{paymentRecordTitle(payment, language)} · {money(payment.amount, language, currency)}</button> <small>{[payment.paymentDate, ...(payment.documents?.map((document) => document.title) || [payment.documentTitle])].filter(Boolean).join(" · ")}</small></li>)}</ul>}
+              </>}
+              {canRegisterPayments && <button type="button" className="secondary-button" onClick={() => setPaymentContext({ budgetLineId: line.id, item: line.item, paymentsModelVersion: payload.paymentsModelVersion })}>{t(language, "Record payment", "Registrar pago")}</button>}
+            </details>}
+            {canManageInventory && <details onToggle={(event) => { if (event.currentTarget.open) setProductsRequested(true); }}>
+              <summary aria-label={`${t(language, "Products for", "Productos de")} ${line.item}`}>{t(language, "Products", "Productos")}</summary>
+              {!productsData ? <p role="status">{t(language, "Loading products…", "Cargando productos…")}</p> : productsData.failed ? <p role="alert">{t(language, "Products could not be loaded.", "No se pudieron cargar los productos.")}</p> : products.length ? <ul>{products.map((product, index) => <li key={index}>{product.name}{product.quantity !== null && ` · ${product.quantity} ${product.unit}`}</li>)}</ul> : <p>{t(language, "No linked products.", "Todavía no hay productos vinculados.")}</p>}
+            </details>}
+            <details><summary aria-label={`${t(language, "Spreadsheet rows for", "Líneas de la hoja de")} ${line.item}`}>{t(language, "Spreadsheet rows", "Líneas de la hoja")}</summary>
+              {source?.summary && <p>{source.summary}</p>}
+              {source?.sources.length ? <ul>{source.sources.map((row, index) => <li key={index}><strong>{row.tab} · {row.range}</strong><br />{row.text}</li>)}</ul> : <p>{sourceUnavailable ? t(language, "Spreadsheet rows could not be loaded.", "No se pudieron cargar las filas de origen.") : t(language, "No spreadsheet rows in the last analysis.", "El último análisis no contiene filas de origen para esta partida.")}</p>}
+            </details>
+          </article>;
+        }
         return <div className="budget-line-card" id={budgetLineAnchor(line.id)} tabIndex={-1} key={line.id}>
           <div className="budget-line-card-heading">
             <button disabled={openingBlocked} aria-busy={categoryOpening(line[group] || "Unassigned")} onClick={() => void openEditor({ key: group, label: line[group] || "Unassigned" })}><b>{displayed.item}</b><small>{displayed.chapter} · {displayed.type} · {displayed.subcategory}</small>{categoryOpening(line[group] || "Unassigned") ? <small className="budget-opening-label"><BudgetSpinner />{t(language, "Opening…", "Abriendo…")}</small> : <small className={status}>{line.outsideObjective ? t(language, "Outside objective", "Fuera de objetivo") : status === "within" ? t(language, "Within objective", "Dentro del objetivo") : `${t(language, "Excess", "Exceso")} ${money(line.excess, language, currency)}`}</small>}</button>

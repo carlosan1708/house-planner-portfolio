@@ -53,3 +53,17 @@
 @media (prefers-reduced-motion: reduce) {
   .budget-spinner { animation: none; }
 }
+
+.drive-budget-line h4 { margin: 0 0 4px; overflow-wrap: anywhere; }
+.drive-budget-line > p { margin: 6px 0; }
+.drive-budget-line details { border-top: 1px solid #dce5ea; padding: 4px 0 4px 10px; overflow-wrap: anywhere; }
+.drive-budget-line summary { cursor: pointer; min-height: 32px; padding-block: 5px; font-weight: 650; }
+.drive-budget-line details > ul, .drive-budget-review ul { margin: 6px 0; padding-inline-start: 24px; }
+.drive-budget-line details > ul > li, .drive-budget-review li { margin-block: 6px; }
+.drive-budget-review { border-top: 1px solid #dce5ea; margin-top: 12px; padding-top: 12px; overflow-wrap: anywhere; }
+.drive-budget-review select { max-width: 100%; }
+
+@media (max-width: 520px) {
+  .drive-budget-line .budget-line-card-heading { flex-wrap: wrap; gap: 5px 10px; }
+  .drive-budget-line summary { min-height: 40px; }
+}

@@ -184,6 +184,68 @@ async function fixtures(page: Page, options: { currency?: "USD" | "CRC"; payment
 }
 const scopedUrl = (extra = "") => `${address}/projects/house/expenses?budgetLine=${encodeURIComponent(line.id)}${extra}`;
 
+test("manually reviews a Google budget analysis and opens three independent subrows", async ({ page }) => {
+  await fixtures(page, { paymentHistory: true, paymentsModelVersion: 2 });
+  const source = { tab: "Acabados por zona", range: "B21:E21", text: "B21 Porcelanato · E21 Sí" };
+  const before = { id: line.id, name: line.item, payments: 2, products: 1, purchases: 1, historicalPaid: 0 };
+  const updated = { ...line, item: "Porcelanato de baño", outsideObjective: true };
+  const view = { fileUrl: "https://docs.google.com/spreadsheets/d/synthetic-budget/edit", analyzedAt: stamp, revision: "7", changed: true, items: { [line.id]: { summary: "Porcelanato exterior", sources: [source], objective: null, quote: 50000 } } };
+  let applied = false;
+  let driveRevision = 8;
+  const actions: unknown[] = [];
+  await page.route("**/api/budget", (route) => route.fulfill({ json: { ...budget, editingAllowed: false, driveBudgetMode: true, paymentsModelVersion: 2,
+    lines: applied ? [updated] : [line], driveBudget: { ...view, changed: !applied, revision: applied ? "8" : "7" },
+  } }));
+  await page.route("**/api/inventory", (route) => route.fulfill({ json: { receipts: [{ id: "receipt", products: [{ name: "Porcelanato mate", quantity: 12, unit: "cajas", budgetLineId: line.id }] }] } }));
+  await page.route("**/api/budget/analysis", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { review: null } });
+    const body = route.request().postDataJSON();
+    actions.push(body);
+    if (body.action === "apply") {
+      if (body.id !== `review-${driveRevision}`) return route.fulfill({ status: 409, json: { error: "La hoja cambió después del análisis. Volvé a analizarla antes de aplicar." } });
+      applied = true;
+      return route.fulfill({ json: { applied: true } });
+    }
+    return route.fulfill({ json: { review: { id: `review-${driveRevision}`, analyzedAt: stamp, impactToken: "impact", items: [{ index: 0, name: updated.item, primary: source, previousId: null, objective: null, quote: 50000, outsideObjective: true }], previous: [before] } } });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${address}/projects/house/budget`);
+  await expect(page.getByText("La hoja cambió desde el último análisis.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Editar presupuesto", exact: true })).toHaveCount(0);
+  expect(actions).toEqual([]);
+  const card = page.locator(".drive-budget-line");
+  await card.getByLabel(`Líneas de la hoja de ${line.item}`, { exact: true }).click();
+  await expect(card.getByText(source.range, { exact: false })).toBeVisible();
+  await expect(card.getByText("Porcelanato mate", { exact: false })).toHaveCount(0);
+  await card.getByLabel(`Productos de ${line.item}`, { exact: true }).click();
+  await expect(card.getByText("Porcelanato mate", { exact: false })).toBeVisible();
+  await card.getByLabel(`Pagos de ${line.item}`, { exact: true }).click();
+  await expect(card.getByRole("button", { name: /Abono de porcelanato/ })).toBeVisible();
+  await expect(card.getByText(source.range, { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Analizar con IA", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Revisar antes de aplicar" })).toBeVisible();
+  await expect(page.getByLabel("Partidas con vínculos afectadas")).toContainText("2 pagos · 1 productos");
+  await expect(card.getByRole("heading", { name: line.item })).toBeVisible();
+  await page.getByRole("combobox", { name: `Partida anterior de ${updated.item}` }).selectOption(line.id);
+  driveRevision++;
+  await page.getByRole("button", { name: "Confirmar y aplicar presupuesto" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "La hoja cambió después del análisis" })).toBeVisible();
+  await expect(card.getByRole("heading", { name: line.item })).toBeVisible();
+  await page.getByRole("button", { name: "Analizar con IA", exact: true }).click();
+  const match = page.getByRole("combobox", { name: `Partida anterior de ${updated.item}` });
+  await expect(match).toHaveValue("");
+  await match.selectOption(line.id);
+  await page.getByRole("button", { name: "Confirmar y aplicar presupuesto" }).click();
+  await expect(card.getByRole("heading", { name: updated.item })).toBeVisible();
+  await expect(card.getByRole("button", { name: /Abono de porcelanato/ })).toBeVisible();
+  await expect(card.getByText("Porcelanato mate", { exact: false })).toBeVisible();
+  expect(actions).toEqual([
+    { action: "analyze" }, { action: "apply", id: "review-8", impactToken: "impact", choices: [line.id], confirm: true },
+    { action: "analyze" }, { action: "apply", id: "review-9", impactToken: "impact", choices: [line.id], confirm: true },
+  ]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test("opens the exact payment, purchase and budget line from receipt links", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await fixtures(page, { paymentHistory: true });

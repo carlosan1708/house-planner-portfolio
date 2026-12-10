@@ -8,7 +8,7 @@ import { cleanExpenseNotes } from "@/lib/expense-records";
 import { firestore, projectBucket } from "@/lib/firebase-admin";
 import { geminiConfigured } from "@/lib/gemini";
 import { MAX_INVENTORY_NOTE_LENGTH, type InventoryBudgetLine, type InventoryReceipt, type ReceiptInventory } from "@/lib/inventory";
-import { inferInventoryBudgetLine } from "@/lib/inventory-budget";
+import { inferInventoryBudgetLine, receiptBudgetLinks } from "@/lib/inventory-budget";
 import { extractReceiptInventory, InventorySubtotalMismatch } from "@/lib/inventory-extraction";
 import { deleteInventoryPhotos } from "@/lib/inventory-photo-storage";
 import { getInventoryBudgetCatalogue, inventoryReceiptTarget, inventoryReceiptData, listInventoryReceiptRecords, validInventoryId } from "@/lib/inventory-store";
@@ -22,10 +22,6 @@ const convertedTypes = new Set(["image/avif", "image/gif"]);
 
 class InventoryError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
-}
-
-function receiptBudgetLinks(data: FirebaseFirestore.DocumentData): string[] {
-  return [data.budgetLineId, ...(Array.isArray(data.budgetLineIds) ? data.budgetLineIds : [])].filter((id): id is string => typeof id === "string" && Boolean(id));
 }
 
 async function inventoryBudgetLines(actor: NonNullable<Awaited<ReturnType<typeof requireTabAccess>>>): Promise<InventoryBudgetLine[]> {

@@ -47,6 +47,8 @@ export async function workbookConfig(projectId: string, options: { skipGoogleSyn
   const data = snapshot.data() || {};
   return {
     currency,
+    driveBudgetMode: data.driveBudgetMode === true,
+    driveBudgetApplied: Boolean(data.driveBudgetApplied),
     currencyEditable: data.currencyEditable === true && data.workbookObjectKey === `${projectStoragePrefix(projectId)}/workbooks/starter.xlsx`,
     objectKey: String(data.workbookObjectKey || (projectId === LEGACY_PROJECT_ID ? DEFAULT_WORKBOOK_KEY : "")),
     fileName: String(data.workbookFileName || (projectId === LEGACY_PROJECT_ID ? DEFAULT_WORKBOOK_KEY.split("/").at(-1) : "Mi_Presupuesto.xlsx")),
@@ -61,7 +63,7 @@ export async function loadOfficialWorkbook(projectId: string, options: { legacyO
   const config = await workbookConfig(projectId, { skipGoogleSync: options.skipGoogleSync });
   const [bytes] = await projectBucket.file(config.objectKey).download();
   const workbook = await loadWorkbook(bytes);
-  if (options.legacyOverrides !== false) {
+  if (options.legacyOverrides !== false && !config.driveBudgetApplied) {
     const snapshot = await firestore.collection(OVERRIDES).where("projectId", "==", projectId).get();
     const overrides = snapshot.docs.map((document) => document.data() as { sheetName: string; rowIndex: number; columnIndex: number; value: unknown });
     const rawBudget = workbook.getWorksheet("Presupuesto");
@@ -117,7 +119,7 @@ export async function budgetPayload(projectId: string, options: { skipGoogleSync
     item.objective += line.objective; item.excess += line.excess; item.spent += line.paid; item.count += 1; return groups;
   }, {})).sort((a, b) => b.objective - a.objective);
   const unsupported = await scanUnsupportedFeatures(sourceBytes);
-  return { outsideObjective: { ...outsideObjective, budgetLinesCRC, budgetLinesUSD, budgetLineCount: outsideLines.length }, currency: config.currency, objective, excess, spent, remaining: objective - spent, percentUsed: objective ? spent / objective * 100 : 0, status: excess > 0 ? "over_objective" : "within_objective", lines, summaries: { chapter: groupBy("chapter"), type: groupBy("type"), subcategory: groupBy("subcategory") }, sheetCount: workbook.worksheets.filter((sheet) => sheet.state === "visible").length, rowCount: lines.length, unsupported, editingAllowed: unsupported.length === 0, planVersion: config.planVersion, actualsRevision: config.actualsRevision,
+  return { outsideObjective: { ...outsideObjective, budgetLinesCRC, budgetLinesUSD, budgetLineCount: outsideLines.length }, currency: config.currency, objective, excess, spent, remaining: objective - spent, percentUsed: objective ? spent / objective * 100 : 0, status: excess > 0 ? "over_objective" : "within_objective", lines, summaries: { chapter: groupBy("chapter"), type: groupBy("type"), subcategory: groupBy("subcategory") }, sheetCount: workbook.worksheets.filter((sheet) => sheet.state === "visible").length, rowCount: lines.length, unsupported, editingAllowed: !config.driveBudgetMode && unsupported.length === 0, driveBudgetMode: config.driveBudgetMode, planVersion: config.planVersion, actualsRevision: config.actualsRevision,
     paymentsModelVersion: config.paymentsModelVersion, paymentLedgerRevision: config.paymentLedgerRevision, paymentProjectionPending: config.paymentProjectionPending };
 }
 
@@ -125,7 +127,7 @@ export async function editorPayload(projectId: string) {
   const { workbook, config, sourceBytes } = await loadOfficialWorkbook(projectId);
   if (config.paymentsModelVersion === 2) removePaymentWorkbookProjection(workbook);
   const unsupported = await scanUnsupportedFeatures(sourceBytes);
-  return { workbook: toUniver(workbook, config.fileName), currency: config.currency, unsupported, editingAllowed: unsupported.length === 0, planVersion: config.planVersion, actualsRevision: config.actualsRevision };
+  return { workbook: toUniver(workbook, config.fileName), currency: config.currency, unsupported, editingAllowed: !config.driveBudgetMode && unsupported.length === 0, planVersion: config.planVersion, actualsRevision: config.actualsRevision };
 }
 
 const categoryCacheId = (projectId: string, scope: WorkbookScope, planVersion: number, actualsRevision: number, currency: string) => createHash("sha256").update(`v8\u241f${projectId}\u241f${scope.key}\u241f${scope.label}\u241f${planVersion}\u241f${actualsRevision}\u241f${currency}`).digest("hex").slice(0, 36);
