@@ -6,12 +6,13 @@ import { budgetSheetEditPrompt } from "@/lib/budget-sheet-edit-prompt";
 import type { ProjectCurrency } from "@/lib/currency";
 import type { DriveBudgetReview } from "@/lib/drive-budget";
 import type { DriveBudgetView } from "@/lib/drive-budget-store";
+import { buildWorkspacePath } from "@/lib/workspace-navigation";
 
 type Review = DriveBudgetReview & { impactToken: string };
 type CopyState = { url: string; result: "copied" } | { url: string; result: "manual"; prompt: string };
 
-export default function DriveBudgetPanel({ language, currency, view, fileUrl, canAnalyze, onChanged }: {
-  language: "en" | "es"; currency: ProjectCurrency; view?: DriveBudgetView; fileUrl?: string; canAnalyze: boolean; onChanged: () => Promise<boolean>;
+export default function DriveBudgetPanel({ language, currency, projectId, view, fileUrl, canAnalyze, onChanged }: {
+  language: "en" | "es"; currency: ProjectCurrency; projectId?: string; view?: DriveBudgetView; fileUrl?: string; canAnalyze: boolean; onChanged: () => Promise<boolean>;
 }) {
   const [review, setReview] = useState<Review | null>(null);
   const [choices, setChoices] = useState<Array<string | null>>([]);
@@ -51,8 +52,11 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
   const duplicate = choices.filter(Boolean).length !== new Set(choices.filter(Boolean)).size;
 
   async function copyEditPrompt() {
-    if (!spreadsheetUrl) return;
-    const prompt = budgetSheetEditPrompt(spreadsheetUrl, currency, language);
+    if (!spreadsheetUrl || !projectId) return;
+    const path = buildWorkspacePath({ projectId, section: "expenses", budgetScope: null });
+    const paymentsUrl = new URL(path, window.location.origin);
+    paymentsUrl.searchParams.set("expenseTab", "payments");
+    const prompt = budgetSheetEditPrompt(spreadsheetUrl, paymentsUrl.href, currency, language);
     try {
       await navigator.clipboard.writeText(prompt);
       setCopyState({ url: spreadsheetUrl, result: "copied" });
@@ -94,7 +98,7 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
     {message && <p role="alert">{message}</p>}
     <div className="budget-actions">
       {url && active && <a className="secondary-button link-button" href={url} target="_blank" rel="noopener noreferrer">{es ? "Abrir en Google Sheets ↗" : "Open in Google Sheets ↗"}</a>}
-      {spreadsheetUrl && <button ref={copyButtonRef} className="secondary-button" type="button" onClick={() => void copyEditPrompt()}>{es ? "Copiar prompt de gasto real" : "Copy actual spending prompt"}</button>}
+      {spreadsheetUrl && projectId && <button ref={copyButtonRef} className="secondary-button" type="button" onClick={() => void copyEditPrompt()}>{es ? "Copiar prompt de gasto real" : "Copy actual spending prompt"}</button>}
       {canAnalyze && url && <button className="primary-button" type="button" disabled={Boolean(working)} onClick={() => void submit("analyze")}>{working === "analyze" ? es ? "Analizando…" : "Analyzing…" : es ? "Analizar con IA" : "Analyze with AI"}</button>}
     </div>
     {copyResult?.result === "copied" && <p className="drive-budget-copy-status" role="status">{es ? "Prompt copiado para Codex o Claude." : "Prompt copied for Codex or Claude."}</p>}
