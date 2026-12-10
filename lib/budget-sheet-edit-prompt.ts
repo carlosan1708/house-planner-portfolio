@@ -1,7 +1,7 @@
 import type { ProjectCurrency } from "./currency";
 
 export function budgetSheetEditPrompt(fileUrl: string, currency: ProjectCurrency, language: "en" | "es"): string {
-  if (language === "es") return `Actualizá en Google Sheets el gasto real de las partidas que te indique. Creá la partida si todavía falta en la hoja.
+  if (language === "es") return `Abrí el Google Sheet vinculado en Google Drive con tu conector de Google Drive o Google Sheets. Escribí directamente en ese archivo para actualizar la columna «Gasto» de las partidas que te indique.
 
 Destino en Google Sheets: ${fileUrl}
 Moneda del presupuesto: ${currency}
@@ -17,7 +17,7 @@ Cuando diga «en Drive», «en la hoja» o «en el documento» sobre este gasto,
 Partidas a actualizar o crear:
 [Agregá tu pedido aquí. Si todavía no te indiqué las partidas o el alcance, esperá mi pedido.]`;
 
-  return `Update actual spending in Google Sheets for the budget items I specify. Create the item if it is missing from the sheet.
+  return `Open the linked Google Sheet in Google Drive with your Google Drive or Google Sheets connector. Write directly to that file to update the “Gasto” column for the budget items I specify.
 
 Destination in Google Sheets: ${fileUrl}
 Budget currency: ${currency}

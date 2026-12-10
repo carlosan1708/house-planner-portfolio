@@ -299,6 +299,8 @@ test("copies instructions to update actual spending or create a missing budget i
   await expect(panel.getByRole("status").filter({ hasText: "Prompt copiado para Codex o Claude." })).toBeVisible();
   const prompt = await page.evaluate(() => navigator.clipboard.readText());
   expect(prompt).toContain(sheetUrl);
+  expect(prompt).toContain("Abrí el Google Sheet vinculado en Google Drive");
+  expect(prompt).toContain("Escribí directamente en ese archivo para actualizar la columna «Gasto»");
   expect(prompt).not.toContain("/projects/house/budget");
   expect(prompt).not.toContain("House Planner");
   expect(prompt).toContain("Moneda del presupuesto: CRC");
