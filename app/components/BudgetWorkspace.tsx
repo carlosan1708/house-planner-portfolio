@@ -908,7 +908,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
     </div>
     {openingEditor && <div className="budget-action-status" role="status"><BudgetSpinner /><span>{saveState}</span></div>}
     {mode === "real" && canEdit && !driveMode && <GoogleSheetsEditing language={language} busy={openingEditor} onWorkingChange={setGoogleBusy} onSynced={refreshAfterGoogle} onConnectionUrl={setConnectionUrl} />}
-    {mode === "real" && <DriveBudgetPanel key={projectId} projectId={projectId} language={language} currency={currency} view={payload.driveBudget} fileUrl={connectionUrl} canAnalyze={isOwner && canEdit} onChanged={refreshBudget} />}
+    {mode === "real" && <DriveBudgetPanel key={projectId} language={language} currency={currency} view={payload.driveBudget} fileUrl={connectionUrl} canAnalyze={isOwner && canEdit} onChanged={refreshBudget} />}
     {googleSyncWarning}
     {paymentFeedback}
     {googleFeedback}

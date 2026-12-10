@@ -299,9 +299,12 @@ test("copies instructions to update actual spending or create a missing budget i
   await expect(panel.getByRole("status").filter({ hasText: "Prompt copiado para Codex o Claude." })).toBeVisible();
   const prompt = await page.evaluate(() => navigator.clipboard.readText());
   expect(prompt).toContain(sheetUrl);
-  expect(prompt).toContain(`Origen del gasto real en House Planner: ${address}/projects/house/budget`);
+  expect(prompt).not.toContain("/projects/house/budget");
+  expect(prompt).not.toContain("House Planner");
   expect(prompt).toContain("Moneda del presupuesto: CRC");
-  expect(prompt).toContain("importe pagado acumulado de cada partida");
+  expect(prompt).toContain("Usá los pagos confirmados que te comparta en este chat");
+  expect(prompt).toContain("sumá únicamente los pagos nuevos confirmados");
+  expect(prompt).toContain("Si no podés determinar si un pago ya está incluido, preguntame antes de sumarlo");
   expect(prompt).toContain("Si la partida ya existe, actualizá solo «Gasto»");
   expect(prompt).toContain("Conservá «Objetivo», «Cotización»");
   expect(prompt).toContain("Si la partida no existe, creá una fila");
