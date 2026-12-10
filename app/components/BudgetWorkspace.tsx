@@ -14,10 +14,10 @@ import CopyWorkspaceLink from "./CopyWorkspaceLink";
 import { readApiResponse } from "@/lib/read-api-response";
 import GoogleSheetsEditing from "./GoogleSheetsEditing";
 import DriveBudgetPanel from "./DriveBudgetPanel";
+import DriveBudgetTable from "./DriveBudgetTable";
 import type { DriveBudgetView } from "@/lib/drive-budget-store";
 import type { InventoryReceipt } from "@/lib/inventory";
 import { readJsonResponse } from "@/lib/api-client";
-import { paymentRecordTitle } from "./payment-record-display";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BudgetLine, UniverWorkbook } from "@/lib/workbook";
 import type { UniverEditorHandle } from "./UniverEditor";
@@ -275,6 +275,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   const paymentHistoryData = useBudgetPayments({ enabled: mode === "real" && canViewPurchases, projectId, revision: paymentHistoryRevision });
   const [query, setQuery] = useState("");
   const focusedLineAnchor = useRef("");
+  const linesHeadingRef = useRef<HTMLHeadingElement>(null);
   const [group, setGroup] = useState<GroupKey>("chapter");
   const [editor, setEditor] = useState<UniverWorkbook | null>(null);
   const currency: Currency = mode === "demo" || (editor?.currency || payload?.currency) === "USD" ? "USD" : "CRC";
@@ -285,6 +286,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   const googleLocked = false;
   const savedBudgetOnly = Boolean(payload?.googleSyncError);
   const driveMode = payload?.driveBudgetMode === true;
+  const sheetScope = driveMode && routeScope && !routeScope.all ? routeScope : null;
   useEffect(() => {
     if (!driveMode || !canManageInventory || !productsRequested || mode !== "real") return;
     const controller = new AbortController();
@@ -383,9 +385,10 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   }, [mode, editor, refreshBudget]);
 
   const filtered = useMemo(() => payload?.lines.filter((line) => {
+    if (sheetScope && (line[sheetScope.key] || "Unassigned") !== sheetScope.label) return false;
     const displayed = mode === "demo" ? demoDisplayLine(line, language) : line;
     return `${displayed.chapter} ${displayed.item} ${displayed.type} ${displayed.subcategory} ${displayed.supplier} ${line.chapter} ${line.item}`.toLowerCase().includes(query.toLowerCase());
-  }) || [], [payload, query, mode, language]);
+  }) || [], [payload, query, mode, language, sheetScope]);
   useEffect(() => {
     if (!payload || editor) return;
     const focusLinkedLine = () => {
@@ -780,13 +783,17 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
       }
       if (requestedScope) {
         setGroup(requestedScope.key);
-        await openEditor(requestedScope, true);
+        if (driveMode) {
+          linesHeadingRef.current?.focus();
+        } else {
+          await openEditor(requestedScope, true);
+        }
       }
     })(), 0);
     return () => window.clearTimeout(timer);
     // A route is consumed once; editor and draft saves must not reopen it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestedRouteKey, payload, googleBusy]);
+  }, [requestedRouteKey, payload, googleBusy, driveMode]);
 
   async function refreshAfterPayment() {
     setPaymentNotice(t(language, "Payment saved. Updating paid totals…", "Pago guardado. Actualizando el total pagado…"));
@@ -836,6 +843,20 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   const noData = t(language, "No data", "Sin dato");
   const openingBlocked = !payload.editingAllowed || savedBudgetOnly || openingEditor || googleBusy || Boolean(restoringVersion);
   const categoryOpening = (label: string) => openingEditor && openingScope?.key === group && (openingScope.all || openingScope.label === label);
+  const selectedCategory = sheetScope?.key === group ? sheetScope.label : undefined;
+  const showCategory = (label: string) => {
+    if (!driveMode) {
+      void openEditor({ key: group, label });
+      return;
+    }
+    if (selectedCategory === label) linesHeadingRef.current?.focus();
+    else onRouteScopeChange?.({ key: group, label });
+  };
+  const clearSheetFilters = () => {
+    setQuery("");
+    if (sheetScope) onRouteScopeChange?.(null);
+    linesHeadingRef.current?.focus({ preventScroll: true });
+  };
   const paymentDialog = paymentContext && canRegisterPayments && <ExpensesWorkspace key={`${paymentContext.budgetLineId}:${paymentContext.paymentId || "new"}`} mode={mode} language={language} projectId={projectId} isOwner canManageInventory={canManageInventory} paymentContext={paymentContext} onPaymentClose={() => setPaymentContext(null)} onPaymentSaved={async () => { setPaymentHistoryRevision((value) => value + 1); await refreshAfterPayment(); }} />;
   const paymentDetails = selectedPayment && mode === "real" && canViewPurchases && <ExpensePaymentDetails key={selectedPayment.id} payment={selectedPayment} language={language} paymentsModelVersion={payload.paymentsModelVersion} onClose={() => setSelectedPayment(null)} onEdit={canRegisterPayments && !googleBusy && payload.lines.some((line) => line.id === selectedPayment.budgetLineId) ? () => {
     const line = payload.lines.find((candidate) => candidate.id === selectedPayment.budgetLineId);
@@ -917,56 +938,56 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
     {!missingObjective && <div className="budget-progress"><i style={{ width: `${Math.min(Math.max(payload.percentUsed, 0), 100)}%` }} /></div>}
     <section className="budget-chart-section">
       <div className="budget-chart-heading">
-        <div><span className="overline">{t(language, "BUDGET VIEWS", "VISTAS DEL PRESUPUESTO")}</span><h3>{t(language, "Plan and actuals by category", "Presupuesto y gasto por categoría")}</h3><p>{t(language, "Explore categories from the same consolidated budget.", "Explora las categorías del mismo presupuesto consolidado.")}</p></div>
-        <div className="segmented">{(["chapter", "type", "subcategory"] as const).map((key) => <button key={key} disabled={openingEditor} aria-pressed={group === key} className={group === key ? "selected" : ""} onClick={() => setGroup(key)}>{t(language, key === "chapter" ? "Chapter" : key === "type" ? "Type" : "Subcategory", key === "chapter" ? "Capítulo" : key === "type" ? "Tipo" : "Subcategoría")}</button>)}</div>
+        <h3>{t(language, "Plan and actuals by category", "Presupuesto y gasto por categoría")}</h3>
+        <div className="budget-chart-actions">
+          <div className="segmented" role="group" aria-label={t(language, "Group budget by", "Agrupar presupuesto por")}>
+            {(["chapter", "type", "subcategory"] as const).map((key) => <button key={key} disabled={openingEditor} aria-pressed={group === key} className={group === key ? "selected" : ""} onClick={() => {
+              setGroup(key);
+              if (sheetScope && sheetScope.key !== key) onRouteScopeChange?.(null);
+            }}>{t(language, key === "chapter" ? "Chapter" : key === "type" ? "Type" : "Subcategory", key === "chapter" ? "Capítulo" : key === "type" ? "Tipo" : "Subcategoría")}</button>)}
+          </div>
+          {driveMode && <a className="secondary-button link-button" href="#budget-sheet-lines">{t(language, "Go to items", "Ir a las partidas")} <span aria-hidden="true">↓</span></a>}
+        </div>
       </div>
-      <div className="budget-chart-grid">
-        {!missingObjective && <DonutChart title={t(language, "Planned budget", "Presupuesto planificado")} total={payload.objective} valueKey="objective" items={displayedSummaries} language={language} currency={currency} disabled={openingBlocked} isOpening={categoryOpening} onSelect={(label) => void openEditor({ key: group, label })} />}
-        <DonutChart title={t(language, "Actual spent", "Gasto real")} total={payload.spent} valueKey="spent" items={displayedSummaries} language={language} currency={currency} disabled={openingBlocked} isOpening={categoryOpening} onSelect={(label) => void openEditor({ key: group, label })} />
+      <div className="budget-chart-grid" key={group}>
+        {!missingObjective && <DonutChart title={t(language, "Planned budget", "Presupuesto planificado")} total={payload.objective} valueKey="objective" items={displayedSummaries} language={language} currency={currency} disabled={!driveMode && openingBlocked} isOpening={categoryOpening} selected={selectedCategory} onSelect={showCategory} />}
+        <DonutChart title={t(language, "Actual spent", "Gasto real")} total={payload.spent} valueKey="spent" items={displayedSummaries} language={language} currency={currency} disabled={!driveMode && openingBlocked} isOpening={categoryOpening} selected={selectedCategory} onSelect={showCategory} />
       </div>
     </section>
-    <section className="budget-lines">
-      <div className="section-heading"><div><span>{t(language, "SPREADSHEET LINES", "PARTIDAS DE LA HOJA")}</span><h3>{filtered.length} {t(language, "items", "elementos")}</h3></div><input type="search" aria-label={t(language, "Search budget items", "Buscar partidas")} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t(language, "Search chapter, supplier, category…", "Buscar capítulo, proveedor, categoría…")} /></div>
-      <div className="budget-line-list">{filtered.map((line) => {
+    <section className={`budget-lines${driveMode ? " budget-sheet-lines" : ""}`} aria-labelledby="budget-sheet-lines">
+      <div className="section-heading">
+        <div>
+          <h3 ref={linesHeadingRef} id="budget-sheet-lines" tabIndex={-1}>{t(language, "Spreadsheet items", "Partidas de la hoja")}</h3>
+          <p className="budget-sheet-count" aria-live="polite">{filtered.length} {t(language, filtered.length === 1 ? "item" : "items", filtered.length === 1 ? "partida" : "partidas")}{sheetScope && <> · {sheetScope.label === "Unassigned" ? t(language, "Unassigned", "Sin asignar") : sheetScope.label}</>}</p>
+        </div>
+        <label className="budget-sheet-search">
+          {t(language, "Search budget items", "Buscar partidas")}
+          <input type="search" aria-label={t(language, "Search budget items", "Buscar partidas")} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t(language, "Name, chapter or supplier", "Nombre, capítulo o proveedor")} />
+        </label>
+      </div>
+      {sheetScope && <button type="button" className="secondary-button budget-clear-filter" onClick={clearSheetFilters}>{t(language, "Show all items", "Ver todas las partidas")}</button>}
+      {!filtered.length && <p className="budget-sheet-empty">{query || sheetScope ? t(language, "No items match these filters.", "No hay partidas que coincidan con los filtros.") : t(language, "There are no budget items yet.", "Todavía no hay partidas en el presupuesto.")}</p>}
+      {driveMode && filtered.length > 0 ? <DriveBudgetTable
+        lines={filtered}
+        language={language}
+        formatMoney={(amount) => money(amount, language, currency)}
+        sources={payload.driveBudget}
+        payments={canViewPurchases ? paymentHistoryData : null}
+        paymentsModelVersion={payload.paymentsModelVersion}
+        onSelectPayment={setSelectedPayment}
+        onRegisterPayment={canRegisterPayments ? (line) => setPaymentContext({ budgetLineId: line.id, item: line.item, paymentsModelVersion: payload.paymentsModelVersion }) : undefined}
+        loadProducts={canManageInventory ? () => setProductsRequested(true) : undefined}
+        products={budgetProducts?.projectId === projectId ? budgetProducts : null}
+      /> : <div className="budget-line-list">{filtered.map((line) => {
         const status = line.excess > 0 ? "over-objective" : "within";
         const displayed = mode === "demo" ? demoDisplayLine(line, language) : line;
-        if (driveMode) {
-          const source = sourceItems[line.id];
-          const payments = paymentHistoryData.payments.filter((payment) => payment.budgetLineId === line.id);
-          const productsData = budgetProducts?.projectId === projectId ? budgetProducts : null;
-          const products = productsData?.receipts.flatMap((receipt) => receipt.products.filter((item) => item.budgetLineId === line.id)) || [];
-          const historical = Math.max(0, (line.workbookPaid || 0) - payments.filter((payment) => payment.accountingMode !== "ledger").reduce((sum, payment) => sum + payment.amount, 0));
-          return <article className="budget-line-card drive-budget-line" id={budgetLineAnchor(line.id)} tabIndex={-1} key={line.id}>
-            <div className="budget-line-card-heading"><div><h4>{line.item}</h4><small>{[line.chapter, line.type, line.subcategory, line.outsideObjective ? t(language, "Outside objective", "Fuera de objetivo") : ""].filter(Boolean).join(" · ")}</small></div>
-              <strong>{t(language, "Paid", "Pagado")} {money(line.paid, language, currency)}</strong>
-            </div>
-            <p>{t(language, "Objective", "Objetivo")} {sourceUnavailable || source?.objective === null ? noData : money(line.objective, language, currency)} · {t(language, "Quote", "Cotización")} {sourceUnavailable || source?.quote === null ? noData : money(line.quote, language, currency)}</p>
-            {canViewPurchases && <details onToggle={(event) => { if (event.currentTarget.open) paymentHistoryData.load(); }}>
-              <summary aria-label={`${t(language, "Payments for", "Pagos de")} ${line.item}`}>{t(language, "Payments", "Pagos")}</summary>
-              {paymentHistoryData.error ? <p role="alert">{paymentHistoryData.error} <button className="secondary-button" type="button" onClick={paymentHistoryData.retry}>{t(language, "Retry", "Reintentar")}</button></p> : paymentHistoryData.loading ? <p role="status">{t(language, "Loading payments…", "Cargando pagos…")}</p> : <>
-                {!payments.length && !historical && <p>{t(language, "No payments recorded.", "Todavía no hay pagos registrados.")}</p>}
-                {historical > 0 && payload.paymentsModelVersion !== 2 && <p>{t(language, "Historical Excel amount", "Importe histórico de Excel")} · {money(historical, language, currency)}</p>}
-                {payments.length > 0 && <ul>{payments.map((payment) => <li key={payment.id}><button type="button" className="secondary-button" onClick={() => setSelectedPayment(payment)}>{paymentRecordTitle(payment, language)} · {money(payment.amount, language, currency)}</button> <small>{[payment.paymentDate, ...(payment.documents?.map((document) => document.title) || [payment.documentTitle])].filter(Boolean).join(" · ")}</small></li>)}</ul>}
-              </>}
-              {canRegisterPayments && <button type="button" className="secondary-button" onClick={() => setPaymentContext({ budgetLineId: line.id, item: line.item, paymentsModelVersion: payload.paymentsModelVersion })}>{t(language, "Record payment", "Registrar pago")}</button>}
-            </details>}
-            {canManageInventory && <details onToggle={(event) => { if (event.currentTarget.open) setProductsRequested(true); }}>
-              <summary aria-label={`${t(language, "Products for", "Productos de")} ${line.item}`}>{t(language, "Products", "Productos")}</summary>
-              {!productsData ? <p role="status">{t(language, "Loading products…", "Cargando productos…")}</p> : productsData.failed ? <p role="alert">{t(language, "Products could not be loaded.", "No se pudieron cargar los productos.")}</p> : products.length ? <ul>{products.map((product, index) => <li key={index}>{product.name}{product.quantity !== null && ` · ${product.quantity} ${product.unit}`}</li>)}</ul> : <p>{t(language, "No linked products.", "Todavía no hay productos vinculados.")}</p>}
-            </details>}
-            <details><summary aria-label={`${t(language, "Spreadsheet rows for", "Líneas de la hoja de")} ${line.item}`}>{t(language, "Spreadsheet rows", "Líneas de la hoja")}</summary>
-              {source?.summary && <p>{source.summary}</p>}
-              {source?.sources.length ? <ul>{source.sources.map((row, index) => <li key={index}><strong>{row.tab} · {row.range}</strong><br />{row.text}</li>)}</ul> : <p>{sourceUnavailable ? t(language, "Spreadsheet rows could not be loaded.", "No se pudieron cargar las filas de origen.") : t(language, "No spreadsheet rows in the last analysis.", "El último análisis no contiene filas de origen para esta partida.")}</p>}
-            </details>
-          </article>;
-        }
         return <div className="budget-line-card" id={budgetLineAnchor(line.id)} tabIndex={-1} key={line.id}>
           <div className="budget-line-card-heading">
             <button disabled={openingBlocked} aria-busy={categoryOpening(line[group] || "Unassigned")} onClick={() => void openEditor({ key: group, label: line[group] || "Unassigned" })}><b>{displayed.item}</b><small>{displayed.chapter} · {displayed.type} · {displayed.subcategory}</small>{categoryOpening(line[group] || "Unassigned") ? <small className="budget-opening-label"><BudgetSpinner />{t(language, "Opening…", "Abriendo…")}</small> : <small className={status}>{line.outsideObjective ? t(language, "Outside objective", "Fuera de objetivo") : status === "within" ? t(language, "Within objective", "Dentro del objetivo") : `${t(language, "Excess", "Exceso")} ${money(line.excess, language, currency)}`}</small>}</button>
             {renderPaymentHistory?.(line.id, displayed.item, true) || <BudgetPaidAmount amount={line.paid} item={displayed.item} language={language} currency={currency} showLabel />}
           </div>
         </div>;
-      })}</div>
+      })}</div>}
     </section>
     {paymentDialog}
     {paymentDetails}
@@ -977,42 +998,60 @@ function BudgetSpinner() {
   return <span className="budget-spinner" aria-hidden="true" />;
 }
 
-function DonutChart({ title, total, items, valueKey, language, currency = "CRC", disabled, isOpening, onSelect }: {
-  title: string; total: number; items: Summary[]; valueKey: "objective" | "spent"; language: Language; currency?: Currency; disabled: boolean; isOpening: (label: string) => boolean; onSelect: (label: string) => void;
+function DonutChart({ title, total, items, valueKey, language, currency = "CRC", disabled, isOpening, selected, onSelect }: {
+  title: string; total: number; items: Summary[]; valueKey: "objective" | "spent"; language: Language; currency?: Currency;
+  disabled: boolean; isOpening: (label: string) => boolean; selected?: string; onSelect: (label: string) => void;
 }) {
-  const [tooltip, setTooltip] = useState<Summary | null>(null);
-  const visible = items.filter((item) => item[valueKey] > 0);
-  const chartTotal = visible.reduce((sum, item) => sum + item[valueKey], 0);
-  const percentageContext = valueKey === "spent"
-    ? t(language, "of category budget", "del presupuesto de la categoría")
-    : t(language, "of the planned total", "del total planificado");
-  const displayedPercentage = (item: Summary) => percentage(
-    valueKey === "spent"
-      ? (item.objective ? item.spent / item.objective * 100 : 0)
-      : (chartTotal ? item.objective / chartTotal * 100 : 0),
-    language,
-  );
-  const segments = visible.map((item, index) => ({
-    item,
-    index,
-    fraction: item[valueKey] / chartTotal,
-    start: visible.slice(0, index).reduce((sum, previous) => sum + previous[valueKey] / chartTotal, 0),
-  }));
-  return <article className="budget-chart-card">
-    <header><div><span>{title}</span><strong>{money(total, language, currency)}</strong></div><small>{t(language, "View category details", "Ver detalle de categoría")}</small></header>
-    {tooltip && <div className="donut-tooltip" role="tooltip"><b>{tooltip.label}</b><span>{money(tooltip[valueKey], language, currency)}</span><small>{displayedPercentage(tooltip)}% {percentageContext} · {tooltip.count} {t(language, tooltip.count === 1 ? "line" : "lines", tooltip.count === 1 ? "partida" : "partidas")}</small></div>}
-    {chartTotal > 0 ? <div className="donut-layout">
-      <svg className="donut-chart" viewBox="0 0 140 140" role="img" aria-label={title}>
+  const [expanded, setExpanded] = useState(false);
+  const ranked = items.map((item, index) => ({ item, color: CHART_COLORS[index % CHART_COLORS.length] }))
+    .filter(({ item }) => item[valueKey] > 0)
+    .sort((a, b) => b.item[valueKey] - a.item[valueKey]);
+  const chartTotal = ranked.reduce((sum, { item }) => sum + item[valueKey], 0);
+  const share = (item: Summary) => `${percentage(item[valueKey] / chartTotal * 100, language)}%`;
+  const percentageContext = valueKey === "spent" ? t(language, "of total spending", "del gasto total") : t(language, "of planned total", "del total planificado");
+  const previewSize = 4;
+  const preview = expanded ? ranked : ranked.slice(0, previewSize);
+
+  return <article className="budget-chart-card" aria-label={title}>
+    <header>
+      <div><span>{title}</span><strong>{money(total, language, currency)}</strong>
+        {ranked.length > 0 && <small>{ranked.length} {t(language, ranked.length === 1 ? "category" : "categories", ranked.length === 1 ? "categoría" : "categorías")}</small>}
+      </div>
+      {chartTotal > 0 && <svg className="donut-chart" viewBox="0 0 140 140" role="group" aria-label={t(language, "Category breakdown", "Distribución por categoría")}>
         <circle className="donut-track" cx="70" cy="70" r="54" />
-        {segments.map(({ item, index, fraction, start }) => {
-          const segment = Math.max(fraction - .006, .002);
-          return <circle key={item.label} className="donut-segment" cx="70" cy="70" r="54" pathLength="1" stroke={CHART_COLORS[index % CHART_COLORS.length]} strokeDasharray={`${segment} ${1 - segment}`} strokeDashoffset={-start} tabIndex={disabled ? -1 : 0} role="button" aria-disabled={disabled} aria-busy={isOpening(item.scopeLabel || item.label)} aria-label={`${item.label}: ${money(item[valueKey], language, currency)}`} onMouseEnter={() => setTooltip(item)} onMouseLeave={() => setTooltip(null)} onFocus={() => setTooltip(item)} onBlur={() => setTooltip(null)} onClick={() => { if (!disabled) onSelect(item.scopeLabel || item.label); }} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (!disabled) onSelect(item.scopeLabel || item.label); } }}><title>{item.label}: {money(item[valueKey], language, currency)} · {displayedPercentage(item)}% {percentageContext}</title></circle>;
+        {ranked.map(({ item, color }, index) => {
+          const fraction = item[valueKey] / chartTotal;
+          const start = ranked.slice(0, index).reduce((sum, previous) => sum + previous.item[valueKey] / chartTotal, 0);
+          const segment = fraction - Math.min(fraction / 4, .006);
+          const label = item.scopeLabel || item.label;
+          return <circle key={label} className="donut-segment" cx="70" cy="70" r="54" pathLength="1" stroke={color} strokeDasharray={`${segment} ${1 - segment}`} strokeDashoffset={-start}
+            tabIndex={disabled ? -1 : 0} role="button" aria-disabled={disabled} aria-busy={isOpening(label)} aria-label={`${item.label}: ${money(item[valueKey], language, currency)}`}
+            onClick={() => { if (!disabled) onSelect(label); }} onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                if (!disabled) onSelect(label);
+              }
+            }}><title>{item.label} · {money(item[valueKey], language, currency)} · {share(item)} {percentageContext}</title></circle>;
         })}
-        <text x="70" y="66" textAnchor="middle" className="donut-center-label">{visible.length}</text>
-        <text x="70" y="82" textAnchor="middle" className="donut-center-sub">{t(language, visible.length === 1 ? "category" : "categories", visible.length === 1 ? "categoría" : "categorías")}</text>
-      </svg>
-      <div className="chart-legend">{visible.map((item, index) => <button key={item.label} disabled={disabled} aria-busy={isOpening(item.scopeLabel || item.label)} onClick={() => onSelect(item.scopeLabel || item.label)}><i style={{ background: CHART_COLORS[index % CHART_COLORS.length] }} /><span><b>{item.label}</b><small>{money(item[valueKey], language, currency)} · {displayedPercentage(item)}% {percentageContext}</small>{isOpening(item.scopeLabel || item.label) && <small className="budget-opening-label"><BudgetSpinner />{t(language, "Opening…", "Abriendo…")}</small>}</span><em aria-hidden="true">↗</em></button>)}</div>
-    </div> : <div className="chart-empty">{t(language, "No actual spending has been entered in the workbook yet.", "Aún no se ha registrado gasto real en el libro.")}</div>}
+      </svg>}
+    </header>
+    {chartTotal > 0 ? <>
+      <div className="chart-legend">
+        {preview.map(({ item, color }) => {
+          const label = item.scopeLabel || item.label;
+          const opening = isOpening(label);
+          return <button type="button" key={label} disabled={disabled} aria-current={selected === label || undefined} aria-busy={opening} onClick={() => onSelect(label)}>
+            <i style={{ background: color }} aria-hidden="true" />
+            <span className="chart-category-name">{item.label}{opening && <small className="budget-opening-label"><BudgetSpinner />{t(language, "Opening…", "Abriendo…")}</small>}</span>
+            <span className="chart-category-value"><b>{money(item[valueKey], language, currency)}</b><small>{share(item)} {percentageContext}</small></span>
+            {!disabled && <em aria-hidden="true">›</em>}
+          </button>;
+        })}
+      </div>
+      {ranked.length > previewSize && <button type="button" className="budget-chart-more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? t(language, "Show fewer categories", "Ver menos categorías") : t(language, `Show all ${ranked.length} categories`, `Ver las ${ranked.length} categorías`)}
+      </button>}
+    </> : <p className="chart-empty">{valueKey === "spent" ? t(language, "No actual spending recorded yet.", "Todavía no hay gastos registrados.") : t(language, "No planned amounts recorded yet.", "Todavía no hay montos planificados.")}</p>}
   </article>;
 }
 

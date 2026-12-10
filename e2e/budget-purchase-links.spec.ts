@@ -184,6 +184,94 @@ async function fixtures(page: Page, options: { currency?: "USD" | "CRC"; payment
 }
 const scopedUrl = (extra = "") => `${address}/projects/house/expenses?budgetLine=${encodeURIComponent(line.id)}${extra}`;
 
+test("keeps category amounts and spreadsheet items readable in narrow portrait and landscape", async ({ page }, testInfo) => {
+  await fixtures(page, { paymentHistory: true, paymentsModelVersion: 2 });
+  const chapter = "Impermeabilización y acabados exteriores del dormitorio y terraza principal";
+  const mainLine = { ...line, chapter };
+  const moreLines = Array.from({ length: 5 }, (_item, index) => ({
+    ...other, id: `more-${index}`, chapter: `Capítulo adicional ${index + 1}`, item: `Partida adicional ${index + 1}`, objective: 5000 - index * 500, paid: 0,
+  }));
+  const extraLines = Array.from({ length: 79 }, (_item, index) => ({
+    ...other, id: `extra-${index}`, chapter: moreLines[index % moreLines.length].chapter, item: `Suministro adicional ${index + 1}`, objective: 0, quote: 0, paid: 0,
+  }));
+  const lines = [mainLine, ...moreLines, ...extraLines];
+  const chapters = [mainLine, ...moreLines].map((item) => ({
+    label: item.chapter, objective: item.objective, spent: item.paid, excess: 0, count: lines.filter((candidate) => candidate.chapter === item.chapter).length,
+  }));
+  const sources = [
+    { tab: "Presupuesto", range: "B6:J6", text: "C6 Acabados exteriores · D6 Terraza principal" },
+    { tab: "Presupuesto", range: "B7:J7", text: "C7 Instalación de porcelanato en terraza" },
+    { tab: "Presupuesto", range: "B8:J8", text: "C8 Junta y remate junto a la puerta corrediza" },
+  ];
+  await page.route("**/api/budget", (route) => route.fulfill({ json: {
+    ...budget, objective: chapters.reduce((sum, item) => sum + item.objective, 0), spent: mainLine.paid,
+    summaries: { ...budget.summaries, chapter: chapters }, lines, editingAllowed: false, driveBudgetMode: true, paymentsModelVersion: 2,
+    driveBudget: { fileUrl: "https://docs.google.com/spreadsheets/d/synthetic-budget/edit", analyzedAt: stamp, revision: "1", items: { [mainLine.id]: { objective: mainLine.objective, quote: mainLine.quote, sources } } },
+  } }));
+  await page.route("**/api/budget/analysis", (route) => route.fulfill({ json: { review: null } }));
+  await page.route("**/api/inventory", (route) => route.fulfill({ json: { receipts: [{
+    id: "example-receipt", products: [{ name: "Porcelanato mate", quantity: 12, unit: "cajas", budgetLineId: line.id }],
+  }] } }));
+
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto(`${address}/projects/house/budget`);
+  const planned = page.getByRole("article", { name: "Presupuesto planificado" });
+  const category = planned.getByRole("button", { name: new RegExp(`^${chapter} `) });
+  await expect(category).toContainText(crc(mainLine.objective));
+  const fullList = planned.getByRole("button", { name: "Ver las 6 categorías" });
+  await expect(fullList).toHaveAttribute("aria-expanded", "false");
+  await planned.evaluate((element) => element.scrollIntoView({ block: "start" }));
+  await planned.screenshot({ path: testInfo.outputPath("budget-categories-mobile.png") });
+  await fullList.click();
+  await expect(planned.getByRole("button", { name: /Capítulo adicional 5 / })).toBeVisible();
+  await expect(planned.getByRole("button", { name: "Ver menos categorías" })).toHaveAttribute("aria-expanded", "true");
+  expect(await category.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+
+  await category.focus();
+  await category.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`/budget/chapter/${encodeURIComponent(chapter)}$`));
+  const heading = page.getByRole("heading", { name: "Partidas de la hoja" });
+  await expect(heading).toBeFocused();
+  const items = page.getByRole("region", { name: "Partidas de la hoja" });
+  await expect(items.getByRole("heading", { name: mainLine.item })).toBeVisible();
+  await expect(items.getByRole("heading", { name: "Partida adicional 1" })).toHaveCount(0);
+  const itemRows = items.getByRole("rowgroup").filter({ has: page.getByRole("heading", { name: mainLine.item }) });
+  const sourceToggle = itemRows.getByRole("button", { name: `Líneas de la hoja de ${mainLine.item}`, exact: true });
+  const paymentToggle = itemRows.getByRole("button", { name: `Pagos de ${mainLine.item}`, exact: true });
+  const productToggle = itemRows.getByRole("button", { name: `Productos de ${mainLine.item}`, exact: true });
+  await expect(sourceToggle).toContainText("3");
+  await sourceToggle.click();
+  await paymentToggle.click();
+  await productToggle.click();
+  await expect(itemRows.getByRole("row")).toHaveCount(4);
+  for (const row of sources) {
+    await expect(itemRows.getByText(`${row.tab} · ${row.range}`)).toBeVisible();
+    await expect(itemRows.getByText(row.text)).toBeVisible();
+  }
+  await paymentToggle.click();
+  await expect(itemRows.getByRole("row")).toHaveCount(3);
+  await expect(itemRows.getByText("Porcelanato mate · 12 cajas")).toBeVisible();
+  await expect(sourceToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(productToggle).toHaveAttribute("aria-expanded", "true");
+  await itemRows.screenshot({ path: testInfo.outputPath("budget-sheet-item-mobile.png") });
+
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(items.getByText(sources[2].text)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(844);
+  await page.screenshot({ path: testInfo.outputPath("budget-sheet-item-landscape.png") });
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await paymentToggle.click();
+  await expect(itemRows.getByRole("button", { name: /Abono de porcelanato/ })).toBeVisible();
+  await items.getByRole("table").screenshot({ path: testInfo.outputPath("budget-sheet-table-desktop.png") });
+  await page.locator(".budget-chart-grid").screenshot({ path: testInfo.outputPath("budget-categories-desktop.png") });
+  await items.getByRole("button", { name: "Ver todas las partidas" }).click();
+  await expect(items.getByText("85 partidas", { exact: true })).toBeVisible();
+  await items.getByRole("searchbox", { name: "Buscar partidas" }).fill("Suministro adicional 79");
+  await expect(items.getByRole("rowgroup").filter({ has: page.getByRole("heading") })).toHaveCount(1);
+  await expect(items.getByRole("heading", { name: "Suministro adicional 79" })).toBeVisible();
+});
+
 test("manually reviews a Google budget analysis and opens three independent subrows", async ({ page }) => {
   await fixtures(page, { paymentHistory: true, paymentsModelVersion: 2 });
   const source = { tab: "Acabados por zona", range: "B21:E21", text: "B21 Porcelanato · E21 Sí" };
