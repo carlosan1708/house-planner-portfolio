@@ -16,6 +16,7 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
   const [choices, setChoices] = useState<Array<string | null>>([]);
   const [working, setWorking] = useState("");
   const [message, setMessage] = useState("");
+  const [analysisReady, setAnalysisReady] = useState(false);
   const [copyState, setCopyState] = useState<{ url: string; result: "copied" | "manual" } | null>(null);
   const copyButtonRef = useRef<HTMLButtonElement>(null);
   const es = language === "es";
@@ -60,7 +61,7 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
 
   async function submit(action: "analyze" | "apply" | "review") {
     if (action === "analyze" && !active && !window.confirm(es ? "¿Activar la edición en Google Sheets y analizar la hoja? El plan publicado seguirá visible hasta que apliqués una propuesta." : "Switch editing to Google Sheets and analyze the spreadsheet? The published plan remains visible until you apply an analysis.")) return;
-    setWorking(action); setMessage("");
+    setWorking(action); setMessage(""); setAnalysisReady(false);
     try {
       const response = await fetch("/api/budget/analysis", action === "review" ? { cache: "no-store" } : {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -74,6 +75,7 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
         const next = result.review || null;
         setReview(next);
         setChoices(next ? next.items.map((item) => item.previousId) : []);
+        setAnalysisReady(action === "analyze" && next !== null);
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : es ? "No se pudo completar el análisis." : "The analysis could not be completed.");
@@ -104,6 +106,13 @@ export default function DriveBudgetPanel({ language, currency, view, fileUrl, ca
         copyButtonRef.current?.focus();
       }}>{es ? "Cerrar" : "Close"}</button>
     </div>}
+    <div className="drive-budget-analysis-status" role="status" aria-atomic="true">
+      {working === "analyze" ? <div className="drive-budget-analysis-progress">
+        <p><strong>{es ? "Analizando la hoja con IA" : "Analyzing the sheet with AI"}</strong></p>
+        <p>{es ? "Estamos leyendo Google Sheets y preparando la propuesta para que la revisés. Esto puede tardar unos minutos." : "We're reading Google Sheets and preparing a proposal for your review. This may take a few minutes."}</p>
+        <progress aria-label={es ? "Progreso del análisis de presupuesto" : "Budget analysis progress"} />
+      </div> : analysisReady && <p>{es ? "El análisis está listo para revisar." : "The analysis is ready to review."}</p>}
+    </div>
     {review && <section className="drive-budget-review" aria-label={es ? "Revisión del análisis" : "Analysis review"}>
       <h3>{es ? "Revisar antes de aplicar" : "Review before applying"}</h3>
       <p>{es ? "Elegí qué partida anterior conserva sus vínculos en cada fila nueva." : "Choose which previous item keeps its links on each new row."}</p>
