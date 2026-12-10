@@ -73,11 +73,12 @@ function DriveBudgetTableItem({ line, language, formatMoney, sources, payments, 
           {details.map(({ key, label, itemLabel, load }) => <button
             type="button" key={key} aria-label={`${itemLabel} ${line.item}`}
             aria-expanded={Boolean(opened[key])} aria-controls={opened[key] ? `${id}-${key}` : undefined}
+            aria-describedby={key === "sources" && source?.sources.length ? `${id}-source-count` : undefined}
             onClick={() => {
               if (!opened[key]) load?.();
               setOpened((current) => ({ ...current, [key]: !current[key] }));
             }}
-          >{label}</button>)}
+          >{label}{key === "sources" && Boolean(source?.sources.length) && <span className="budget-sheet-detail-count" id={`${id}-source-count`}>{source?.sources.length}</span>}</button>)}
         </div>
       </td>
     </tr>
