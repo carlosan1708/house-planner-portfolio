@@ -37,3 +37,17 @@ test("demo puts registered purchases in Inventory and leaves receipts in Expense
   await expect(page).toHaveURL(/\/inventory\?expenseRecord=demo-purchase/);
   await expect(page.getByRole("heading", { name: "Kitchen faucet" })).toBeVisible();
 });
+
+test("shows both spending figures in the demo overview and budget", async ({ page }) => {
+  await page.goto("/?mode=demo&lang=en");
+  const overview = page.getByRole("button", { name: /Total actual spending.*Spending within the objective/ });
+  await expect(overview).toBeVisible();
+  await page.getByRole("navigation", { name: "Project sections" }).getByRole("button", { name: /Budget/ }).click();
+  await expect(page.getByRole("button", { name: "Add expense" })).toHaveCount(0);
+  const spending = page.getByRole("article", { name: "Spending by category" });
+  await expect(spending.getByRole("button", { name: /^Total actual spending/ })).toContainText("$6,200");
+  const within = spending.getByRole("button", { name: /^Spending within the objective/ });
+  await expect(within).toContainText("$6,200");
+  await within.click();
+  await expect(within).toHaveAttribute("aria-pressed", "true");
+});

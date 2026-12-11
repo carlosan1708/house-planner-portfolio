@@ -76,17 +76,10 @@ test.describe("public demo", () => {
     await expect(page.locator(".budget-metrics")).toContainText("0");
   });
 
-  test("shows both spending figures in the demo overview and budget", async ({ page }) => {
-    const overview = page.getByRole("button", { name: /Total actual spending.*Spending within the objective/ });
-    await expect(overview).toBeVisible();
-    await page.locator(".sidebar nav").getByRole("button", { name: /Budget/ }).click();
+  test("keeps actual spending inside the workbook without a separate add-expense action", async ({ page }) => {
+    await page.getByRole("button", { name: /Budget/ }).click();
     await expect(page.getByRole("button", { name: "Add expense" })).toHaveCount(0);
-    const spending = page.getByRole("article", { name: "Spending by category" });
-    await expect(spending.getByRole("button", { name: /^Total actual spending/ })).toContainText("$6,200");
-    const within = spending.getByRole("button", { name: /^Spending within the objective/ });
-    await expect(within).toContainText("$6,200");
-    await within.click();
-    await expect(within).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".budget-chart-card").nth(1)).toContainText("of category budget");
   });
 
   test("uses immediate folder navigation without an aggregate view", async ({ page }) => {
