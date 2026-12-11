@@ -115,8 +115,17 @@
 .drive-budget-copy-fallback label { display: grid; gap: 6px; font-size: 14px; }
 .drive-budget-copy-fallback textarea { width: 100%; min-width: 0; resize: vertical; padding: 10px; font: inherit; line-height: 1.5; }
 .drive-budget-copy-fallback button { justify-self: start; min-height: 44px; }
-.drive-budget-review { border-top: 1px solid #dce5ea; margin-top: 12px; padding-top: 12px; overflow-wrap: anywhere; }
+.drive-budget-review { flex: 1 1 100%; min-width: 0; border-top: 1px solid #dce5ea; margin-top: 12px; padding-top: 12px; overflow-wrap: anywhere; }
 .drive-budget-review select { max-width: 100%; }
+.drive-budget-review .drive-budget-changes { display: grid; gap: 12px; list-style: none; margin: 12px 0 16px; padding: 0; }
+.drive-budget-changes > li { min-width: 0; padding: 12px; border: 1px solid #d5e0ec; border-radius: 8px; }
+.drive-budget-changes > li > :is(h4, p) { margin: 0 0 6px; }
+.drive-budget-comparison { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 8px 0; text-align: start; }
+.drive-budget-comparison :is(th, td) { padding: 6px 8px; border-bottom: 1px solid #dce5ea; vertical-align: top; text-align: start; }
+.drive-budget-comparison thead { background: #f4f7fe; }
+.drive-budget-comparison td:last-child { font-weight: 600; }
+.drive-budget-changes label { display: grid; gap: 4px; margin-top: 8px; font-size: 0.875rem; }
+.drive-budget-changes select { width: 100%; min-width: 0; padding: 6px; }
 .drive-budget-analysis-status:not(:empty) { flex: 1 1 100%; min-width: 0; }
 .drive-budget-analysis-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; }
 .drive-budget-analysis-progress {

@@ -359,7 +359,12 @@ test("copies instructions to update actual spending or create a missing budget i
 test("manually reviews a Google budget analysis and opens three independent subrows", async ({ page }) => {
   await fixtures(page, { paymentHistory: true, paymentsModelVersion: 2 });
   const source = { tab: "Acabados por zona", range: "B21:E21", text: "B21 Porcelanato · E21 Sí" };
-  const before = { id: line.id, name: line.item, payments: 2, products: 1, purchases: 1, historicalPaid: 0 };
+  const snapshot = (entry: typeof line & { outsideObjective?: boolean }, hash: string) => ({
+    hash, fields: { name: entry.item, objective: entry.objective, quote: entry.quote, outsideObjective: entry.outsideObjective ?? false,
+      chapter: entry.chapter, type: entry.type, subcategory: entry.subcategory, supplier: entry.supplier, status: entry.status },
+  });
+  const before = { id: line.id, name: line.item, payments: 2, products: 1, purchases: 1, historicalPaid: 0, snapshot: snapshot(line, "previous") };
+  const unchanged = { id: other.id, name: other.item, payments: 0, products: 0, purchases: 0, historicalPaid: 0, snapshot: snapshot(other, "same") };
   const updated = { ...line, item: "Porcelanato de baño", outsideObjective: true };
   const view = { fileUrl: "https://docs.google.com/spreadsheets/d/synthetic-budget/edit", analyzedAt: stamp, revision: "7", items: { [line.id]: { summary: "Porcelanato exterior", sources: [source], objective: null, quote: 50000 } } };
   let applied = false;
@@ -381,7 +386,10 @@ test("manually reviews a Google budget analysis and opens three independent subr
       return route.fulfill({ json: { applied: true } });
     }
     await pendingAnalysis;
-    return route.fulfill({ json: { review: { id: `review-${driveRevision}`, analyzedAt: stamp, impactToken: "impact", items: [{ index: 0, name: updated.item, primary: source, previousId: null, objective: null, quote: 50000, outsideObjective: true }], previous: [before] } } });
+    return route.fulfill({ json: { review: { id: `review-${driveRevision}`, analyzedAt: stamp, impactToken: "impact", items: [
+      { index: 0, name: updated.item, primary: source, previousId: null, snapshot: snapshot(updated, "changed") },
+      { index: 1, name: other.item, primary: { ...source, range: "B45:E45" }, previousId: other.id, snapshot: unchanged.snapshot },
+    ], previous: [before, unchanged] } } });
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${address}/projects/house/budget`);
@@ -408,9 +416,22 @@ test("manually reviews a Google budget analysis and opens three independent subr
   await expect(page.getByRole("heading", { name: "Revisar antes de aplicar" })).toBeVisible();
   await expect(analysisProgress).toHaveCount(0);
   await expect(page.getByText("El análisis está listo para revisar.")).toBeVisible();
+  const review = page.getByRole("region", { name: "Revisión del análisis" });
+  await expect(review.getByRole("heading", { name: other.item })).toHaveCount(0);
+  await expect(review.getByText("Sin cambios 1 · Modificadas 0 · Nuevas 1 · Retiradas 1")).toBeVisible();
+  await expect(review.getByRole("columnheader", { name: "Antes" }).first()).toBeVisible();
+  await expect(review.getByRole("columnheader", { name: "Después" }).first()).toBeVisible();
   await expect(page.getByLabel("Partidas con vínculos afectadas")).toContainText("2 pagos · 1 productos");
   await expect(card.getByRole("heading", { name: line.item })).toBeVisible();
-  await page.getByRole("combobox", { name: `Partida anterior de ${updated.item}` }).selectOption(line.id);
+  const previousItem = review.getByRole("combobox", { name: `Partida anterior de ${updated.item}` });
+  await previousItem.selectOption(other.id);
+  await expect(review.getByRole("heading", { name: other.item })).toBeVisible();
+  await expect(review.getByRole("button", { name: "Confirmar y aplicar presupuesto" })).toBeDisabled();
+  await previousItem.selectOption(line.id);
+  await expect(review.getByRole("heading", { name: other.item })).toHaveCount(0);
+  await expect(review.getByRole("row", { name: /Clasificación Dentro del objetivo Fuera de objetivo/ })).toBeVisible();
+  await expect(review.getByRole("row", { name: /Partida Porcelanato para baño principal Porcelanato de baño/ })).toBeVisible();
+  await expect(review.getByRole("heading", { name: line.item, exact: true })).toHaveCount(0);
   driveRevision++;
   await page.getByRole("button", { name: "Confirmar y aplicar presupuesto" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "La hoja cambió después del análisis" })).toBeVisible();
@@ -424,8 +445,8 @@ test("manually reviews a Google budget analysis and opens three independent subr
   await expect(card.getByRole("button", { name: /Abono de porcelanato/ })).toBeVisible();
   await expect(card.getByText("Porcelanato mate", { exact: false })).toBeVisible();
   expect(actions).toEqual([
-    { action: "analyze" }, { action: "apply", id: "review-8", impactToken: "impact", choices: [line.id], confirm: true },
-    { action: "analyze" }, { action: "apply", id: "review-9", impactToken: "impact", choices: [line.id], confirm: true },
+    { action: "analyze" }, { action: "apply", id: "review-8", impactToken: "impact", choices: [line.id, other.id], confirm: true },
+    { action: "analyze" }, { action: "apply", id: "review-9", impactToken: "impact", choices: [line.id, other.id], confirm: true },
   ]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

@@ -106,6 +106,9 @@ it("can review and publish a structured sheet when the model is unavailable, wit
     { name: "Enchape", outsideObjective: false, objective: null, quote: 150, previousId: null },
   ]);
   expect(review.previous).toMatchObject([{ id: lineId, payments: 1, products: 1 }]);
+  expect(review.items[0].snapshot.fields).toMatchObject({ outsideObjective: true, objective: 0, quote: 0 });
+  expect(review.previous[0].snapshot.fields).toMatchObject({ outsideObjective: false, objective: 1000, quote: 1000 });
+  expect(review.items[0].snapshot.hash).not.toEqual(review.previous[0].snapshot.hash);
   expect(dependencies.model).not.toHaveBeenCalled();
   await expect((await GET()).json()).resolves.toMatchObject({ review: { id: review.id, impactToken: review.impactToken } });
 

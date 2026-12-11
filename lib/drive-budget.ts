@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import type ExcelJS from "exceljs";
+import { normalizeBudgetProgressStatus } from "./budget-progress";
 import type { ProjectCurrency } from "./currency";
 import { BUDGET_COLUMNS, BUDGET_SHEET, createStarterWorkbook, type BudgetLine } from "./workbook";
 
@@ -9,10 +11,15 @@ export type DriveBudgetItem = {
   summary: string; sources: DriveBudgetSource[];
 };
 export type DriveBudgetAnalysis = { fileId: string; version: string; analyzedAt: string; items: Record<string, DriveBudgetItem> };
+export type DriveBudgetReviewFields = {
+  name: string; objective: number; quote: number; outsideObjective: boolean;
+  chapter: string; type: string; subcategory: string; supplier: string; status: string;
+};
+type DriveBudgetReviewSnapshot = { hash: string; fields: DriveBudgetReviewFields };
 export type DriveBudgetReview = {
   id: string; analyzedAt: string;
-  items: Array<{ index: number; name: string; primary: DriveBudgetSource; previousId: string | null; outsideObjective: boolean; objective: number | null; quote: number | null }>;
-  previous: Array<{ id: string; name: string; chapter: string; row: number; payments: number; products: number; purchases: number; historicalPaid: number }>;
+  items: Array<{ index: number; name: string; primary: DriveBudgetSource; previousId: string | null; outsideObjective: boolean; objective: number | null; quote: number | null; snapshot: DriveBudgetReviewSnapshot }>;
+  previous: Array<{ id: string; name: string; chapter: string; row: number; payments: number; products: number; purchases: number; historicalPaid: number; snapshot: DriveBudgetReviewSnapshot }>;
 };
 
 type SourceCell = { address: string; value: string | number | boolean };
@@ -166,6 +173,23 @@ export function validateDriveBudgetInterpretation(raw: unknown, rows: SourceRow[
 }
 
 const identity = (name: string) => name.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase("es");
+const driveBudgetChapter = (chapter: string) => chapter && !/^total/i.test(chapter) ? chapter : "General";
+
+export function driveBudgetReviewSnapshot(item: Pick<DriveBudgetItem, Exclude<keyof DriveBudgetReviewFields, "outsideObjective">> & { outsideObjective?: boolean }): DriveBudgetReviewSnapshot {
+  const fields: DriveBudgetReviewFields = {
+    name: item.name.trim(),
+    objective: Math.round((item.objective ?? 0) * 100) / 100,
+    quote: Math.round((item.quote ?? 0) * 100) / 100,
+    outsideObjective: item.outsideObjective === true,
+    chapter: driveBudgetChapter(item.chapter.trim()),
+    type: item.type.trim(),
+    subcategory: item.subcategory.trim(),
+    supplier: item.supplier.trim(),
+    status: normalizeBudgetProgressStatus(item.status),
+  };
+  // Row coordinates, supporting evidence and registered payments are independent of the plan fields.
+  return { hash: createHash("sha256").update(JSON.stringify(fields)).digest("hex"), fields };
+}
 
 export function proposeDriveBudgetMatches(items: DriveBudgetItem[], previous: BudgetLine[]) {
   return items.map((item) => {
@@ -194,7 +218,7 @@ export function projectDriveBudgetWorkbook(items: Array<DriveBudgetItem & { id: 
   for (const [index, item] of items.entries()) {
     const row = sheet.getRow(index + 4);
     for (const [column, value] of [
-      [BUDGET_COLUMNS.chapter, item.chapter && !/^total/i.test(item.chapter) ? item.chapter : "General"], [BUDGET_COLUMNS.item, item.name],
+      [BUDGET_COLUMNS.chapter, driveBudgetChapter(item.chapter)], [BUDGET_COLUMNS.item, item.name],
       [BUDGET_COLUMNS.type, item.type], [BUDGET_COLUMNS.subcategory, item.subcategory], [BUDGET_COLUMNS.status, item.status], [BUDGET_COLUMNS.supplier, item.supplier],
       [BUDGET_COLUMNS.objective, item.objective], [BUDGET_COLUMNS.quote, item.quote], [BUDGET_COLUMNS.paid, item.paid], [BUDGET_COLUMNS.outsideObjective, Number(item.outsideObjective)], [26, `new:${item.id}`],
     ] as const) row.getCell(column).value = value;
