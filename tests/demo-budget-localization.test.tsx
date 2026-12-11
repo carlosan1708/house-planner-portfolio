@@ -58,7 +58,7 @@ describe("demo budget language projection", () => {
     expect(container.textContent).toContain("Structure · Construction · Foundation");
     expect(container.textContent).not.toContain("Construcción");
     expect(container.textContent).toContain("CONSOLIDATED PLAN + ACTUALS · USD");
-    expect([...container.querySelectorAll(".budget-metrics strong")].map((metric) => metric.textContent)).toEqual(["$55,000", "$44,500", "$500", "$6,200", "$48,800", "11.3%"]);
+    expect([...container.querySelectorAll(".budget-metrics strong")].map((metric) => metric.textContent)).toEqual(["$55,000", "$44,500", "$500", "$6,200", "$6,200", "$48,800", "11.3%"]);
     expect(container.querySelector(".budget-chart-card header strong")!.textContent).toBe("$55,000");
     expect(container.querySelector('.donut-segment[aria-label="Structure: $30,000"]')).not.toBeNull();
     expect(container.querySelector(".budget-paid-amount")!.textContent).toBe("$6,200");

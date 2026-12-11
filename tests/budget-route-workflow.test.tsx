@@ -224,7 +224,7 @@ describe("budget category URLs", () => {
     await vi.waitFor(() => expect(container.querySelector(".budget-metrics")).not.toBeNull());
     const cards = [...container.querySelectorAll(".budget-metrics > div")];
     expect(cards.map((card) => card.querySelector("span")?.textContent)).toEqual([
-      "Objetivo", "Cotización", "Exceso sobre objetivo", "Gasto real", "Restante", "Usado",
+      "Objetivo", "Cotización", "Exceso sobre objetivo", "Gasto real total", "Restante", "Usado",
     ]);
     const currency = (value: number) => new Intl.NumberFormat("es-CR", { style: "currency", currency: "CRC", maximumFractionDigits: 0 }).format(value);
     expect(cards[0].querySelector("strong")?.textContent).toBe(currency(150));

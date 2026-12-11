@@ -306,6 +306,16 @@ html,body{background:var(--paper);color:var(--ink)}.sidebar{background:linear-gr
 .budget-chart-card header span{color:#35465e;font-size:15px;font-weight:700}
 .budget-chart-card header strong{color:#17243a;font-size:clamp(22px,2.6vw,32px);font-weight:740;font-variant-numeric:tabular-nums;margin-top:3px;overflow-wrap:anywhere}
 .budget-chart-card header small{margin-top:4px;color:#465973;font-size:13px}
+.budget-spending-metric{grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));column-gap:16px}
+.budget-spending-metric>div{display:grid;gap:5px;min-width:0}
+.budget-spending-options{display:flex;flex-wrap:wrap;gap:6px}
+.budget-spending-options button{flex:1 1 140px;min-width:0;padding:8px 10px;text-align:left;background:#f7f9fc;border:1px solid #dce4ee;border-radius:10px;cursor:pointer}
+.budget-spending-options button[aria-pressed="true"]{background:#edf4ff;border-color:#789bd6}
+.budget-spending-options button:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+.budget-chart-card header .budget-spending-options span{font-size:12px;line-height:1.35}
+.budget-chart-card header .budget-spending-options strong{font-size:clamp(17px,2vw,24px);line-height:1.2}
+.chart-legend button:disabled{cursor:default}
+.chart-legend button:enabled:hover,.chart-legend button[aria-current="true"]{background:#f0f5fc}
 .donut-chart{display:block;flex:0 0 clamp(66px,8vw,94px);width:clamp(66px,8vw,94px);height:auto;overflow:visible}
 .donut-track,.donut-segment{fill:none;stroke-width:20}
 .donut-track{stroke:#e8eef5}
@@ -313,7 +323,6 @@ html,body{background:var(--paper);color:var(--ink)}.sidebar{background:linear-gr
 .donut-segment:hover,.donut-segment:focus-visible{stroke-width:28;filter:drop-shadow(0 1px 3px #14233c60)}
 .chart-legend{display:grid;gap:0;min-width:0}
 .chart-legend button{display:grid;grid-template-columns:10px minmax(0,1fr) minmax(0,max-content) 12px;align-items:center;gap:10px;min-height:62px;border:0;border-top:1px solid #e3eaf2;border-radius:0;background:#fff;color:#1b304b;padding:10px 4px;text-align:left;cursor:pointer;font:inherit}
-.chart-legend button:hover,.chart-legend button[aria-current="true"]{background:#f0f5fc}
 .budget-dashboard .chart-legend button:disabled{opacity:1}
 .budget-dashboard :is(.chart-legend button,.budget-chart-more,.budget-chart-actions a,.budget-chart-actions button):focus-visible{outline:2px solid #2563eb;outline-offset:2px}
 .chart-legend i{width:10px;height:10px;border-radius:50%}

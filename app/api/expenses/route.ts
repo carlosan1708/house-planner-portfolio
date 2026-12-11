@@ -49,6 +49,7 @@ async function expensePayload(projectId: string) {
   return {
     expenses, currency: projectCurrency(budget.currency),
     summary: aggregateExpenses(expenses),
+    spending: budget.spending,
     budgetLines: budget.lines,
     paymentsModelVersion: budget.paymentsModelVersion,
     paymentLedgerRevision: budget.paymentLedgerRevision,

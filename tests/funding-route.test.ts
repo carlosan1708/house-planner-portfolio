@@ -94,6 +94,7 @@ describe("Funding endpoint", () => {
     expect(view.outsideObjectiveCategory).toBe("other");
     expect(view.comparison).toEqual({
       objective: 180, quoted: 140, spent: 59.1, estimate: 224.1, standalone: 4.1,
+      spending: { total: 89.1, withinObjective: 55, outsideObjective: 30, unassigned: 4.1 },
       otherCurrency: { CRC: 0, USD: 5 }, withoutQuote: 2, unpriced: 1,
       outsideObjective: {
         lines: [{ id: "c", item: "Acabado de regalo", spent: 30 }],

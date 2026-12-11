@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readProjectCurrency } from "./project-currency";
 import { paymentLedgerState } from "./expense-ledger";
 import { applyExpensePaymentsToBudget, summarizeOutsideObjectivePurchases } from "./expense-records";
+import { summarizeBudgetSpending, unassignedBudgetPayments } from "./budget-spending";
 import { firestore, projectBucket } from "./firebase-admin";
 import type { ExpenseAttachmentLink } from "./expenses";
 import { PURCHASES, BUDGET_LINES, CATEGORY_SHEETS, CONFIG, EXPENSES, EXPENSE_PAYMENTS, LEGACY_PROJECT_ID, OVERRIDES, projectConfigDoc, projectScopedId, projectStoragePrefix } from "./project";
@@ -106,24 +107,26 @@ export async function publishedBudgetAndPayments(projectId: string) {
 }
 
 export async function budgetPayload(projectId: string) {
-  const { workbook, config, sourceBytes, lines } = await publishedBudgetAndPayments(projectId);
+  const { workbook, config, sourceBytes, lines, payments } = await publishedBudgetAndPayments(projectId);
+  const unassigned = unassignedBudgetPayments(lines, payments, config.currency, config.paymentsModelVersion);
+  const spending = summarizeBudgetSpending(lines, unassigned.amount);
   const purchases = await firestore.collection(PURCHASES).where("projectId", "==", projectId).get();
   const outsideObjective = summarizeOutsideObjectivePurchases(purchases.docs.map((item) => item.data()));
   const outsideLines = lines.filter((line) => line.outsideObjective);
-  const outsidePaid = outsideLines.reduce((sum, line) => sum + line.paid, 0);
+  const outsidePaid = spending.outsideObjective;
   const budgetLinesCRC = config.currency === "CRC" ? outsidePaid : 0;
   const budgetLinesUSD = config.currency === "USD" ? outsidePaid : 0;
   Object.assign(outsideObjective, { budgetLinesCRC, budgetLinesUSD, budgetLineCount: outsideLines.length, [config.currency]: outsideObjective[config.currency] + outsidePaid });
   const includedLines = lines.filter((line) => !line.outsideObjective);
   const objective = includedLines.reduce((sum, line) => sum + line.objective, 0);
   const excess = includedLines.reduce((sum, line) => sum + line.excess, 0);
-  const spent = includedLines.reduce((sum, line) => sum + line.paid, 0);
+  const spent = spending.withinObjective;
   const groupBy = (key: "chapter" | "type" | "subcategory") => Object.values(includedLines.reduce<Record<string, { label: string; objective: number; excess: number; spent: number; count: number }>>((groups, line) => {
     const label = line[key] || "Unassigned"; const item = groups[label] ||= { label, objective: 0, excess: 0, spent: 0, count: 0 };
     item.objective += line.objective; item.excess += line.excess; item.spent += line.paid; item.count += 1; return groups;
   }, {})).sort((a, b) => b.objective - a.objective);
   const unsupported = await scanUnsupportedFeatures(sourceBytes);
-  return { outsideObjective: { ...outsideObjective, budgetLinesCRC, budgetLinesUSD, budgetLineCount: outsideLines.length }, currency: config.currency, objective, excess, spent, remaining: objective - spent, percentUsed: objective ? spent / objective * 100 : 0, status: excess > 0 ? "over_objective" : "within_objective", lines, summaries: { chapter: groupBy("chapter"), type: groupBy("type"), subcategory: groupBy("subcategory") }, sheetCount: workbook.worksheets.filter((sheet) => sheet.state === "visible").length, rowCount: lines.length, unsupported, editingAllowed: !config.driveBudgetMode && unsupported.length === 0, driveBudgetMode: config.driveBudgetMode, planVersion: config.planVersion, actualsRevision: config.actualsRevision,
+  return { outsideObjective: { ...outsideObjective, budgetLinesCRC, budgetLinesUSD, budgetLineCount: outsideLines.length }, currency: config.currency, objective, excess, spent, spending, remaining: objective - spent, percentUsed: objective ? spent / objective * 100 : 0, status: excess > 0 ? "over_objective" : "within_objective", lines, summaries: { chapter: groupBy("chapter"), type: groupBy("type"), subcategory: groupBy("subcategory") }, sheetCount: workbook.worksheets.filter((sheet) => sheet.state === "visible").length, rowCount: lines.length, unsupported, editingAllowed: !config.driveBudgetMode && unsupported.length === 0, driveBudgetMode: config.driveBudgetMode, planVersion: config.planVersion, actualsRevision: config.actualsRevision,
     paymentsModelVersion: config.paymentsModelVersion, paymentLedgerRevision: config.paymentLedgerRevision, paymentProjectionPending: config.paymentProjectionPending };
 }
 

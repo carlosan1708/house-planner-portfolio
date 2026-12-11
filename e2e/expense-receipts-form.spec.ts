@@ -589,6 +589,24 @@ test("uploads without a payment and links the pending receipt to an existing una
   expect(calls[1].body).toMatchObject({ id: payment.id, amount: 400, budgetLineId: null, documentIds: ["uploaded"] }); await expect(card).toContainText("En 1 pago");
 });
 
+test("shows total and within-objective spending in Expenses and preserves the selected item scope", async ({ page }) => {
+  await mockApi(page, 1000, { paymentsModelVersion: 2 });
+  await page.route("**/api/expenses", (route) => route.fulfill({ json: {
+    expenses: [], budgetLines: [{ id: "gift", item: "Acabado regalado", chapter: "Acabados", paid: 30, outsideObjective: true }],
+    currency: "CRC", summary: { total: 130 },
+    spending: { total: 150, withinObjective: 100, outsideObjective: 30, unassigned: 20 },
+  } }));
+  await page.goto(`${address}/projects/synthetic-project/expenses?expenseTab=payments`);
+  const project = page.getByRole("group", { name: "Gasto del proyecto" });
+  await expect(project.locator("div").filter({ hasText: "Gasto real total" })).toContainText("₡150");
+  await expect(project.locator("div").filter({ hasText: "Gasto dentro del objetivo" })).toContainText("₡100");
+
+  await page.goto(`${address}/projects/synthetic-project/expenses?expenseTab=payments&budgetLine=gift`);
+  const item = page.getByRole("group", { name: "Gasto de esta partida" });
+  await expect(item.locator("div").filter({ hasText: "Gasto real total" })).toContainText("₡30");
+  await expect(item.locator("div").filter({ hasText: "Gasto dentro del objetivo" })).toContainText("₡0");
+});
+
 test("adds a file and links an existing receipt from a saved payment detail", async ({ page }) => {
   const calls = await mockApi(page, 1000, { paymentsModelVersion: 2 });
   await page.goto(`${address}/projects/synthetic-project/expenses?expenseTab=payments`);

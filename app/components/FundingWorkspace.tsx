@@ -165,7 +165,8 @@ export default function FundingWorkspace({ projectId, language }: { projectId: s
   const receivedRows = [
     { label: t("Fondos comprometidos", "Committed funding"), value: totals.committed, color: "committed" },
     { label: t("Fondos recibidos", "Received funding"), value: totals.received, color: "received" },
-    { label: t("Gasto real", "Actual spending"), value: comparison?.spent ?? null, color: "spent" },
+    { label: t("Gasto real total", "Total actual spending"), value: comparison?.spending.total ?? null, color: "spent" },
+    { label: t("Gasto dentro del objetivo", "Spending within the objective"), value: comparison?.spending.withinObjective ?? null, color: "within-objective" },
     { label: t("Costo proyectado", "Projected cost"), value: comparison?.estimate ?? null, color: "projected" },
   ];
   const scale = Math.max(1, ...receivedRows.map(({ value }) => value ?? 0));
@@ -187,7 +188,7 @@ export default function FundingWorkspace({ projectId, language }: { projectId: s
     <div className="funding-metrics">
       <div className="funding-metric"><span>{t("Saldo de caja estimado", "Estimated cash balance")}</span>
         <strong className={totals.cash !== null && totals.cash < 0 ? "funding-negative" : undefined}>{money(totals.cash)}</strong>
-        <small>{t("Fondos recibidos menos el gasto aplicado a la obra", "Received funding less spending counted toward the build")}</small></div>
+        <small>{t("Fondos recibidos menos el gasto dentro del objetivo y los pagos sin partida", "Received funding less spending within the objective and unassigned payments")}</small></div>
       <div className="funding-metric"><span>{totals.coverage !== null && totals.coverage < 0 ? t("Falta financiar", "Funding shortfall") : t("Margen de financiación", "Funding headroom")}</span>
         <strong className={totals.coverage !== null && totals.coverage < 0 ? "funding-negative" : undefined}>{money(totals.coverage === null ? null : Math.abs(totals.coverage))}</strong>
         <small>{t("Fondos comprometidos frente al costo proyectado de la obra", "Committed funding versus the projected build cost")}</small></div>

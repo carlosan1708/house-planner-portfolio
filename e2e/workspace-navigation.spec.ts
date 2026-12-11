@@ -280,6 +280,7 @@ test("Funding unlocks with a PIN, compares a saved source, and relocks", async (
   let requests = 0;
   const comparison = {
     objective: 500, quoted: 460, spent: 100, estimate: 480, standalone: 0,
+    spending: { total: 120.5, withinObjective: 100, outsideObjective: 20.5, unassigned: 0 },
     otherCurrency: { CRC: 0, USD: 0 }, withoutQuote: 1, unpriced: 0,
     outsideObjective: { lines: [{ id: "gift", item: "Acabado de regalo", spent: 20.5 }], quoted: 75, spent: 20.5, estimate: 80.75, remaining: 60.25 },
   };
@@ -326,6 +327,8 @@ test("Funding unlocks with a PIN, compares a saved source, and relocks", async (
   await expect(outsideObjective.getByRole("heading", { name: "Regalos", exact: true })).toBeVisible();
   const construction = page.getByRole("region", { name: "Fondos y presupuesto de obra", exact: true });
   await expect(construction.locator(".funding-bar-row").filter({ hasText: "Costo proyectado" })).toContainText("₡480");
+  await expect(construction.locator(".funding-bar-row").filter({ hasText: "Gasto real total" })).toContainText("₡120,50");
+  await expect(construction.locator(".funding-bar-row").filter({ hasText: "Gasto dentro del objetivo" })).toContainText("₡100,00");
   await expect(outsideObjective.locator("dl > div").filter({ hasText: "Cotización total" })).toContainText("₡75");
   await expect(outsideObjective.locator("dl > div").filter({ hasText: "Valor registrado" })).toContainText("₡20,50");
   await expect(outsideObjective.locator("dl > div").filter({ hasText: "Valor proyectado" })).toContainText("₡80,75");

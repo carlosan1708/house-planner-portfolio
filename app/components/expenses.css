@@ -1014,3 +1014,6 @@ details.paid-line {
 @media (prefers-reduced-motion: reduce) {
   .receipt-inventory-spinner { animation: none; }
 }
+
+.expense-summary-bar .expense-spending-pair { grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 10px 18px; }
+.expense-spending-pair > div { display: grid; align-content: start; gap: 4px; min-width: 0; }
