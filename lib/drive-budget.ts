@@ -44,6 +44,52 @@ export function readDriveBudgetSource(workbook: ExcelJS.Workbook) {
   return { rows, input };
 }
 
+export function readStructuredDriveBudget(rows: SourceRow[], currency: ProjectCurrency): DriveBudgetItem[] | null {
+  const required = {
+    name: "partida",
+    outside: "fuera de objetivo",
+    objective: `objetivo (${currency.toLowerCase()})`,
+    quote: `cotización (${currency.toLowerCase()})`,
+    spent: `gasto (${currency.toLowerCase()})`,
+  };
+  const optional = ["capítulo", "tipo", "subcategoría", "estado", "proveedor / nota"];
+  const requiredLabels = Object.values(required);
+  const recognized = new Set([...requiredLabels, ...optional]);
+  const column = (cell: SourceCell) => cell.address.replace(/\d+$/, "");
+  const tables = rows.flatMap((row, index) => {
+    const labels = row.cells.map((cell) => clean(cell.value).toLowerCase());
+    if (!requiredLabels.every((label) => labels.includes(label))) return [];
+    if (labels.some((label) => !recognized.has(label)) || new Set(labels).size !== labels.length) return [];
+    return [{ index, columns: new Map(row.cells.map((cell, i) => [labels[i], column(cell)])) }];
+  });
+  if (tables.length !== 1 || rows.some((row) => row.tab !== rows[0].tab)) return null;
+  const { index, columns } = tables[0];
+  const tableColumns = new Set(columns.values());
+  const entries = [];
+  let reachedTotals = false;
+  for (const row of rows.slice(index + 1)) {
+    if (row.cells.some((cell) => !tableColumns.has(column(cell)))) return null;
+    const cells = new Map(row.cells.map((cell) => [column(cell), cell]));
+    const read = (label: string) => cells.get(columns.get(label) ?? "");
+    const ref = (cell: SourceCell | undefined) => cell ? `${row.key}:${cell.address}` : undefined;
+    const name = read(required.name);
+    const outside = read(required.outside);
+    const nameText = clean(name?.value);
+    if (!outside && /^total (?:dentro del|fuera del?) objetivo$/i.test(nameText)) {
+      reachedTotals = true;
+      continue;
+    }
+    if (!nameText || reachedTotals) return null;
+    entries.push({
+      nameCell: ref(name), outsideCell: ref(outside), objectiveCell: ref(read(required.objective)),
+      quoteCell: ref(read(required.quote)), currency, relatedRows: [],
+      chapter: read("capítulo")?.value, type: read("tipo")?.value, subcategory: read("subcategoría")?.value,
+      status: read("estado")?.value, supplier: read("proveedor / nota")?.value,
+    });
+  }
+  return entries.length ? validateDriveBudgetInterpretation(entries, rows, currency) : null;
+}
+
 export function validateDriveBudgetInterpretation(raw: unknown, rows: SourceRow[], currency: ProjectCurrency): DriveBudgetItem[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > limit) throw new Error(`El análisis debe identificar entre 1 y ${limit} partidas.`);
   const byKey = new Map(rows.map((row) => [row.key, row]));
