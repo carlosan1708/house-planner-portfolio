@@ -25,6 +25,7 @@
 .funding-bar.committed { background: #6975d9; }
 .funding-bar.received { background: #267364; }
 .funding-bar.spent { background: #b96e30; }
+.funding-bar.within-objective { background: #92623d; }
 .funding-bar.projected { background: #474e68; }
 .funding-budget-reference, .funding-source-list dl { display: flex; flex-wrap: wrap; gap: 12px 25px; font-variant-numeric: tabular-nums; }
 .funding-budget-reference { border-top: 1px solid var(--line); padding-top: 14px; }

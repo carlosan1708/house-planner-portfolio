@@ -218,6 +218,9 @@ test("keeps category amounts and spreadsheet items readable in narrow portrait a
   const planned = page.getByRole("article", { name: "Presupuesto planificado" });
   const category = planned.getByRole("button", { name: new RegExp(`^${chapter} `) });
   await expect(category).toContainText(crc(mainLine.objective));
+  const spendingChart = page.getByRole("article", { name: "Gasto por categoría" });
+  await expect(spendingChart.getByRole("button", { name: /^Gasto real total/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(spendingChart.getByRole("button", { name: /^Gasto dentro del objetivo/ })).toBeVisible();
   const fullList = planned.getByRole("button", { name: "Ver las 6 categorías" });
   await expect(fullList).toHaveAttribute("aria-expanded", "false");
   await planned.evaluate((element) => element.scrollIntoView({ block: "start" }));
@@ -270,6 +273,29 @@ test("keeps category amounts and spreadsheet items readable in narrow portrait a
   await items.getByRole("searchbox", { name: "Buscar partidas" }).fill("Suministro adicional 79");
   await expect(items.getByRole("rowgroup").filter({ has: page.getByRole("heading") })).toHaveCount(1);
   await expect(items.getByRole("heading", { name: "Suministro adicional 79" })).toBeVisible();
+});
+
+test("switches the spending categories between all payments and spending within the objective", async ({ page }) => {
+  await fixtures(page);
+  const gift = { ...line, id: "gift", item: "Acabado regalado", chapter: "Obras adicionales", objective: 0, paid: 5000, outsideObjective: true };
+  await page.route("**/api/budget", (route) => route.fulfill({ json: {
+    ...budget, lines: [...budget.lines, gift],
+    spending: { total: 35200, withinObjective: 30000, outsideObjective: 5000, unassigned: 200 },
+  } }));
+  await page.goto(`${address}/projects/house/budget`);
+
+  const chart = page.getByRole("article", { name: "Gasto por categoría" });
+  const all = chart.getByRole("button", { name: /^Gasto real total/ });
+  const within = chart.getByRole("button", { name: /^Gasto dentro del objetivo/ });
+  const categories = chart.locator(".chart-legend");
+  await expect(all).toContainText(crc(35200));
+  await expect(within).toContainText(crc(30000));
+  await expect(categories).toContainText("Obras adicionales");
+  await expect(categories.getByRole("button", { name: /^Pagos sin partida/ })).toBeDisabled();
+  await within.click();
+  await expect(within).toHaveAttribute("aria-pressed", "true");
+  await expect(categories).not.toContainText("Obras adicionales");
+  await expect(categories).not.toContainText("Pagos sin partida");
 });
 
 test("copies instructions to update actual spending or create a missing budget item in Sheets", async ({ page }) => {

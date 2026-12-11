@@ -22,15 +22,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BudgetLine, UniverWorkbook } from "@/lib/workbook";
 import type { UniverEditorHandle } from "./UniverEditor";
 import { budgetLineAnchor, buildWorkspacePath, type BudgetRouteScope } from "@/lib/workspace-navigation";
+import { summarizeBudgetSpending, type BudgetSpending } from "@/lib/budget-spending";
 
 type Language = "en" | "es";
 type Currency = "CRC" | "USD";
 type GroupKey = "chapter" | "type" | "subcategory";
-type Summary = { label: string; scopeLabel?: string; objective: number; excess: number; spent: number; count: number };
+type SpendingScope = "total" | "withinObjective";
+type Summary = { label: string; scopeLabel?: string; noBudgetLine?: boolean; objective: number; excess: number; spent: number; count: number };
 type EditorScope = BudgetRouteScope | null;
 type Payload = {
   outsideObjective?: { CRC: number; USD: number; count: number; unpricedCount: number; budgetLinesCRC?: number; budgetLinesUSD?: number; budgetLineCount?: number };
-  currency: string; objective: number; excess: number; spent: number; remaining: number;
+  currency: string; objective: number; excess: number; spent: number; spending?: BudgetSpending; remaining: number;
   percentUsed: number; status: string; lines: BudgetLine[];
   paymentsModelVersion?: number;
   summaries: Record<GroupKey, Summary[]>;
@@ -120,17 +122,19 @@ function demoEditorWorkbook(workbook: UniverWorkbook, scope: EditorScope, langua
   return next;
 }
 
-function summarize(lines: BudgetLine[], key: GroupKey) {
-  return Object.values(lines.reduce<Record<string, Summary>>((all, line) => {
-    if (line.outsideObjective) return all;
+function summarize(lines: BudgetLine[], key: GroupKey, includeOutsideObjective = false) {
+  const groups = new Map<string, Summary>();
+  for (const line of lines) {
+    if (line.outsideObjective && !includeOutsideObjective) continue;
     const label = line[key] || "Unassigned";
-    const item = all[label] ||= { label, objective: 0, excess: 0, spent: 0, count: 0 };
+    const item = groups.get(label) ?? { label, objective: 0, excess: 0, spent: 0, count: 0 };
     item.objective += line.objective;
     item.excess += line.excess;
     item.spent += line.paid;
     item.count += 1;
-    return all;
-  }, {})).sort((a, b) => b.objective - a.objective);
+    groups.set(label, item);
+  }
+  return [...groups.values()].sort((a, b) => b.objective - a.objective);
 }
 
 function withLines(payload: Payload, lines: BudgetLine[]): Payload {
@@ -144,12 +148,13 @@ function withLines(payload: Payload, lines: BudgetLine[]): Payload {
   });
   const includedLines = normalizedLines.filter((line) => !line.outsideObjective);
   const outsideLines = normalizedLines.filter((line) => line.outsideObjective);
-  const outsidePaid = outsideLines.reduce((sum, line) => sum + line.paid, 0);
+  const spending = summarizeBudgetSpending(normalizedLines, payload.spending?.unassigned);
+  const outsidePaid = spending.outsideObjective;
   const budgetLinesCRC = payload.currency === "USD" ? 0 : outsidePaid;
   const budgetLinesUSD = payload.currency === "USD" ? outsidePaid : 0;
   const objective = includedLines.reduce((sum, line) => sum + line.objective, 0);
   const excess = includedLines.reduce((sum, line) => sum + line.excess, 0);
-  const spent = includedLines.reduce((sum, line) => sum + line.paid, 0);
+  const spent = spending.withinObjective;
   return {
     ...payload,
     lines: normalizedLines,
@@ -157,6 +162,7 @@ function withLines(payload: Payload, lines: BudgetLine[]): Payload {
     objective,
     excess,
     spent,
+    spending,
     remaining: objective - spent,
     percentUsed: objective ? spent / objective * 100 : 0,
     status: excess > 0 ? "over_objective" : "within_objective",
@@ -277,6 +283,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   const focusedLineAnchor = useRef("");
   const linesHeadingRef = useRef<HTMLHeadingElement>(null);
   const [group, setGroup] = useState<GroupKey>("chapter");
+  const [spendingScope, setSpendingScope] = useState<SpendingScope>("total");
   const [editor, setEditor] = useState<UniverWorkbook | null>(null);
   const currency: Currency = mode === "demo" || (editor?.currency || payload?.currency) === "USD" ? "USD" : "CRC";
   const [googleOpen, setGoogleOpen] = useState(false);
@@ -410,9 +417,10 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   }, [payload, editor]);
   const quoteTotal = useMemo(() => payload?.lines.reduce((sum, line) => sum + (line.outsideObjective ? 0 : line.quote), 0) || 0, [payload]);
   const displayedEditor = useMemo(() => editor && mode === "demo" ? demoEditorWorkbook(editor, editorScope, language) : editor, [editor, editorScope, mode, language]);
-  const displayedSummaries = mode === "demo" && payload
-    ? payload.summaries[group].map((item) => ({ ...item, scopeLabel: item.label, label: demoCategory(item.label, group, language) }))
-    : payload?.summaries[group] || [];
+  const translateSummaries = (items: Summary[]) => mode === "demo"
+    ? items.map((item) => ({ ...item, scopeLabel: item.label, label: demoCategory(item.label, group, language) }))
+    : items;
+  const displayedSummaries = translateSummaries(payload?.summaries[group] || []);
   const formatDemoValue = mode === "demo" ? (value: string, column: number, rowId = "") => column === -1
     ? value === "Budget" || value === "Presupuesto" ? t(language, "Budget", "Presupuesto") : demoCategory(value, editorScope?.key || group, language)
     : demoValue(value, column, rowId, language) : undefined;
@@ -841,6 +849,14 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   const missingObjective = sourceUnavailable || payload.lines.some((line) => !line.outsideObjective && sourceItems[line.id]?.objective === null);
   const missingQuote = sourceUnavailable || payload.lines.some((line) => !line.outsideObjective && sourceItems[line.id]?.quote === null);
   const noData = t(language, "No data", "Sin dato");
+  const spending = payload.spending ?? summarizeBudgetSpending(payload.lines);
+  const spendingSummaries = spendingScope === "withinObjective" ? displayedSummaries : [
+    ...translateSummaries(summarize(payload.lines, group, true)),
+    ...(spending.unassigned > 0 ? [{
+      label: t(language, "Unassigned payments", "Pagos sin partida"), scopeLabel: "unassigned-payments", noBudgetLine: true,
+      spent: spending.unassigned, objective: 0, excess: 0, count: 0,
+    }] : []),
+  ];
   const openingBlocked = !payload.editingAllowed || savedBudgetOnly || openingEditor || googleBusy || Boolean(restoringVersion);
   const categoryOpening = (label: string) => openingEditor && openingScope?.key === group && (openingScope.all || openingScope.label === label);
   const selectedCategory = sheetScope?.key === group ? sheetScope.label : undefined;
@@ -932,7 +948,10 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
       <Metric label={t(language, "Objective", "Objetivo")} value={missingObjective ? noData : money(payload.objective, language, currency)} />
       <Metric label={t(language, "Quote", "Cotización")} value={missingQuote ? noData : money(quoteTotal, language, currency)} />
       <Metric className={!missingObjective && !missingQuote && payload.excess > 0 ? "danger" : "accent"} label={t(language, "Excess over objective", "Exceso sobre objetivo")} value={missingObjective || missingQuote ? noData : money(payload.excess, language, currency)} />
-      <Metric label={t(language, "Actual spent", "Gasto real")} value={money(payload.spent, language, currency)} />
+      <div className="budget-spending-metric" role="group" aria-label={t(language, "Project spending", "Gasto del proyecto")}>
+        <Metric label={t(language, "Total actual spending", "Gasto real total")} value={money(spending.total, language, currency)} />
+        <Metric label={t(language, "Spending within the objective", "Gasto dentro del objetivo")} value={money(spending.withinObjective, language, currency)} />
+      </div>
       <Metric className={!missingObjective && payload.remaining < 0 ? "danger" : "accent"} label={t(language, "Remaining", "Restante")} value={missingObjective ? noData : money(payload.remaining, language, currency)} />
       <Metric label={t(language, "Used", "Usado")} value={missingObjective ? noData : `${percentage(payload.percentUsed, language)}%`} />
     </div>
@@ -953,7 +972,8 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
       </div>
       <div className="budget-chart-grid" key={group}>
         {!missingObjective && <DonutChart title={t(language, "Planned budget", "Presupuesto planificado")} total={payload.objective} valueKey="objective" items={displayedSummaries} language={language} currency={currency} disabled={!driveMode && openingBlocked} isOpening={categoryOpening} selected={selectedCategory} onSelect={showCategory} />}
-        <DonutChart title={t(language, "Actual spent", "Gasto real")} total={payload.spent} valueKey="spent" items={displayedSummaries} language={language} currency={currency} disabled={!driveMode && openingBlocked} isOpening={categoryOpening} selected={selectedCategory} onSelect={showCategory} />
+        <DonutChart title={t(language, "Spending by category", "Gasto por categoría")} total={spending[spendingScope]} valueKey="spent" items={spendingSummaries} language={language} currency={currency} disabled={!driveMode && openingBlocked} isOpening={categoryOpening} selected={selectedCategory} onSelect={showCategory}
+          spendingOptions={{ amounts: spending, selected: spendingScope, onSelect: setSpendingScope }} />
       </div>
     </section>
     <section className={`budget-lines${driveMode ? " budget-sheet-lines" : ""}`} aria-labelledby="budget-sheet-lines">
@@ -1000,9 +1020,10 @@ function BudgetSpinner() {
   return <span className="budget-spinner" aria-hidden="true" />;
 }
 
-function DonutChart({ title, total, items, valueKey, language, currency = "CRC", disabled, isOpening, selected, onSelect }: {
+function DonutChart({ title, total, items, valueKey, language, currency = "CRC", disabled, isOpening, selected, onSelect, spendingOptions }: {
   title: string; total: number; items: Summary[]; valueKey: "objective" | "spent"; language: Language; currency?: Currency;
   disabled: boolean; isOpening: (label: string) => boolean; selected?: string; onSelect: (label: string) => void;
+  spendingOptions?: { amounts: BudgetSpending; selected: SpendingScope; onSelect: (scope: SpendingScope) => void };
 }) {
   const [expanded, setExpanded] = useState(false);
   const ranked = items.map((item, index) => ({ item, color: CHART_COLORS[index % CHART_COLORS.length] }))
@@ -1010,13 +1031,22 @@ function DonutChart({ title, total, items, valueKey, language, currency = "CRC",
     .sort((a, b) => b.item[valueKey] - a.item[valueKey]);
   const chartTotal = ranked.reduce((sum, { item }) => sum + item[valueKey], 0);
   const share = (item: Summary) => `${percentage(item[valueKey] / chartTotal * 100, language)}%`;
-  const percentageContext = valueKey === "spent" ? t(language, "of total spending", "del gasto total") : t(language, "of planned total", "del total planificado");
+  const percentageContext = valueKey === "objective" ? t(language, "of planned total", "del total planificado")
+    : spendingOptions?.selected === "withinObjective" ? t(language, "of spending within the objective", "del gasto dentro del objetivo")
+    : t(language, "of total spending", "del gasto total");
   const previewSize = 4;
   const preview = expanded ? ranked : ranked.slice(0, previewSize);
 
   return <article className="budget-chart-card" aria-label={title}>
     <header>
-      <div><span>{title}</span><strong>{money(total, language, currency)}</strong>
+      <div>{spendingOptions ? <div className="budget-spending-options" role="group" aria-label={title}>
+        {([
+          ["total", t(language, "Total actual spending", "Gasto real total")],
+          ["withinObjective", t(language, "Spending within the objective", "Gasto dentro del objetivo")],
+        ] as const).map(([scope, label]) => <button key={scope} type="button" aria-pressed={spendingOptions.selected === scope} onClick={() => spendingOptions.onSelect(scope)}>
+          <span>{label}</span><strong>{money(spendingOptions.amounts[scope], language, currency)}</strong>
+        </button>)}
+      </div> : <><span>{title}</span><strong>{money(total, language, currency)}</strong></>}
         {ranked.length > 0 && <small>{ranked.length} {t(language, ranked.length === 1 ? "category" : "categories", ranked.length === 1 ? "categoría" : "categorías")}</small>}
       </div>
       {chartTotal > 0 && <svg className="donut-chart" viewBox="0 0 140 140" role="group" aria-label={t(language, "Category breakdown", "Distribución por categoría")}>
@@ -1026,14 +1056,15 @@ function DonutChart({ title, total, items, valueKey, language, currency = "CRC",
           const start = ranked.slice(0, index).reduce((sum, previous) => sum + previous.item[valueKey] / chartTotal, 0);
           const segment = fraction - Math.min(fraction / 4, .006);
           const label = item.scopeLabel || item.label;
+          const interactive = !disabled && !item.noBudgetLine;
           return <circle key={label} className="donut-segment" cx="70" cy="70" r="54" pathLength="1" stroke={color} strokeDasharray={`${segment} ${1 - segment}`} strokeDashoffset={-start}
-            tabIndex={disabled ? -1 : 0} role="button" aria-disabled={disabled} aria-busy={isOpening(label)} aria-label={`${item.label}: ${money(item[valueKey], language, currency)}`}
-            onClick={() => { if (!disabled) onSelect(label); }} onKeyDown={(event) => {
+            tabIndex={interactive ? 0 : -1} role={item.noBudgetLine ? "img" : "button"} aria-disabled={item.noBudgetLine ? undefined : disabled} aria-busy={interactive && isOpening(label)} aria-label={`${item.label}: ${money(item[valueKey], language, currency)}`}
+            onClick={interactive ? () => onSelect(label) : undefined} onKeyDown={interactive ? (event) => {
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
-                if (!disabled) onSelect(label);
+                onSelect(label);
               }
-            }}><title>{item.label} · {money(item[valueKey], language, currency)} · {share(item)} {percentageContext}</title></circle>;
+            } : undefined}><title>{item.label} · {money(item[valueKey], language, currency)} · {share(item)} {percentageContext}</title></circle>;
         })}
       </svg>}
     </header>
@@ -1042,11 +1073,11 @@ function DonutChart({ title, total, items, valueKey, language, currency = "CRC",
         {preview.map(({ item, color }) => {
           const label = item.scopeLabel || item.label;
           const opening = isOpening(label);
-          return <button type="button" key={label} disabled={disabled} aria-current={selected === label || undefined} aria-busy={opening} onClick={() => onSelect(label)}>
+          return <button type="button" key={label} disabled={disabled || item.noBudgetLine} aria-current={selected === label || undefined} aria-busy={opening} onClick={() => onSelect(label)}>
             <i style={{ background: color }} aria-hidden="true" />
             <span className="chart-category-name">{item.label}{opening && <small className="budget-opening-label"><BudgetSpinner />{t(language, "Opening…", "Abriendo…")}</small>}</span>
             <span className="chart-category-value"><b>{money(item[valueKey], language, currency)}</b><small>{share(item)} {percentageContext}</small></span>
-            {!disabled && <em aria-hidden="true">›</em>}
+            {!disabled && !item.noBudgetLine && <em aria-hidden="true">›</em>}
           </button>;
         })}
       </div>
