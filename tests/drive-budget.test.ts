@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
-import { projectDriveBudgetWorkbook, proposeDriveBudgetMatches, readDriveBudgetSource, reconcileDriveBudget, validateDriveBudgetInterpretation, type DriveBudgetReview } from "@/lib/drive-budget";
+import { driveBudgetReviewSnapshot, projectDriveBudgetWorkbook, proposeDriveBudgetMatches, readDriveBudgetSource, reconcileDriveBudget, validateDriveBudgetInterpretation, type DriveBudgetReview } from "@/lib/drive-budget";
 import { readBudgetLines, writeWorkbook, loadWorkbook } from "@/lib/workbook";
 
 function sample() {
@@ -20,6 +20,21 @@ function sample() {
 }
 
 describe("Drive budget interpretation", () => {
+  it("hashes the published plan fields by item and ignores provenance and recorded payments", () => {
+    const { source, first } = sample();
+    const [item] = validateDriveBudgetInterpretation([first], source.rows, "CRC");
+    const proposed = { ...item, objective: null, status: "pagado" };
+    const [published] = readBudgetLines(projectDriveBudgetWorkbook([{ ...proposed, id: "item-id", paid: 35 }], "CRC"));
+    const snapshot = driveBudgetReviewSnapshot(proposed);
+    expect(snapshot.hash).toMatch(/^[a-f0-9]{64}$/);
+    expect(snapshot).toEqual(driveBudgetReviewSnapshot({ ...published, name: published.item }));
+    const moved = { ...proposed, summary: "Another summary", sources: [{ tab: "Other tab", range: "A20:D20", text: "Other evidence" }] };
+    expect(driveBudgetReviewSnapshot(moved).hash).toBe(snapshot.hash);
+    for (const change of [{ name: "Nuevo nombre" }, { outsideObjective: false }, { objective: 10 }, { quote: 150 }, { supplier: "Nuevo proveedor" }, { status: "Pendiente" }]) {
+      expect(driveBudgetReviewSnapshot({ ...proposed, ...change }).hash).not.toBe(snapshot.hash);
+    }
+  });
+
   it("resolves a renamed item's primary row from the cited cell, even if Gemini returns a different row", () => {
     const { source, first } = sample();
     const [renamed] = validateDriveBudgetInterpretation([{ ...first, row: "2:2" }], source.rows, "CRC");

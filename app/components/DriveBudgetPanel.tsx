@@ -4,12 +4,53 @@ import { useEffect, useRef, useState } from "react";
 import { readJsonResponse } from "@/lib/api-client";
 import { budgetSheetEditPrompt } from "@/lib/budget-sheet-edit-prompt";
 import type { ProjectCurrency } from "@/lib/currency";
-import type { DriveBudgetReview } from "@/lib/drive-budget";
+import type { DriveBudgetReview, DriveBudgetReviewFields } from "@/lib/drive-budget";
 import type { DriveBudgetView } from "@/lib/drive-budget-store";
 import { buildWorkspacePath } from "@/lib/workspace-navigation";
 
 type Review = DriveBudgetReview & { impactToken: string };
 type CopyState = { url: string; result: "copied" } | { url: string; result: "manual"; prompt: string };
+const reviewFieldLabels = {
+  name: ["Partida", "Budget item"],
+  objective: ["Objetivo", "Objective"],
+  quote: ["Cotización", "Quote"],
+  outsideObjective: ["Clasificación", "Classification"],
+  chapter: ["Capítulo", "Chapter"],
+  type: ["Tipo", "Type"],
+  subcategory: ["Subcategoría", "Subcategory"],
+  supplier: ["Proveedor", "Supplier"],
+  status: ["Estado", "Status"],
+} satisfies Record<keyof DriveBudgetReviewFields, [string, string]>;
+const reviewFields = Object.keys(reviewFieldLabels) as Array<keyof DriveBudgetReviewFields>;
+
+function BudgetReviewComparison({ before, after, es, money }: {
+  before?: DriveBudgetReviewFields; after?: DriveBudgetReviewFields; es: boolean; money: (value: number) => string;
+}) {
+  const fields = reviewFields.filter((key) => (before?.[key] ?? "") !== (after?.[key] ?? ""));
+  if (!fields.length) return null;
+  const format = (key: keyof DriveBudgetReviewFields, value: DriveBudgetReviewFields[keyof DriveBudgetReviewFields] | undefined) => {
+    if (typeof value === "number") return money(value);
+    if (typeof value === "boolean") return value
+      ? (es ? "Fuera de objetivo" : "Outside objective")
+      : (es ? "Dentro del objetivo" : "Within objective");
+    if (!es && key === "status" && value) {
+      return value === "Completada" ? "Completed" : value === "En progreso" ? "In progress" : "Pending";
+    }
+    return value || "—";
+  };
+  return <table className="drive-budget-comparison">
+    <thead><tr>
+      <th scope="col">{es ? "Campo" : "Field"}</th>
+      <th scope="col">{es ? "Antes" : "Before"}</th>
+      <th scope="col">{es ? "Después" : "After"}</th>
+    </tr></thead>
+    <tbody>{fields.map((key) => <tr key={key}>
+      <th scope="row">{reviewFieldLabels[key][es ? 0 : 1]}</th>
+      <td>{format(key, before?.[key])}</td>
+      <td>{format(key, after?.[key])}</td>
+    </tr>)}</tbody>
+  </table>;
+}
 
 export default function DriveBudgetPanel({ language, currency, projectId, view, fileUrl, canAnalyze, onChanged }: {
   language: "en" | "es"; currency: ProjectCurrency; projectId?: string; view?: DriveBudgetView; fileUrl?: string; canAnalyze: boolean; onChanged: () => Promise<boolean>;
@@ -26,7 +67,7 @@ export default function DriveBudgetPanel({ language, currency, projectId, view, 
   const url = view?.fileUrl || fileUrl;
   const spreadsheetUrl = view?.fileUrl;
   const copyResult = copyState?.url === spreadsheetUrl ? copyState : null;
-  const money = (value: number | null) => value === null ? (es ? "Sin dato" : "No data") : new Intl.NumberFormat(es ? "es-CR" : "en-US", { style: "currency", currency, maximumFractionDigits: 2 }).format(value);
+  const money = new Intl.NumberFormat(es ? "es-CR" : "en-US", { style: "currency", currency, maximumFractionDigits: 2 }).format;
 
   useEffect(() => {
     if (!active || !canAnalyze) return;
@@ -46,10 +87,22 @@ export default function DriveBudgetPanel({ language, currency, projectId, view, 
   }, [copyState]);
 
   if (!active && (!canAnalyze || !url)) return null;
-  const dropped = review?.previous.filter((line) => !choices.includes(line.id)) || [];
+  const previousById = new Map(review?.previous.map((line) => [line.id, line]));
+  const selectionCounts = new Map<string, number>();
+  for (const choice of choices) if (choice) selectionCounts.set(choice, (selectionCounts.get(choice) ?? 0) + 1);
+  const changes = review?.items.flatMap((item) => {
+    const selected = choices[item.index] ?? null;
+    const previous = selected ? previousById.get(selected) : undefined;
+    const conflicts = selected !== null && (selectionCounts.get(selected) ?? 0) > 1;
+    if (previous?.snapshot.hash === item.snapshot.hash && selected === item.previousId && !conflicts) return [];
+    return [{ item, previous, conflicts }];
+  }) ?? [];
+  const dropped = review?.previous.filter((line) => !selectionCounts.has(line.id)) || [];
+  const added = changes.filter(({ previous }) => !previous).length;
+  const modified = changes.length - added;
   const affected = dropped.filter((line) => line.payments || line.products || line.purchases || line.historicalPaid);
   const legacyBlocked = affected.some((line) => line.historicalPaid > 0);
-  const duplicate = choices.filter(Boolean).length !== new Set(choices.filter(Boolean)).size;
+  const duplicate = [...selectionCounts.values()].some((count) => count > 1);
 
   async function copyEditPrompt() {
     if (!spreadsheetUrl || !projectId) return;
@@ -121,16 +174,30 @@ export default function DriveBudgetPanel({ language, currency, projectId, view, 
     </div>
     {review && <section className="drive-budget-review" aria-label={es ? "Revisión del análisis" : "Analysis review"}>
       <h3>{es ? "Revisar antes de aplicar" : "Review before applying"}</h3>
-      <p>{es ? "Elegí qué partida anterior conserva sus vínculos en cada fila nueva." : "Choose which previous item keeps its links on each new row."}</p>
-      <ul>{review.items.map((item) => <li key={item.index}>
-        <strong>{item.name}</strong> <small>{item.primary.tab} · {item.primary.range}</small>
-        <p>{es ? "Objetivo" : "Objective"} {money(item.objective)} · {es ? "Cotización" : "Quote"} {money(item.quote)} · {item.outsideObjective ? es ? "Fuera de objetivo" : "Outside objective" : es ? "Dentro del objetivo" : "Within objective"}</p>
-        <select aria-label={`${es ? "Partida anterior de" : "Previous item for"} ${item.name}`} value={choices[item.index] ?? ""} disabled={Boolean(working)} onChange={(event) => { const value = event.target.value; setChoices((current) => current.map((choice, index) => index === item.index ? value || null : choice)); }}>
-          <option value="">{es ? "Partida nueva" : "New item"}</option>
-          {review.previous.map((previous) => <option key={previous.id} value={previous.id}>{[previous.name, previous.chapter, previous.row && `${es ? "fila" : "row"} ${previous.row}`].filter(Boolean).join(" · ")}</option>)}
-        </select>
-      </li>)}</ul>
-      {dropped.length > 0 && <p>{es ? `${dropped.length} partidas salen del presupuesto.` : `${dropped.length} items leave the budget.`}</p>}
+      <p role="status">{es
+        ? `Sin cambios ${review.items.length - changes.length} · Modificadas ${modified} · Nuevas ${added} · Retiradas ${dropped.length}`
+        : `Unchanged ${review.items.length - changes.length} · Modified ${modified} · New ${added} · Removed ${dropped.length}`}</p>
+      {changes.length === 0 && dropped.length === 0
+        ? <p>{es ? "Los campos de las partidas coinciden con el presupuesto publicado." : "The item fields match the published budget."}</p>
+        : <ul className="drive-budget-changes">
+          {changes.map(({ item, previous, conflicts }) => <li key={item.index}>
+            <h4>{item.name}</h4>
+            <p>{!previous ? (es ? "Nueva" : "New") : conflicts ? (es ? "Vínculo duplicado" : "Duplicate link") : (es ? "Modificada" : "Modified")} · {item.primary.tab} · {item.primary.range}</p>
+            <BudgetReviewComparison before={previous?.snapshot.fields} after={item.snapshot.fields} es={es} money={money} />
+            <label>
+              {es ? "Vincular con una partida anterior" : "Link to a previous item"}
+              <select aria-label={`${es ? "Partida anterior de" : "Previous item for"} ${item.name}`} value={choices[item.index] ?? ""} disabled={Boolean(working)} onChange={(event) => { const value = event.target.value; setChoices((current) => current.map((choice, index) => index === item.index ? value || null : choice)); }}>
+                <option value="">{es ? "Partida nueva" : "New item"}</option>
+                {review.previous.map((line) => <option key={line.id} value={line.id}>{[line.name, line.chapter, line.row && `${es ? "fila" : "row"} ${line.row}`].filter(Boolean).join(" · ")}</option>)}
+              </select>
+            </label>
+          </li>)}
+          {dropped.map((line) => <li key={line.id}>
+            <h4>{line.name}</h4>
+            <p>{es ? "Retirada" : "Removed"}</p>
+            <BudgetReviewComparison before={line.snapshot.fields} es={es} money={money} />
+          </li>)}
+        </ul>}
       {affected.length > 0 && <ul aria-label={es ? "Partidas con vínculos afectadas" : "Affected linked items"}>
         {affected.map((line) => <li key={line.id}>{line.name} · {line.payments} {es ? "pagos" : "payments"} · {line.products} {es ? "productos" : "products"} · {line.purchases} {es ? "compras" : "purchases"}{line.historicalPaid > 0 && ` · ${money(line.historicalPaid)} ${es ? "de pagado histórico" : "historical paid"}`}</li>)}
       </ul>}

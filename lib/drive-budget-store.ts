@@ -15,7 +15,7 @@ import { BUDGET_LINES, CONFIG, PURCHASES, WORKBOOK_VERSIONS, projectConfigDoc, p
 import { validateProjectCurrency } from "./project-currency";
 import { loadWorkbook, readBudgetLines, writeWorkbook } from "./workbook";
 import { getWorkbookPayments, loadOfficialWorkbook } from "./workbook-store";
-import { projectDriveBudgetWorkbook, proposeDriveBudgetMatches, readDriveBudgetSource, readStructuredDriveBudget, reconcileDriveBudget, validateDriveBudgetInterpretation, type DriveBudgetAnalysis, type DriveBudgetItem, type DriveBudgetReview } from "./drive-budget";
+import { driveBudgetReviewSnapshot, projectDriveBudgetWorkbook, proposeDriveBudgetMatches, readDriveBudgetSource, readStructuredDriveBudget, reconcileDriveBudget, validateDriveBudgetInterpretation, type DriveBudgetAnalysis, type DriveBudgetItem, type DriveBudgetReview } from "./drive-budget";
 
 const configRef = (projectId: string) => firestore.collection(CONFIG).doc(projectConfigDoc(projectId));
 const path = (projectId: string, id: string) => `${projectStoragePrefix(projectId)}/workbooks/drive-analysis/${id}`;
@@ -78,12 +78,16 @@ async function context(projectId: string, candidate: Candidate) {
   });
   const review: DriveBudgetReview = {
     id: candidate.id, analyzedAt: candidate.analyzedAt,
-    items: candidate.items.map((item, index) => ({ index, name: item.name, primary: item.sources[0], previousId: matches[index], outsideObjective: item.outsideObjective, objective: item.objective, quote: item.quote })),
+    items: candidate.items.map((item, index) => ({
+      index, name: item.name, primary: item.sources[0], previousId: matches[index], outsideObjective: item.outsideObjective,
+      objective: item.objective, quote: item.quote, snapshot: driveBudgetReviewSnapshot(item),
+    })),
     previous: before.map((line) => ({ id: line.id, name: line.item, chapter: line.chapter, row: line.row,
       payments: active.filter((payment) => payment.budgetLineId === line.id).length,
       products: productLinks.filter((id) => id === line.id).length,
       purchases: purchasesData.filter((purchase) => purchase.budgetLineId === line.id).length,
       historicalPaid: official.config.paymentsModelVersion === 1 ? line.paid : 0,
+      snapshot: driveBudgetReviewSnapshot({ ...line, name: line.item }),
     })),
   };
   return { official, before, review, payments, impactToken: createHash("sha256").update(JSON.stringify(review.previous)).digest("hex") };
