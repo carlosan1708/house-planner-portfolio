@@ -35,6 +35,13 @@ The production revision carries the source repository, candidate commit and tree
 checks public repository identity, the exact candidate and normal merge ancestry. For routine
 releases after cutover, the first parent of the merge must match the live production tree.
 
+Before preparing a release, check which Cloud Run revision receives 100% of traffic and compare
+its source tree with `main` in the source repository recorded on the revision. A matching tree
+means the current `main` is already live. A new release through the standard promotion gate
+requires a new source diff and CI on its exact merge. After promotion, verify the revision is
+ready, receives 100% of traffic, serves the public page and rejects unauthenticated project
+requests.
+
 Changing repository identity, visibility or operational history requires a deliberate migration
 and fresh validation. An existing running revision does not stop merely because Git history changes,
 but old commit-based evidence cannot authorize newly created commits. Preserve those safeguards.
