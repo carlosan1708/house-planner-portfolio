@@ -846,8 +846,32 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   if (!payload) return <div className="editor-loading budget-initial-loading" role="status"><BudgetSpinner />{t(language, "Loading budget…", "Cargando presupuesto…")}</div>;
   const sourceItems = payload.driveBudget?.items || {};
   const sourceUnavailable = payload.driveBudget?.sourceUnavailable === true;
-  const missingObjective = sourceUnavailable || payload.lines.some((line) => !line.outsideObjective && sourceItems[line.id]?.objective === null);
-  const missingQuote = sourceUnavailable || payload.lines.some((line) => !line.outsideObjective && sourceItems[line.id]?.quote === null);
+  const plannedLines = payload.lines.filter((line) => !line.outsideObjective);
+  const hasAmount = (line: BudgetLine, field: "objective" | "quote") =>
+    sourceUnavailable ? line[field] !== 0 : sourceItems[line.id]?.[field] !== null;
+  const objectiveLines = plannedLines.filter((line) => hasAmount(line, "objective"));
+  const quoteLines = plannedLines.filter((line) => hasAmount(line, "quote"));
+  const comparableLines = objectiveLines.filter((line) => hasAmount(line, "quote"));
+  const coverage = (count: number) => {
+    const partial = sourceUnavailable || count < plannedLines.length;
+    return {
+      partial,
+      available: !partial || count > 0,
+      detail: partial && plannedLines.length > 0
+        ? t(language, `${count} of ${plannedLines.length} items`, `${count} de ${plannedLines.length} partidas`)
+        : undefined,
+    };
+  };
+  const objectiveCoverage = coverage(objectiveLines.length);
+  const quoteCoverage = coverage(quoteLines.length);
+  const excessCoverage = coverage(comparableLines.length);
+  const excess = excessCoverage.partial ? comparableLines.reduce((sum, line) => sum + line.excess, 0) : payload.excess;
+  // Compare spending and the objective over the same set of lines when coverage is partial.
+  const coveredSpending = objectiveLines.reduce((sum, line) => sum + line.paid, 0);
+  const remaining = objectiveCoverage.partial ? payload.objective - coveredSpending : payload.remaining;
+  const percentUsed = objectiveCoverage.partial
+    ? payload.objective > 0 ? coveredSpending / payload.objective * 100 : null
+    : payload.percentUsed;
   const noData = t(language, "No data", "Sin dato");
   const spending = payload.spending ?? summarizeBudgetSpending(payload.lines);
   const spendingSummaries = spendingScope === "withinObjective" ? displayedSummaries : [
@@ -944,19 +968,22 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
       })}</div>
     </section>}
     {payload.unsupported.length > 0 && <div className="warning-banner">{t(language, "Browser editing is disabled to protect unsupported Excel content: ", "La edición web está desactivada para proteger contenido de Excel no compatible: ")}{payload.unsupported.join(", ")}.</div>}
+    {sourceUnavailable && <div className="warning-banner" role="status">{t(language,
+      "The spreadsheet details are unavailable. The dashboard shows amounts available in the published budget.",
+      "No se pudo cargar el detalle de la hoja. El panel muestra los importes disponibles del presupuesto publicado.")}</div>}
     <div className="budget-metrics">
-      <Metric label={t(language, "Objective", "Objetivo")} value={missingObjective ? noData : money(payload.objective, language, currency)} />
-      <Metric label={t(language, "Quote", "Cotización")} value={missingQuote ? noData : money(quoteTotal, language, currency)} />
-      <Metric className={!missingObjective && !missingQuote && payload.excess > 0 ? "danger" : "accent"} label={t(language, "Excess over objective", "Exceso sobre objetivo")} value={missingObjective || missingQuote ? noData : money(payload.excess, language, currency)} />
+      <Metric label={t(language, "Objective", "Objetivo")} value={objectiveCoverage.available ? money(payload.objective, language, currency) : noData} detail={objectiveCoverage.detail} />
+      <Metric label={t(language, "Quote", "Cotización")} value={quoteCoverage.available ? money(quoteTotal, language, currency) : noData} detail={quoteCoverage.detail} />
+      <Metric className={excess > 0 ? "danger" : "accent"} label={t(language, "Excess over objective", "Exceso sobre objetivo")} value={excessCoverage.available ? money(excess, language, currency) : noData} detail={excessCoverage.detail} />
       <div className="budget-spending-metric" role="group" aria-label={t(language, "Project spending", "Gasto del proyecto")}>
         <Metric label={t(language, "Total actual spending", "Gasto real total")} value={money(spending.total, language, currency)} />
         <Metric label={t(language, "Spending within the objective", "Gasto dentro del objetivo")} value={money(spending.withinObjective, language, currency)} />
       </div>
-      <Metric className={!missingObjective && payload.remaining < 0 ? "danger" : "accent"} label={t(language, "Remaining", "Restante")} value={missingObjective ? noData : money(payload.remaining, language, currency)} />
-      <Metric label={t(language, "Used", "Usado")} value={missingObjective ? noData : `${percentage(payload.percentUsed, language)}%`} />
+      <Metric className={objectiveCoverage.available && remaining < 0 ? "danger" : "accent"} label={t(language, "Remaining", "Restante")} value={objectiveCoverage.available ? money(remaining, language, currency) : noData} detail={objectiveCoverage.detail} />
+      <Metric label={t(language, "Used", "Usado")} value={percentUsed === null || !objectiveCoverage.available ? noData : `${percentage(percentUsed, language)}%`} detail={objectiveCoverage.detail} />
     </div>
     <div className="budget-outside-objective"><span>{t(language, "Outside objective", "Fuera de objetivo")} · <b>{money(payload.outsideObjective?.[currency] || 0, language, currency)}</b>{Boolean(payload.outsideObjective?.[currency === "USD" ? "CRC" : "USD"]) && <> · <b>{money(payload.outsideObjective?.[currency === "USD" ? "CRC" : "USD"] || 0, language, currency === "USD" ? "CRC" : "USD")}</b></>}</span><small>{t(language, "Marked budget lines and additional purchases; separate from the budget objective.", "Partidas marcadas y compras adicionales; separadas del objetivo del presupuesto.")}{Boolean(payload.outsideObjective?.unpricedCount) && ` ${payload.outsideObjective?.unpricedCount} ${t(language, "without amount", "sin monto")}`}</small></div>
-    {!missingObjective && <div className="budget-progress"><i style={{ width: `${Math.min(Math.max(payload.percentUsed, 0), 100)}%` }} /></div>}
+    {!objectiveCoverage.partial && <div className="budget-progress"><i style={{ width: `${Math.min(Math.max(payload.percentUsed, 0), 100)}%` }} /></div>}
     <section className="budget-chart-section">
       <div className="budget-chart-heading">
         <h3>{t(language, "Plan and actuals by category", "Presupuesto y gasto por categoría")}</h3>
@@ -971,7 +998,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
         </div>
       </div>
       <div className="budget-chart-grid" key={group}>
-        {!missingObjective && <DonutChart title={t(language, "Planned budget", "Presupuesto planificado")} total={payload.objective} valueKey="objective" items={displayedSummaries} language={language} currency={currency} disabled={!driveMode && openingBlocked} isOpening={categoryOpening} selected={selectedCategory} onSelect={showCategory} />}
+        {objectiveCoverage.available && <DonutChart title={objectiveCoverage.partial ? t(language, "Partial planned budget", "Presupuesto planificado parcial") : t(language, "Planned budget", "Presupuesto planificado")} total={payload.objective} valueKey="objective" items={displayedSummaries} language={language} currency={currency} disabled={!driveMode && openingBlocked} isOpening={categoryOpening} selected={selectedCategory} onSelect={showCategory} />}
         <DonutChart title={t(language, "Spending by category", "Gasto por categoría")} total={spending[spendingScope]} valueKey="spent" items={spendingSummaries} language={language} currency={currency} disabled={!driveMode && openingBlocked} isOpening={categoryOpening} selected={selectedCategory} onSelect={showCategory}
           spendingOptions={{ amounts: spending, selected: spendingScope, onSelect: setSpendingScope }} />
       </div>
@@ -1088,6 +1115,6 @@ function DonutChart({ title, total, items, valueKey, language, currency = "CRC",
   </article>;
 }
 
-function Metric({ label, value, className = "" }: { label: string; value: string; className?: string }) {
-  return <div className={className}><span>{label}</span><strong>{value}</strong></div>;
+function Metric({ label, value, detail, className = "" }: { label: string; value: string; detail?: string; className?: string }) {
+  return <div className={className}><span>{label}</span><strong>{value}</strong>{detail && <small>{detail}</small>}</div>;
 }
