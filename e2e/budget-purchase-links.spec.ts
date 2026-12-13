@@ -184,6 +184,45 @@ async function fixtures(page: Page, options: { currency?: "USD" | "CRC"; payment
 }
 const scopedUrl = (extra = "") => `${address}/projects/house/expenses?budgetLine=${encodeURIComponent(line.id)}${extra}`;
 
+test("keeps known Sheets budget metrics visible when some planned amounts are missing", async ({ page }) => {
+  await fixtures(page, { paymentsModelVersion: 2 });
+  const priced = { ...line, quote: 51000, excess: 1000 };
+  const withoutObjective = { ...other, objective: 0, quote: 9000, paid: 4000, excess: 9000 };
+  const withoutQuote = { ...unpaid, objective: 5000, quote: 0 };
+  const outside = { ...other, id: "outside", objective: 0, quote: 0, paid: 2000, outsideObjective: true };
+  let allMissing = false;
+  await page.route("**/api/budget", (route) => route.fulfill({ json: {
+    ...budget, objective: allMissing ? 0 : 55000, spent: 19000, remaining: 36000, excess: 10000,
+    lines: [priced, withoutObjective, withoutQuote, outside].map((item) => allMissing ? { ...item, objective: 0, quote: 0 } : item),
+    editingAllowed: false, driveBudgetMode: true, paymentsModelVersion: 2,
+    driveBudget: { fileUrl: "", analyzedAt: stamp, revision: "8", items: {
+      [priced.id]: { objective: allMissing ? null : priced.objective, quote: allMissing ? null : priced.quote, sources: [] },
+      [withoutObjective.id]: { objective: null, quote: allMissing ? null : withoutObjective.quote, sources: [] },
+      [withoutQuote.id]: { objective: allMissing ? null : withoutQuote.objective, quote: null, sources: [] },
+      [outside.id]: { objective: null, quote: null, sources: [] },
+    } },
+  } }));
+  await page.route("**/api/budget/analysis", (route) => route.fulfill({ json: { review: null } }));
+  await page.goto(`${address}/projects/house/budget`);
+
+  const metric = (label: string) => page.locator(".budget-metrics").getByText(label, { exact: true }).locator("..");
+  await expect(metric("Objetivo").locator("strong")).toHaveText(crc(55000));
+  await expect(metric("Objetivo")).toContainText("2 de 3 partidas");
+  await expect(metric("Cotización").locator("strong")).toHaveText(crc(60000));
+  await expect(metric("Cotización")).toContainText("2 de 3 partidas");
+  await expect(metric("Exceso sobre objetivo").locator("strong")).toHaveText(crc(1000));
+  await expect(metric("Exceso sobre objetivo")).toContainText("1 de 3 partidas");
+  await expect(metric("Restante").locator("strong")).toHaveText(crc(40000));
+  await expect(metric("Usado").locator("strong")).toHaveText("27,3%");
+  await expect(metric("Gasto dentro del objetivo").locator("strong")).toHaveText(crc(19000));
+
+  allMissing = true;
+  await page.reload();
+  await expect(metric("Objetivo").locator("strong")).toHaveText("Sin dato");
+  await expect(metric("Cotización").locator("strong")).toHaveText("Sin dato");
+  await expect(metric("Gasto dentro del objetivo").locator("strong")).toHaveText(crc(19000));
+});
+
 test("keeps category amounts and spreadsheet items readable in narrow portrait and landscape", async ({ page }, testInfo) => {
   await fixtures(page, { paymentHistory: true, paymentsModelVersion: 2 });
   const chapter = "Impermeabilización y acabados exteriores del dormitorio y terraza principal";
