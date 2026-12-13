@@ -67,7 +67,7 @@ export type ExpensePaymentRecord = {
   id: string;
   /** Missing currency denotes a legacy CRC payment. */
   currency?: ProjectCurrency;
-  source?: "user" | "excel-import";
+  source?: "user" | "excel-import" | "sheets-import";
   sourceLabel?: string;
   budgetLineId: string | null;
   purchaseId?: string | null;

@@ -26,7 +26,15 @@ export async function POST(request: Request) {
     const body = await request.json();
     if (body?.action === "analyze") return NextResponse.json({ review: await analyzeDriveBudget(actor.projectId, request.signal) }, options);
     if (body?.action === "apply" && typeof body.id === "string" && body.confirm === true) {
-      await applyDriveBudget(actor.projectId, actor.uid, actor.email, body.id, body.choices, body.impactToken);
+      const paymentItems = body.paymentItems === undefined ? [] : body.paymentItems;
+      if (!Array.isArray(paymentItems)) return NextResponse.json({ error: "Invalid payment selection" }, { ...options, status: 400 });
+      if (paymentItems.length) {
+        const expenseActor = await requireTabAccess("expenses", ["admin", "editor"]);
+        if (!expenseActor || expenseActor.projectId !== actor.projectId || expenseActor.uid !== actor.uid || expenseActor.accessLinkId || expenseActor.anonymousLink) {
+          return NextResponse.json({ error: "Expenses editor access required" }, { ...options, status: 403 });
+        }
+      }
+      await applyDriveBudget(actor.projectId, actor.uid, actor.email, body.id, body.choices, body.impactToken, paymentItems);
       return NextResponse.json({ applied: true }, options);
     }
     return NextResponse.json({ error: "Invalid analysis action" }, { ...options, status: 400 });

@@ -122,7 +122,7 @@ async function payload(projectId: string) {
     const document = documentId ? activeDocuments.get(documentId) : undefined;
     return {
       id: item.id, currency: projectCurrency(data.currency),
-      source: data.source === "excel-import" ? "excel-import" : "user", sourceLabel: String(data.sourceLabel || ""),
+      source: data.source === "excel-import" || data.source === "sheets-import" ? data.source : "user", sourceLabel: String(data.sourceLabel || ""),
       budgetLineId: nullableId(data.budgetLineId),
       purchaseId: nullableId(data.purchaseId), purchaseTitle: String(data.purchaseTitle || ""),
       paymentKind: data.paymentKind === "settlement" ? "settlement" : "partial",

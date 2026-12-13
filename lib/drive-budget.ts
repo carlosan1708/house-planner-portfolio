@@ -7,7 +7,7 @@ import { BUDGET_COLUMNS, BUDGET_SHEET, createStarterWorkbook, type BudgetLine } 
 export type DriveBudgetSource = { tab: string; range: string; text: string };
 export type DriveBudgetItem = {
   name: string; chapter: string; type: string; subcategory: string; supplier: string; status: string;
-  outsideObjective: boolean; objective: number | null; quote: number | null;
+  outsideObjective: boolean; objective: number | null; quote: number | null; sourceSpent?: number;
   summary: string; sources: DriveBudgetSource[];
 };
 export type DriveBudgetAnalysis = { fileId: string; version: string; analyzedAt: string; items: Record<string, DriveBudgetItem> };
@@ -18,8 +18,8 @@ export type DriveBudgetReviewFields = {
 type DriveBudgetReviewSnapshot = { hash: string; fields: DriveBudgetReviewFields };
 export type DriveBudgetReview = {
   id: string; analyzedAt: string;
-  items: Array<{ index: number; name: string; primary: DriveBudgetSource; previousId: string | null; outsideObjective: boolean; objective: number | null; quote: number | null; snapshot: DriveBudgetReviewSnapshot }>;
-  previous: Array<{ id: string; name: string; chapter: string; row: number; payments: number; products: number; purchases: number; historicalPaid: number; snapshot: DriveBudgetReviewSnapshot }>;
+  items: Array<{ index: number; name: string; primary: DriveBudgetSource; previousId: string | null; outsideObjective: boolean; objective: number | null; quote: number | null; sourceSpent?: number; snapshot: DriveBudgetReviewSnapshot }>;
+  previous: Array<{ id: string; name: string; chapter: string; row: number; payments: number; products: number; purchases: number; historicalPaid: number; recordedPaid?: number; importedSheetTotal?: number; snapshot: DriveBudgetReviewSnapshot }>;
 };
 
 type SourceCell = { address: string; value: string | number | boolean };
@@ -100,6 +100,16 @@ export function readStructuredDriveBudget(rows: SourceRow[], currency: ProjectCu
 export function validateDriveBudgetInterpretation(raw: unknown, rows: SourceRow[], currency: ProjectCurrency): DriveBudgetItem[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > limit) throw new Error(`El análisis debe identificar entre 1 y ${limit} partidas.`);
   const byKey = new Map(rows.map((row) => [row.key, row]));
+  const spendingHeaders = new Map<string, { row: number; nameColumn: string; spentColumn: string } | null>();
+  for (const row of rows) {
+    const labels = (label: string) => row.cells.filter((cell) => clean(cell.value).toLowerCase() === label);
+    const names = labels("partida");
+    const spending = labels(`gasto (${currency.toLowerCase()})`);
+    if (names.length !== 1 || spending.length !== 1 || labels("fuera de objetivo").length !== 1) continue;
+    spendingHeaders.set(row.tab, spendingHeaders.has(row.tab) ? null : {
+      row: Number(row.key.split(":")[1]), nameColumn: names[0].address.replace(/\d+$/, ""), spentColumn: spending[0].address.replace(/\d+$/, ""),
+    });
+  }
   const byRef = new Map<string, { row: SourceRow; ref: string; value: SourceCell["value"] }>();
   const byAddress = new Map<string, string>();
   for (const row of rows) {
@@ -155,12 +165,20 @@ export function validateDriveBudgetInterpretation(raw: unknown, rows: SourceRow[
     if ((item.objectiveCell || item.quoteCell) && item.currency !== currency) throw new Error(`Los importes de ${name} deben estar en la moneda del proyecto (${currency}).`);
     const objective = amount(item.objectiveCell);
     const quote = amount(item.quoteCell);
+    const header = spendingHeaders.get(source.tab);
+    const sourceRow = Number(source.key.split(":")[1]);
+    // The amount comes from the named row's explicit Gasto column, never a model-suggested amount.
+    const observed = header && sourceRow > header.row && nameCell.ref === `${source.key}:${header.nameColumn}${sourceRow}`
+      ? source.cells.find((entry) => entry.address === `${header.spentColumn}${sourceRow}`)?.value : undefined;
+    const sourceSpent = typeof observed === "number" && Number.isFinite(observed) && observed >= 0 && observed <= 1_000_000_000_000
+      ? Math.round(observed * 100) / 100 : undefined;
     const related = new Set([source.key, ...(Array.isArray(item.relatedRows) ? item.relatedRows.slice(0, 20) : [])]);
     related.add(flagCell.row.key);
     if (objective) related.add(objective.row.key);
     if (quote) related.add(quote.row.key);
     return {
       name, outsideObjective: yes, objective: objective?.value ?? null, quote: quote?.value ?? null,
+      ...(sourceSpent !== undefined ? { sourceSpent } : {}),
       chapter: clean(item.chapter, 120), type: clean(item.type, 120), subcategory: clean(item.subcategory, 120), supplier: clean(item.supplier),
       status: clean(item.status, 30), summary: clean(item.summary, 600),
       sources: [...related].map((key) => {

@@ -55,12 +55,12 @@ const item = {
 
 const post = (body: unknown) => POST(new Request("http://localhost/api/budget/analysis", { method: "POST", body: JSON.stringify(body) }));
 
-async function structuredSheet(outside = "Sí", amount = 0) {
+async function structuredSheet(outside = "Sí", amount = 0, spent = 800) {
   const book = new ExcelJS.Workbook();
   const sheet = book.addWorksheet("Presupuesto");
   sheet.getCell("B2").value = "Presupuesto de prueba";
   sheet.getRow(5).values = [undefined, "Partida", "Fuera de objetivo", "Capítulo", "Objetivo (CRC)", "Cotización (CRC)", "Gasto (CRC)", "Tipo", "Subcategoría", "Estado", "Proveedor / nota"];
-  sheet.getRow(6).values = [undefined, item.name, outside, "Cielos", amount, 0, 800, "Material", "PVC", "Pagado", "Proveedor ficticio"];
+  sheet.getRow(6).values = [undefined, item.name, outside, "Cielos", amount, 0, spent, "Material", "PVC", "Pagado", "Proveedor ficticio"];
   sheet.getRow(7).values = [undefined, "Enchape", "No", "Baños", null, 150, 0];
   sheet.getRow(8).values = [undefined, "TOTAL DENTRO DEL OBJETIVO", null, null, 0, 150, 0];
   sheet.getRow(9).values = [undefined, "TOTAL FUERA DE OBJETIVO", null, null, 0, 0, 800];
@@ -76,6 +76,7 @@ beforeEach(() => {
   dependencies.link.get.mockResolvedValue({ data: () => link });
   dependencies.transaction.mockImplementation(async (action) => action({
     get: async (ref: unknown) => ({ data: () => documents.get(ref) }),
+    create: dependencies.writeDocument,
     set: (ref: unknown, values: object) => {
       dependencies.writeDocument(ref, values);
       const current = documents.get(ref);
@@ -143,4 +144,35 @@ it("keeps Gemini for a sheet with a flexible layout", async () => {
   expect(result.status).toBe(200);
   expect(dependencies.model).toHaveBeenCalledOnce();
   await expect(result.json()).resolves.toMatchObject({ review: { items: [{ name: item.name, quote: 120, outsideObjective: true, previousId: lineId }] } });
+});
+
+it("creates only the selected Sheets difference as an editable payment and does not reimport a deleted payment", async () => {
+  dependencies.readSheet.mockResolvedValue(await structuredSheet("No", 1000, 1050));
+  const first = await (await post({ action: "analyze" })).json();
+  const { review } = first;
+  expect(review.items[0]).toMatchObject({ sourceSpent: 1050, previousId: lineId });
+  expect(review.previous[0]).toMatchObject({ recordedPaid: 800, importedSheetTotal: 0 });
+  const apply = () => post({ action: "apply", id: review.id, confirm: true, impactToken: review.impactToken,
+    choices: [lineId, null], paymentItems: [{ index: 0, amount: 250 }] });
+
+  expect((await apply()).status).toBe(200);
+  const writes = dependencies.writeDocument.mock.calls;
+  const imported = writes.filter(([, record]) => record.source === "sheets-import");
+  expect(imported).toHaveLength(1);
+  expect(imported[0][1]).toMatchObject({ projectId: "fixture", budgetLineId: lineId, amount: 250, sourceSheetTotal: 1050,
+    accountingMode: "ledger", currency: "CRC", documentIds: [], paymentDate: "", payee: "" });
+  expect(writes).toContainEqual([dependencies.config, expect.objectContaining({
+    workbookPlanVersion: 119, paymentLedgerRevision: 1, paymentProjectedLedgerRevision: 1, workbookActualsRevision: 1,
+  })]);
+  expect((await apply()).status).toBe(409);
+
+  const official = await dependencies.official();
+  dependencies.official.mockResolvedValue({ ...official, config: { ...official.config, planVersion: 119, paymentLedgerRevision: 1, actualsRevision: 1 } });
+  dependencies.payments.mockResolvedValue([payment, { ...imported[0][1], deletedAt: "deleted" }]);
+  const second = await (await post({ action: "analyze" })).json();
+  expect(second.review.previous[0]).toMatchObject({ recordedPaid: 800, importedSheetTotal: 1050 });
+  const repeat = await post({ action: "apply", id: second.review.id, confirm: true, impactToken: second.review.impactToken,
+    choices: [lineId, null], paymentItems: [{ index: 0, amount: 250 }] });
+  expect(repeat.status).toBe(409);
+  expect(dependencies.writeDocument.mock.calls.filter(([, record]) => record.source === "sheets-import")).toHaveLength(1);
 });

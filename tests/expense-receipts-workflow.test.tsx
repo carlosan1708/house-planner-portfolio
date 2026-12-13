@@ -338,6 +338,21 @@ describe("imported payment actions inside the budget", () => {
     expect(onPaymentSaved).toHaveBeenCalledWith({ budgetLineId: budgetLine.id, amount: 300 });
   });
 
+  it("adds a receipt to the same payment imported from Google Sheets", async () => {
+    const sheets = { ...imported, id: "sheet-import", source: "sheets-import" as const, documentId: null, documentIds: [], documents: [] };
+    const mock = api({ paymentsModelVersion: 2, budgetLines: [{ ...budgetLine, paid: sheets.amount }], payments: [sheets] });
+    await renderEmbedded({ paymentId: sheets.id, paymentsModelVersion: 2, onPaymentSaved: vi.fn() });
+    expect(mock.writes()).toHaveLength(0);
+    await click("Elegir comprobantes existentes", dialog());
+    await click(receipt.title, dialog());
+    await click("Guardar pago", dialog());
+    expect(mock.writes()).toHaveLength(1);
+    expect(mock.writes()[0][1]?.method).toBe("PATCH");
+    expect(JSON.parse(String(mock.writes()[0][1]?.body))).toMatchObject({ id: sheets.id, documentIds: [receipt.id] });
+    expect(mock.payments()).toHaveLength(1);
+    expect(mock.payments()[0].source).toBe("sheets-import");
+  });
+
   it("confirms deletion and refreshes the parent budget before closing", async () => {
     const mock = setup(), onPaymentClose = vi.fn();
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);

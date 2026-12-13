@@ -32,6 +32,18 @@ describe("manual budget analysis route", () => {
     await expect(post({ action: "apply", id: "review", choices: [], impactToken: "token" })).resolves.toMatchObject({ status: 400 });
     expect(mock.apply).not.toHaveBeenCalled();
     await expect(post({ action: "apply", id: "review", choices: [], impactToken: "token", confirm: true, projectId: "foreign" })).resolves.toMatchObject({ status: 200 });
-    expect(mock.apply).toHaveBeenCalledWith("owned", "owner", "owner@example.test", "review", [], "token");
+    expect(mock.apply).toHaveBeenCalledWith("owned", "owner", "owner@example.test", "review", [], "token", []);
+  });
+
+  it("only imports selected payments with Expenses write access in the same project", async () => {
+    const actor = { projectId: "owned", uid: "owner", email: "owner@example.test" };
+    const request = { action: "apply", id: "review", choices: [], impactToken: "token", confirm: true, paymentItems: [{ index: 0, amount: 250 }] };
+    mock.actor.mockResolvedValueOnce(actor).mockResolvedValueOnce({ ...actor, projectId: "foreign" });
+    await expect(post(request)).resolves.toMatchObject({ status: 403 });
+    expect(mock.apply).not.toHaveBeenCalled();
+    mock.actor.mockResolvedValue(actor);
+    await expect(post(request)).resolves.toMatchObject({ status: 200 });
+    expect(mock.actor).toHaveBeenCalledWith("expenses", ["admin", "editor"]);
+    expect(mock.apply).toHaveBeenCalledWith("owned", "owner", "owner@example.test", "review", [], "token", request.paymentItems);
   });
 });

@@ -5,6 +5,7 @@ import { readJsonResponse } from "@/lib/api-client";
 import { budgetSheetEditPrompt } from "@/lib/budget-sheet-edit-prompt";
 import type { ProjectCurrency } from "@/lib/currency";
 import type { DriveBudgetReview, DriveBudgetReviewFields } from "@/lib/drive-budget";
+import { driveBudgetPaymentDifference } from "@/lib/drive-budget-spending";
 import type { DriveBudgetView } from "@/lib/drive-budget-store";
 import { buildWorkspacePath } from "@/lib/workspace-navigation";
 
@@ -57,6 +58,8 @@ export default function DriveBudgetPanel({ language, currency, projectId, view, 
 }) {
   const [review, setReview] = useState<Review | null>(null);
   const [choices, setChoices] = useState<Array<string | null>>([]);
+  const [selectedPayments, setSelectedPayments] = useState<Record<number, number>>({});
+  const [savedPaymentCount, setSavedPaymentCount] = useState(0);
   const [working, setWorking] = useState("");
   const [message, setMessage] = useState("");
   const [analysisReady, setAnalysisReady] = useState(false);
@@ -88,6 +91,14 @@ export default function DriveBudgetPanel({ language, currency, projectId, view, 
 
   if (!active && (!canAnalyze || !url)) return null;
   const previousById = new Map(review?.previous.map((line) => [line.id, line]));
+  const suggestedPayments = review?.items.flatMap((item) => {
+    const matched = choices[item.index];
+    const previous = matched ? previousById.get(matched) : undefined;
+    const amount = driveBudgetPaymentDifference(item.sourceSpent, previous?.recordedPaid, previous?.importedSheetTotal);
+    return amount > 0 ? [{ index: item.index, name: item.name, amount }] : [];
+  }) ?? [];
+  const paymentItems = suggestedPayments.filter(({ index, amount }) => selectedPayments[index] === amount)
+    .map(({ index, amount }) => ({ index, amount }));
   const selectionCounts = new Map<string, number>();
   for (const choice of choices) if (choice) selectionCounts.set(choice, (selectionCounts.get(choice) ?? 0) + 1);
   const changes = review?.items.flatMap((item) => {
@@ -120,19 +131,21 @@ export default function DriveBudgetPanel({ language, currency, projectId, view, 
 
   async function submit(action: "analyze" | "apply" | "review") {
     if (action === "analyze" && !active && !window.confirm(es ? "¿Activar la edición en Google Sheets y analizar la hoja? El plan publicado seguirá visible hasta que apliqués una propuesta." : "Switch editing to Google Sheets and analyze the spreadsheet? The published plan remains visible until you apply an analysis.")) return;
-    setWorking(action); setMessage(""); setAnalysisReady(false);
+    setWorking(action); setMessage(""); setAnalysisReady(false); setSavedPaymentCount(0);
     try {
       const response = await fetch("/api/budget/analysis", action === "review" ? { cache: "no-store" } : {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(action === "analyze" ? { action } : { action, id: review?.id, impactToken: review?.impactToken, choices, confirm: true }),
+        body: JSON.stringify(action === "analyze" ? { action } : { action, id: review?.id, impactToken: review?.impactToken, choices, confirm: true, ...(paymentItems.length ? { paymentItems } : {}) }),
       });
       const result = await readJsonResponse<{ review?: Review | null; applied?: boolean }>(response);
       if (result.applied) {
-        setReview(null); setChoices([]);
+        setReview(null); setChoices([]); setSelectedPayments({});
+        setSavedPaymentCount(paymentItems.length);
         await onChanged();
       } else {
         const next = result.review || null;
         setReview(next);
+        setSelectedPayments({});
         setChoices(next ? next.items.map((item) => item.previousId) : []);
         setAnalysisReady(action === "analyze" && next !== null);
       }
@@ -149,6 +162,7 @@ export default function DriveBudgetPanel({ language, currency, projectId, view, 
       {active && <p>{view?.analyzedAt ? `${es ? "Último análisis" : "Last analysis"} · ${new Intl.DateTimeFormat(es ? "es-CR" : "en-US", { dateStyle: "medium", timeStyle: "short" }).format(new Date(view.analyzedAt))} · ${es ? "Revisión" : "Revision"} ${view.revision}` : es ? "El proyecto conserva la versión anterior hasta que se aplique el primer análisis." : "The project keeps the previous budget until its first analysis is applied."}</p>}
     </div>
     {message && <p role="alert">{message}</p>}
+    {savedPaymentCount > 0 && <p role="status">{es ? "Los pagos seleccionados se registraron. Podés editar sus detalles y agregar comprobantes en Gastos." : "The selected payments were recorded. Edit their details or add receipts in Expenses."}</p>}
     <div className="budget-actions">
       {url && active && <a className="secondary-button link-button" href={url} target="_blank" rel="noopener noreferrer">{es ? "Abrir en Google Sheets ↗" : "Open in Google Sheets ↗"}</a>}
       {spreadsheetUrl && projectId && <button ref={copyButtonRef} className="secondary-button" type="button" onClick={() => void copyEditPrompt()}>{es ? "Copiar prompt de gasto real" : "Copy actual spending prompt"}</button>}
@@ -186,7 +200,11 @@ export default function DriveBudgetPanel({ language, currency, projectId, view, 
             <BudgetReviewComparison before={previous?.snapshot.fields} after={item.snapshot.fields} es={es} money={money} />
             <label>
               {es ? "Vincular con una partida anterior" : "Link to a previous item"}
-              <select aria-label={`${es ? "Partida anterior de" : "Previous item for"} ${item.name}`} value={choices[item.index] ?? ""} disabled={Boolean(working)} onChange={(event) => { const value = event.target.value; setChoices((current) => current.map((choice, index) => index === item.index ? value || null : choice)); }}>
+              <select aria-label={`${es ? "Partida anterior de" : "Previous item for"} ${item.name}`} value={choices[item.index] ?? ""} disabled={Boolean(working)} onChange={(event) => {
+                const value = event.target.value;
+                setChoices((current) => current.map((choice, index) => index === item.index ? value || null : choice));
+                setSelectedPayments((current) => ({ ...current, [item.index]: 0 }));
+              }}>
                 <option value="">{es ? "Partida nueva" : "New item"}</option>
                 {review.previous.map((line) => <option key={line.id} value={line.id}>{[line.name, line.chapter, line.row && `${es ? "fila" : "row"} ${line.row}`].filter(Boolean).join(" · ")}</option>)}
               </select>
@@ -198,14 +216,26 @@ export default function DriveBudgetPanel({ language, currency, projectId, view, 
             <BudgetReviewComparison before={line.snapshot.fields} es={es} money={money} />
           </li>)}
         </ul>}
+      {suggestedPayments.length > 0 && <fieldset>
+        <legend>{es ? "Pagos de Google Sheets por confirmar" : "Confirm Google Sheets payments"}</legend>
+        <p>{es ? "Seleccioná solo diferencias que correspondan a pagos reales. Se registran sin comprobante y podés completarlos en Gastos." : "Select only differences that are actual payments. They are recorded without a receipt and can be completed in Expenses."}</p>
+        <ul>{suggestedPayments.map(({ index, name, amount }) => <li key={index}>
+          <label>
+            <input type="checkbox" checked={selectedPayments[index] === amount} disabled={Boolean(working)} onChange={(event) =>
+              setSelectedPayments((current) => ({ ...current, [index]: event.target.checked ? amount : 0 }))} />
+            {name} · {money(amount)}
+          </label>
+        </li>)}</ul>
+      </fieldset>}
       {affected.length > 0 && <ul aria-label={es ? "Partidas con vínculos afectadas" : "Affected linked items"}>
         {affected.map((line) => <li key={line.id}>{line.name} · {line.payments} {es ? "pagos" : "payments"} · {line.products} {es ? "productos" : "products"} · {line.purchases} {es ? "compras" : "purchases"}{line.historicalPaid > 0 && ` · ${money(line.historicalPaid)} ${es ? "de pagado histórico" : "historical paid"}`}</li>)}
       </ul>}
       {affected.length > 0 && <p>{es ? "Los pagos y productos de las partidas retiradas quedan disponibles en Gastos e Inventario." : "Payments and products from removed items remain available in Expenses and Inventory."}</p>}
       {legacyBlocked && <p role="alert">{es ? "Para conservar los importes históricos de Excel, vinculá esas partidas a una fila de la propuesta." : "To preserve historical Excel amounts, link those previous items to a proposed row."}</p>}
       {duplicate && <p role="alert">{es ? "Seleccioná cada partida anterior una sola vez." : "Select each previous item only once."}</p>}
+      {paymentItems.length > 100 && <p role="alert">{es ? "Seleccioná hasta 100 pagos por análisis." : "Select up to 100 payments per analysis."}</p>}
       <div className="budget-actions">
-        <button className="primary-button" type="button" disabled={Boolean(working) || legacyBlocked || duplicate} onClick={() => void submit("apply")}>{es ? "Confirmar y aplicar presupuesto" : "Confirm and apply budget"}</button>
+        <button className="primary-button" type="button" disabled={Boolean(working) || legacyBlocked || duplicate || paymentItems.length > 100} onClick={() => void submit("apply")}>{es ? "Confirmar y aplicar presupuesto" : "Confirm and apply budget"}</button>
         <button className="secondary-button" type="button" disabled={Boolean(working)} onClick={() => void submit("review")}>{es ? "Recargar propuesta" : "Reload review"}</button>
       </div>
     </section>}
