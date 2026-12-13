@@ -82,7 +82,7 @@ describe("public link account boundaries", () => {
     let answer = "";
     for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) answer += chunk.value;
     expect(answer).toContain("Answer");
-    expect(mock.chat).toHaveBeenCalledWith(mock.actor, { conversationId: undefined, message: "Help me", language: "es" }, expect.any(Function));
+    expect(mock.chat).toHaveBeenCalledWith(mock.actor, { conversationId: undefined, message: "Help me", language: "es", onConversation: expect.any(Function), onUserMessage: expect.any(Function) }, expect.any(Function));
     expect((await conversations(request("assistant/conversations", "GET"))).status).toBe(200);
     expect(mock.list).toHaveBeenCalledWith(mock.actor);
     expect((await conversations(request("assistant/conversations?id=conversation", "GET"))).status).toBe(200);

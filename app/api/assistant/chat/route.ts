@@ -29,7 +29,14 @@ export async function POST(request: Request) {
         controller.enqueue(event("conversation", { id }));
       };
       controller.enqueue(event("status", { state: "thinking" }));
-      void runAssistantTurn(actor, { conversationId: body.conversationId, message: body.message!, language: body.language, ...(body.selection ? { selection: body.selection } : {}), ...(attachment instanceof File ? { file: attachment, onConversation: emitConversation } : {}) }, (state) => {
+      void runAssistantTurn(actor, {
+        conversationId: body.conversationId, message: body.message!, language: body.language,
+        ...(body.selection ? { selection: body.selection } : {}), ...(attachment instanceof File ? { file: attachment } : {}),
+        onConversation: emitConversation,
+        onUserMessage: (id) => {
+          if (!canceled && !request.signal.aborted) controller.enqueue(event("user_message", { id }));
+        },
+      }, (state) => {
         if (!canceled && !request.signal.aborted) controller.enqueue(event("status", { state }));
       }).then((result) => {
         if (canceled || request.signal.aborted) return;
