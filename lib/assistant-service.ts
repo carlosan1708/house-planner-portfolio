@@ -183,7 +183,7 @@ async function executeTool(actor: MemberRecord, conversationId: string, call: Fu
 
 export async function runAssistantTurn(
   actor: MemberRecord,
-  input: { conversationId?: string; message: string; language?: AssistantLanguage; file?: File; resume?: Run; resumeResponse?: string; selection?: string; onConversation?: (id: string) => void },
+  input: { conversationId?: string; message: string; language?: AssistantLanguage; file?: File; resume?: Run; resumeResponse?: string; selection?: string; onConversation?: (id: string) => void; onUserMessage?: (id: string) => void },
   onStage?: (stage: AssistantStage) => void,
 ) {
   const manualQa = manualAppAgentEnabled(actor);
@@ -192,7 +192,7 @@ export async function runAssistantTurn(
   if (!message || message.length > 8000) throw new Error("invalid_message");
   const language = detectAssistantLanguage(message, input.language === "es" ? "es" : "en");
   const conversationRef = await conversationFor(actor, input.conversationId, message, language);
-  if (input.file) input.onConversation?.(conversationRef.id);
+  input.onConversation?.(conversationRef.id);
   const allowAppTools = Boolean(actor.projectMembershipVerified && !actor.anonymousLink);
   const allowImages = planMember(actor) && imageFeatureEnabled();
   let existing = allowAppTools && (expenseEditor(actor) || allowImages) ? await readRun(conversationRef) : null;
@@ -229,6 +229,7 @@ export async function runAssistantTurn(
     await saveMessage(conversationRef, { role: "user", text: input.resumeResponse, language, requiresExpenses: true, requiresInventory: false, documentDependencies: input.resume.sources }, actor);
   }
   const userMessageId = input.resume ? null : await saveMessage(conversationRef, { role: "user", text: upload ? `${message} [${upload.name}]` : message, language }, actor);
+  if (userMessageId) input.onUserMessage?.(userMessageId);
   const continuation = input.resume ? JSON.stringify({ originalRequest: input.resume.goal, completedActions: input.resume.completed, userAnswer: input.resume.answer }) : null;
   const currentContext = [upload ? `Attached file: ${JSON.stringify(upload)}` : "",
     input.resume?.uploads.length ? `Available uploaded file IDs: ${input.resume.uploads.join(", ")}` : "",
@@ -380,7 +381,7 @@ export async function runAssistantTurn(
     return Array.isArray(stored) ? (stored as AgentOutcome[]).map((action) => `${action.tool}:${action.id}`) : [];
   }));
   const actions = (runView(run)?.completed || []).filter((action) => !shownActions.has(`${action.tool}:${action.id}`));
-  const assistantMessageId = await saveMessage(conversationRef, { role: "assistant", text, language, citations: [...citations.values()], documentDependencies: [...dependencies.values()], proposal, ...(view ? { view } : {}), ...(actions.length ? { actions } : {}), requiresInventory, ...(requiresExpenses ? { requiresExpenses: true } : {}), ...(requiresBudget ? { requiresBudget: true } : {}) }, actor);
+  const assistantMessageId = await saveMessage(conversationRef, { role: "assistant", text, language, ...(userMessageId ? { replyTo: userMessageId } : {}), citations: [...citations.values()], documentDependencies: [...dependencies.values()], proposal, ...(view ? { view } : {}), ...(actions.length ? { actions } : {}), requiresInventory, ...(requiresExpenses ? { requiresExpenses: true } : {}), ...(requiresBudget ? { requiresBudget: true } : {}) }, actor);
   await completedUsageAction(actor, "assistant.message", "overview", assistantMessageId);
   const state = run || existing;
   return { conversationId: conversationRef.id, userMessageId, assistantMessageId, language, text, citations: [...citations.values()], proposal, actions, ...(allowAppTools ? { run: state?.image ? await visibleImageRun(actor, state) : runView(await visibleRun(actor, state)), view } : {}) };
@@ -411,6 +412,7 @@ export async function getAssistantConversation(actor: MemberRecord, id: string) 
       const data = document.data();
       const image = data.assistantImage as StoredAssistantImage | undefined;
       return { id: document.id, role: data.role, text: String(data.text || ""), createdAt: iso(data.createdAt), citations: data.citations || [], proposal: data.proposal || null,
+        ...(typeof data.replyTo === "string" ? { replyTo: data.replyTo } : {}),
         ...(data.view ? { view: data.view } : {}), ...(data.actions ? { actions: data.actions } : {}),
         ...(image ? { image: { name: image.name, pages: image.pages, references: image.references, model: image.model,
           href: `/api/assistant/images?projectId=${encodeURIComponent(actor.projectId)}&conversationId=${ref.id}&id=${document.id}`,

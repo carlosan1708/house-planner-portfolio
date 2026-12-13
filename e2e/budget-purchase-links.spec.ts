@@ -402,7 +402,7 @@ test("manually reviews a Google budget analysis and opens three independent subr
     hash, fields: { name: entry.item, objective: entry.objective, quote: entry.quote, outsideObjective: entry.outsideObjective ?? false,
       chapter: entry.chapter, type: entry.type, subcategory: entry.subcategory, supplier: entry.supplier, status: entry.status },
   });
-  const before = { id: line.id, name: line.item, payments: 2, products: 1, purchases: 1, historicalPaid: 0, snapshot: snapshot(line, "previous") };
+  const before = { id: line.id, name: line.item, payments: 2, products: 1, purchases: 1, historicalPaid: 0, recordedPaid: 12500, snapshot: snapshot(line, "previous") };
   const unchanged = { id: other.id, name: other.item, payments: 0, products: 0, purchases: 0, historicalPaid: 0, snapshot: snapshot(other, "same") };
   const updated = { ...line, item: "Porcelanato de baño", outsideObjective: true };
   const view = { fileUrl: "https://docs.google.com/spreadsheets/d/synthetic-budget/edit", analyzedAt: stamp, revision: "7", items: { [line.id]: { summary: "Porcelanato exterior", sources: [source], objective: null, quote: 50000 } } };
@@ -426,7 +426,7 @@ test("manually reviews a Google budget analysis and opens three independent subr
     }
     await pendingAnalysis;
     return route.fulfill({ json: { review: { id: `review-${driveRevision}`, analyzedAt: stamp, impactToken: "impact", items: [
-      { index: 0, name: updated.item, primary: source, previousId: null, snapshot: snapshot(updated, "changed") },
+      { index: 0, name: updated.item, primary: source, previousId: null, sourceSpent: 15000, snapshot: snapshot(updated, "changed") },
       { index: 1, name: other.item, primary: { ...source, range: "B45:E45" }, previousId: other.id, snapshot: unchanged.snapshot },
     ], previous: [before, unchanged] } } });
   });
@@ -479,13 +479,17 @@ test("manually reviews a Google budget analysis and opens three independent subr
   const match = page.getByRole("combobox", { name: `Partida anterior de ${updated.item}` });
   await expect(match).toHaveValue("");
   await match.selectOption(line.id);
+  const importPayment = review.getByRole("checkbox", { name: `${updated.item} · ${new Intl.NumberFormat("es-CR", { style: "currency", currency: "CRC", maximumFractionDigits: 2 }).format(2500)}`, exact: true });
+  await expect(importPayment).not.toBeChecked();
+  await importPayment.check();
   await page.getByRole("button", { name: "Confirmar y aplicar presupuesto" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Los pagos seleccionados se registraron" })).toBeVisible();
   await expect(card.getByRole("heading", { name: updated.item })).toBeVisible();
   await expect(card.getByRole("button", { name: /Abono de porcelanato/ })).toBeVisible();
   await expect(card.getByText("Porcelanato mate", { exact: false })).toBeVisible();
   expect(actions).toEqual([
     { action: "analyze" }, { action: "apply", id: "review-8", impactToken: "impact", choices: [line.id, other.id], confirm: true },
-    { action: "analyze" }, { action: "apply", id: "review-9", impactToken: "impact", choices: [line.id, other.id], confirm: true },
+    { action: "analyze" }, { action: "apply", id: "review-9", impactToken: "impact", choices: [line.id, other.id], confirm: true, paymentItems: [{ index: 0, amount: 2500 }] },
   ]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

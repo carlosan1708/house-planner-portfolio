@@ -133,7 +133,7 @@ function addUnifiedPaymentWorkbookProjection(workbook: ExcelJS.Workbook, payment
   for (const payment of reported) {
     const line = original.find((item) => item.id === payment.budgetLineId);
     ledger.addRow([payment.id, label(payment.paymentDate), label(payment.payee), label(payment.purchaseTitle) || label(payment.sourceLabel) || line?.item || "Pago sin partida", money(payment.amount),
-      payment.source === "excel-import" ? "Excel" : "Pago registrado", label(payment.budgetLineId), label(payment.purchaseId), payment.paymentKind === "settlement" ? payment.purchaseId ? "Pago de saldo" : "Pago total" : "Abono",
+      payment.source === "excel-import" ? "Excel" : payment.source === "sheets-import" ? "Google Sheets" : "Pago registrado", label(payment.budgetLineId), label(payment.purchaseId), payment.paymentKind === "settlement" ? payment.purchaseId ? "Pago de saldo" : "Pago total" : "Abono",
       expensePaymentDocumentIds(payment).join(", "), label(payment.reference), label(payment.notes)]);
   }
   for (const sheet of [summary, ledger]) {

@@ -224,6 +224,26 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     const assistantId = `${localPrefix}-assistant-${sequence + 1}`;
     setMessages((current) => [...current, userMessage, { id: assistantId, role: "assistant", text: "", createdAt: "", citations: [], proposal: null }]);
     setBusy(true);
+    const signal = requests.current?.signal;
+    let sentConversationId = conversationId;
+    let sentMessageId: string | undefined;
+    let receivedAnswer = false;
+    const recoverAnswer = async () => {
+      if (!sentConversationId || !sentMessageId || signal?.aborted) return false;
+      try {
+        const response = await fetch(`${historyUrl}${projectId ? "&" : "?"}id=${encodeURIComponent(sentConversationId)}`, { cache: "no-store", signal });
+        if (!response.ok) return false;
+        const { conversation } = await response.json() as { conversation: { id: string; messages: AssistantMessage[]; run?: AgentRunView | null } };
+        if (signal?.aborted || conversation.id !== sentConversationId) return false;
+        if (!conversation.messages.some((message) => message.role === "assistant" && message.replyTo === sentMessageId && message.text)) return false;
+        setMessages(conversation.messages);
+        setRun(conversation.run ?? null);
+        setAttachment(null);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     try {
       if (mode === "demo") {
         const answer = preparedDemoAnswer(text, language, canBudget, canNotes);
@@ -248,28 +268,38 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
         headers = { "Content-Type": "application/json" };
         payload = JSON.stringify({ projectId, conversationId, message: text, language, selection });
       }
-      const response = await fetch("/api/assistant/chat", { method: "POST", signal: requests.current?.signal, headers, body: payload });
+      const response = await fetch("/api/assistant/chat", { method: "POST", signal, headers, body: payload });
       if (!response.ok || !response.body) throw new Error("assistant");
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let complete = false;
       streamState.current = { text: "", citations: [], proposal: null, view: null, actions: [] };
       while (true) {
         const { value, done } = await reader.read();
         buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-        const blocks = buffer.split("\n\n");
+        const blocks = buffer.split(/\r?\n\r?\n/);
         buffer = blocks.pop() || "";
         for (const block of blocks) {
-          const eventName = block.match(/^event: (.+)$/m)?.[1];
-          const dataLine = block.match(/^data: (.+)$/m)?.[1];
+          const lines = block.split(/\r?\n/);
+          const eventName = lines.find((line) => line.startsWith("event:"))?.slice(6).trim();
+          const dataLine = lines.filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
           if (!eventName || !dataLine) continue;
           const data = JSON.parse(dataLine) as Record<string, unknown>;
           if (eventName === "status") {
             if (typeof data.state === "string" && Object.hasOwn(stageLabels, data.state)) setStage(data.state as AssistantStage);
             continue;
           }
-          if (eventName === "conversation" && typeof data.id === "string") setConversationId(data.id);
-          if (eventName === "text_delta") streamState.current = { ...streamState.current, text: streamState.current.text + String(data.delta || "") };
+          if (eventName === "conversation" && typeof data.id === "string") {
+            sentConversationId = data.id;
+            setConversationId(data.id);
+          }
+          if (eventName === "user_message" && typeof data.id === "string") sentMessageId = data.id;
+          if (eventName === "text_delta") {
+            streamState.current = { ...streamState.current, text: streamState.current.text + String(data.delta || "") };
+            receivedAnswer = Boolean(streamState.current.text);
+          }
+          if (eventName === "done") complete = true;
           if (eventName === "citation") streamState.current = { ...streamState.current, citations: [...streamState.current.citations.filter((item) => item.id !== data.id), data as AssistantCitation] };
           if (eventName === "run") setRun(data.run as AgentRunView | null);
           if (eventName === "actions" && Array.isArray(data.actions)) streamState.current = { ...streamState.current, actions: data.actions as AgentOutcome[] };
@@ -281,11 +311,17 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
         }
         if (done) break;
       }
-      if (!streamState.current.text) throw new Error("empty");
+      if (!receivedAnswer) throw new Error("empty");
+      if (!complete && await recoverAnswer()) return;
       setAttachment(null);
-      applyView(streamState.current.view);
+      if (complete || !sentMessageId) applyView(streamState.current.view);
       void fetch(historyUrl, { signal: requests.current?.signal }).then((res) => res.json()).then((data: { conversations?: Conversation[] }) => data.conversations && setConversations(data.conversations)).catch(() => undefined);
     } catch (cause) {
+      if (signal?.aborted || await recoverAnswer()) return;
+      if (receivedAnswer) {
+        setAttachment(null);
+        return;
+      }
       setMessages((current) => current.filter((message) => message.id !== assistantId));
       setError(cause instanceof Error && cause.message === "gemini_not_configured"
         ? tr(language, "The assistant has not been configured by the administrator.", "El administrador aún no ha configurado el asistente.")

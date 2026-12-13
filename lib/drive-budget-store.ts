@@ -10,8 +10,9 @@ import { connectedGoogle, readStableGoogleWorkbook, serviceGoogle, XLSX_MIME } f
 import { listInventoryReceiptRecords } from "./inventory-store";
 import { inferInventoryBudgetLine, receiptBudgetLinks } from "./inventory-budget";
 import { generateForTask } from "./model-router";
-import { addPaymentWorkbookProjection } from "./payment-workbook";
-import { BUDGET_LINES, CONFIG, PURCHASES, WORKBOOK_VERSIONS, projectConfigDoc, projectScopedId, projectStoragePrefix } from "./project";
+import { addPaymentWorkbookProjection, type WorkbookPayment } from "./payment-workbook";
+import { driveBudgetPaymentDifference } from "./drive-budget-spending";
+import { BUDGET_LINES, CONFIG, EXPENSE_PAYMENTS, PURCHASES, WORKBOOK_VERSIONS, projectConfigDoc, projectScopedId, projectStoragePrefix } from "./project";
 import { validateProjectCurrency } from "./project-currency";
 import { loadWorkbook, readBudgetLines, writeWorkbook } from "./workbook";
 import { getWorkbookPayments, loadOfficialWorkbook } from "./workbook-store";
@@ -71,6 +72,18 @@ async function context(projectId: string, candidate: Candidate) {
   const before = readBudgetLines(official.workbook);
   const matches = proposeDriveBudgetMatches(candidate.items, before);
   const active = payments.filter((payment) => !payment.deletedAt);
+  const unified = official.config.paymentsModelVersion === 2;
+  const recordedPaid = new Map(unified ? applyExpensePaymentsToBudget(before, active, {
+    paymentsModelVersion: 2, currency: official.config.currency,
+  }).map((line) => [line.id, line.paid]) : []);
+  const importedSheetTotals = new Map<string, number>();
+  for (const payment of payments) {
+    const id = payment.sourceSheetBudgetLineId;
+    const total = payment.sourceSheetTotal;
+    if (payment.source !== "sheets-import" || payment.sourceSheetFileId !== candidate.fileId
+      || typeof id !== "string" || typeof total !== "number" || !Number.isFinite(total)) continue;
+    importedSheetTotals.set(id, Math.max(importedSheetTotals.get(id) ?? 0, total));
+  }
   const purchasesData = purchases.docs.map((doc) => doc.data()).filter((purchase) => !purchase.deletedAt);
   const productLinks = inventory.flatMap(({ data, inventory: receipt }) => {
     const links = receiptBudgetLinks(data);
@@ -80,13 +93,15 @@ async function context(projectId: string, candidate: Candidate) {
     id: candidate.id, analyzedAt: candidate.analyzedAt,
     items: candidate.items.map((item, index) => ({
       index, name: item.name, primary: item.sources[0], previousId: matches[index], outsideObjective: item.outsideObjective,
-      objective: item.objective, quote: item.quote, snapshot: driveBudgetReviewSnapshot(item),
+      objective: item.objective, quote: item.quote,
+      ...(unified && item.sourceSpent !== undefined ? { sourceSpent: item.sourceSpent } : {}), snapshot: driveBudgetReviewSnapshot(item),
     })),
     previous: before.map((line) => ({ id: line.id, name: line.item, chapter: line.chapter, row: line.row,
       payments: active.filter((payment) => payment.budgetLineId === line.id).length,
       products: productLinks.filter((id) => id === line.id).length,
       purchases: purchasesData.filter((purchase) => purchase.budgetLineId === line.id).length,
-      historicalPaid: official.config.paymentsModelVersion === 1 ? line.paid : 0,
+      historicalPaid: unified ? 0 : line.paid,
+      ...(unified ? { recordedPaid: recordedPaid.get(line.id) ?? 0, importedSheetTotal: importedSheetTotals.get(line.id) ?? 0 } : {}),
       snapshot: driveBudgetReviewSnapshot({ ...line, name: line.item }),
     })),
   };
@@ -166,7 +181,7 @@ export async function analyzeDriveBudget(projectId: string, signal: AbortSignal)
   }
 }
 
-export async function applyDriveBudget(projectId: string, uid: string, email: string, id: string, choices: unknown, token: unknown) {
+export async function applyDriveBudget(projectId: string, uid: string, email: string, id: string, choices: unknown, token: unknown, paymentItems: unknown = []) {
   if (!projectBucket) throw new Error("El almacenamiento no está disponible.");
   const candidate = await readCandidate(projectId, id);
   if (!candidate.sourceHash) throw new Error("Volvé a analizar la hoja para verificar el contenido antes de aplicar.");
@@ -191,11 +206,41 @@ export async function applyDriveBudget(projectId: string, uid: string, email: st
     const lineId = existing || randomUUID();
     return { ...item, id: lineId, paid: existing && config.paymentsModelVersion === 1 ? old.get(existing)?.paid || 0 : 0 };
   });
+  if (!Array.isArray(paymentItems) || paymentItems.length > 100 || (config.paymentsModelVersion !== 2 && paymentItems.length)) {
+    throw new Error("La selección de pagos de Sheets no es válida.");
+  }
+  const previous = new Map(review.previous.map((line) => [line.id, line]));
+  const imported: WorkbookPayment[] = [];
+  const importedIndices = new Set<number>();
+  for (const selection of paymentItems) {
+    const index = selection?.index;
+    if (!Number.isInteger(index) || index < 0 || index >= items.length || importedIndices.has(index)) {
+      throw new Error("Seleccioná cada partida para importar una sola vez.");
+    }
+    const item = items[index];
+    const prior = previous.get(item.id);
+    const amount = driveBudgetPaymentDifference(item.sourceSpent, prior?.recordedPaid, prior?.importedSheetTotal);
+    if (amount <= 0 || selection.amount !== amount) throw new Error("El importe pendiente cambió. Recargá la propuesta antes de registrar el pago.");
+    importedIndices.add(index);
+    const paymentId = createHash("sha256").update(JSON.stringify(["sheets-import", projectId, candidate.fileId, item.id, item.sourceSpent])).digest("hex");
+    imported.push({
+      id: paymentId, projectId, currency: config.currency, budgetLineId: item.id, budgetLineLabel: item.name,
+      amount, source: "sheets-import", sourceLabel: "Pago de Google Sheets sin detalle",
+      sourceSheetFileId: candidate.fileId, sourceSheetBudgetLineId: item.id, sourceSheetTotal: item.sourceSpent,
+      sourceSheetVersion: candidate.version, accountingMode: "ledger", paymentKind: "partial",
+      purchaseId: null, purchaseTitle: "", documentIds: [], documents: [], documentId: null, documentTitle: "", documentType: null,
+      paymentDate: "", payee: "", reference: "", notes: "", deletedAt: null,
+      createdBy: email, createdByUid: uid, updatedBy: email, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+    });
+  }
+  const projectedPayments = [...payments, ...imported];
+  const bump = imported.length > 0 ? 1 : 0;
+  const paymentLedgerRevision = config.paymentLedgerRevision + bump;
+  const actualsRevision = config.actualsRevision + bump;
   const workbook = projectDriveBudgetWorkbook(items, config.currency);
-  if (config.paymentsModelVersion === 2) addPaymentWorkbookProjection(workbook, payments, { currency: config.currency, paymentsModelVersion: 2, paymentLedgerRevision: config.paymentLedgerRevision, includePaymentDetails: false });
+  if (config.paymentsModelVersion === 2) addPaymentWorkbookProjection(workbook, projectedPayments, { currency: config.currency, paymentsModelVersion: 2, paymentLedgerRevision, includePaymentDetails: false });
   const lines = readBudgetLines(workbook);
   const renamed = new Set(lines.filter(({ id, item }) => retained.has(id) && old.get(id)?.item !== item).map(({ id }) => id));
-  applyExpensePaymentsToBudget(lines, payments, { currency: config.currency, paymentsModelVersion: config.paymentsModelVersion });
   const analysis: DriveBudgetAnalysis = { fileId: candidate.fileId, version: candidate.version, analyzedAt: candidate.analyzedAt, items: Object.fromEntries(items.map((item, index) => [item.id, candidate.items[index]])) };
   const storedId = randomUUID();
   const nextKey = `${path(projectId, storedId)}.xlsx`;
@@ -234,11 +279,13 @@ export async function applyDriveBudget(projectId: string, uid: string, email: st
       }
     }
     const nextVersion = config.planVersion + 1;
-    for (const line of lines) tx.set(firestore.collection(BUDGET_LINES).doc(projectScopedId(projectId, line.id)), { projectId, ...line, planVersion: nextVersion, actualsRevision: config.actualsRevision, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-    tx.set(firestore.collection(WORKBOOK_VERSIONS).doc(storedId), { projectId, kind: "google-analysis", objectKey: nextKey, planVersion: nextVersion, actualsRevision: config.actualsRevision, createdBy: email, createdByUid: uid, createdAt: FieldValue.serverTimestamp() });
+    for (const { id: paymentId, ...record } of imported) tx.create(firestore.collection(EXPENSE_PAYMENTS).doc(paymentId), record);
+    for (const line of lines) tx.set(firestore.collection(BUDGET_LINES).doc(projectScopedId(projectId, line.id)), { projectId, ...line, planVersion: nextVersion, actualsRevision, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.set(firestore.collection(WORKBOOK_VERSIONS).doc(storedId), { projectId, kind: "google-analysis", objectKey: nextKey, planVersion: nextVersion, actualsRevision, createdBy: email, createdByUid: uid, createdAt: FieldValue.serverTimestamp() });
     tx.set(ref, { workbookObjectKey: nextKey, workbookPlanVersion: nextVersion, workbookUpdatedBy: email, workbookUpdatedAt: FieldValue.serverTimestamp(), currencyEditable: false,
       driveBudgetApplied: { id: storedId, fileId: candidate.fileId, version: candidate.version, analyzedAt: candidate.analyzedAt },
-      ...(config.paymentsModelVersion === 2 ? { paymentProjectedLedgerRevision: config.paymentLedgerRevision, paymentProjectionPending: false } : {}),
+      ...(bump ? { workbookActualsRevision: actualsRevision, paymentLedgerRevision } : {}),
+      ...(config.paymentsModelVersion === 2 ? { paymentProjectedLedgerRevision: paymentLedgerRevision, paymentProjectionPending: false } : {}),
     }, { merge: true });
     tx.set(linkRef, { pendingDriveAnalysis: null, pendingDriveAnalysisUntil: 0 }, { merge: true });
   });

@@ -83,6 +83,39 @@ test("shows live assistant steps before the answer arrives", async ({ page }) =>
   }
 });
 
+test("recovers the saved invoice answer when the chat stream ends before delivery", async ({ page }) => {
+  const prompt = "¿Hay un comprobante por ₡40.000?";
+  const text = "Encontré un comprobante por ₡40.000.";
+  let modelRequests = 0;
+  let historyReads = 0;
+  await page.route("**/api/assistant/conversations**", (route) => {
+    const requested = new URL(route.request().url()).searchParams.get("id");
+    if (requested !== "saved-invoice") return route.fulfill({ json: { conversations: [] } });
+    historyReads++;
+    return route.fulfill({ json: { conversation: { id: requested, run: null, messages: [
+      { role: "user", id: "saved-request", text: prompt },
+      { role: "user", id: "another-request", text: "Otra consulta" },
+      { role: "assistant", id: "saved-answer", replyTo: "saved-request", text, citations: [{ id: "invoice", kind: "document", label: "Factura de prueba.pdf", href: "/api/files?id=invoice&project=alpha" }] },
+    ] } } });
+  });
+  await page.route("**/api/assistant/chat", (route) => {
+    modelRequests++;
+    return route.fulfill({ contentType: "text/event-stream", body:
+      sse("conversation", { id: "saved-invoice" }) + sse("user_message", { id: "saved-request" }) + sse("status", { state: "verifying" }),
+    });
+  });
+  await page.goto(url);
+  await page.getByRole("button", { name: "Abrir asistente del proyecto" }).click();
+  await page.getByRole("textbox").fill(prompt);
+  await page.getByRole("button", { name: "Enviar mensaje" }).click();
+  await expect(page.getByText(text)).toBeVisible();
+  await page.getByText(/Fuentes/).click();
+  await expect(page.getByText("Factura de prueba.pdf", { exact: true })).toBeVisible();
+  await expect(page.getByText("El asistente no pudo completar la solicitud. Inténtalo de nuevo.")).toHaveCount(0);
+  expect(modelRequests).toBe(1);
+  expect(historyReads).toBe(1);
+});
+
 test("resumes the selected plan, retries explicitly and saves the private visualization", async ({ page }) => {
   const thread = "image-thread";
   const href = "/api/assistant/images?projectId=alpha&conversationId=image-thread&id=render";
