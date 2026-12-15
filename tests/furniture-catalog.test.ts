@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { addFurnitureItems } from "@/app/components/furniture-catalog";
 import { furnitureFootprint, type FurnitureItem, type FurnitureKind } from "@/lib/furniture-layout";
 
-const kinds: FurnitureKind[] = ["sofa", "coffee-table", "rug", "dining-table", "chair", "kitchen-counter", "fridge", "bed", "nightstand", "wardrobe", "desk", "vanity", "shower", "toilet", "washer", "console", "plant", "bench"];
+const kinds: FurnitureKind[] = ["sofa", "coffee-table", "rug", "dining-table", "chair", "kitchen-counter", "fridge", "bed", "nightstand", "wardrobe", "desk", "desk-return", "vanity", "shower", "toilet", "washer", "bathtub", "console", "plant", "bench"];
 const piece = (kind: FurnitureKind, changes: Partial<FurnitureItem> = {}): FurnitureItem => ({
   id: `test-${kind}`, roomId: "test-room", kind, position: [0, 0], rotation: 0,
   width: 2.3, depth: 1.4, height: 1.9, label: { en: kind, es: kind }, ...changes,
@@ -21,7 +21,10 @@ describe("furniture catalog placement geometry", () => {
     expect(bounds.max.z).toBeLessThanOrEqual(item.depth / 2 + epsilon);
     expect(bounds.min.y).toBeGreaterThanOrEqual(-epsilon);
     expect(bounds.max.y).toBeLessThanOrEqual(item.height + epsilon);
-    expect(bounds.max.y).toBeGreaterThan(0);
+    expect(bounds.min.y).toBeCloseTo(0, 5);
+    expect(bounds.max.y).toBeCloseTo(item.height, 5);
+    expect(bounds.max.x - bounds.min.x).toBeCloseTo(item.width, 5);
+    expect(bounds.max.z - bounds.min.z).toBeCloseTo(item.depth, 5);
     expect(scene.children).toContain(furniture);
     const meshes: THREE.Mesh[] = [];
     furniture.traverse(object => { if (object instanceof THREE.Mesh) meshes.push(object); });

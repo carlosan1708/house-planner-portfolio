@@ -1,3 +1,5 @@
+import { footprintInRoom, footprintsOverlap, furnitureFootprint, furnitureKinds, wallFootprint, type FurnitureItem } from "./furniture-geometry";
+
 /** Shared, JSON-only distribution contract. Coordinates are metres: x across, y front to back. */
 export type Point = [number, number];
 export type SourceReference = { documentId: string; page: number; sheet: string };
@@ -22,7 +24,12 @@ export type BuildingFace = { id: string; kind: "roof" | "wall" | "glazing"; vert
 export type EnvelopeVariant = { id: string; label: { en: string; es: string }; source: SourceReference; notes: string; faces: BuildingFace[] };
 export type BuildingEnvelope = { source: SourceReference; status: Evidence; notes: string; faces: BuildingFace[]; roofUnderside?: BuildingFace[]; variants?: EnvelopeVariant[]; levels: (Measurement & { label: { en: string; es: string } })[] };
 export type AreaSchedule = { source: SourceReference; entries: { label: string; roomIds: string[]; area: number }[]; statedTotal: number; notes: string };
-export type HouseModel = { schemaVersion: 1; name: string; revision: number; sourceDocumentIds: string[]; rooms: Room[]; walls: Wall[]; openings: Opening[]; fixtures: Fixture[]; surfaces?: DistributionSurface[]; envelope?: BuildingEnvelope; areaSchedule?: AreaSchedule; notes: string };
+/** A cropped PNG of a permitted source page. Origin is pixel (x, y) at plan (0, 0). */
+export type PlanOverlay = {
+  source: SourceReference; png: string; width: number; height: number; origin: Point; pixelsPerMetre: number;
+  clearances: { roomId: string; start: Point; end: Point }[];
+};
+export type HouseModel = { schemaVersion: 1; name: string; revision: number; sourceDocumentIds: string[]; rooms: Room[]; walls: Wall[]; openings: Opening[]; fixtures: Fixture[]; furniture?: FurnitureItem[]; planOverlay?: PlanOverlay; surfaces?: DistributionSurface[]; envelope?: BuildingEnvelope; areaSchedule?: AreaSchedule; notes: string };
 export type RoomCorrection = Partial<Pick<Room, "name" | "height" | "finishes" | "notes" | "coverage">>;
 export type FixtureCorrection = Partial<Pick<Fixture, "type" | "circuit" | "specifications" | "position" | "height" | "status" | "roomId">> & { removed?: boolean };
 export type DistributionRecord = { model: HouseModel; roomCorrections: Record<string, RoomCorrection>; fixtureCorrections: Record<string, FixtureCorrection>; revision: number; updatedAt: string };
@@ -112,6 +119,54 @@ function envelopeFaces(value: unknown): BuildingFace[] {
   return faces;
 }
 
+function parseFurniture(value: unknown, model: HouseModel) {
+  const walls = model.walls.map(wallFootprint);
+  const solids: Point[][] = [];
+  const ids = new Set<string>();
+  return array(value, 250, raw => {
+    const f = object(raw), label = object(f.label);
+    const kind = furnitureKinds.find(k => k === f.kind) ?? fail("Invalid furniture kind");
+    const room = model.rooms.find(r => r.id === f.roomId) ?? fail("Unknown furniture room");
+    if (f.counterFeature !== undefined && (kind !== "kitchen-counter" ||
+      (f.counterFeature !== "sink" && f.counterFeature !== "cooktop"))) fail("Invalid counter feature");
+    const item: FurnitureItem = {
+      id: id(f.id), roomId: room.id, kind, position: point(f.position),
+      rotation: number(f.rotation, -2 * Math.PI, 2 * Math.PI),
+      width: number(f.width, .01, 20), depth: number(f.depth, .01, 20), height: number(f.height, .005, 10),
+      label: { en: string(label.en, 160), es: string(label.es, 160) },
+      ...(f.counterFeature === "sink" || f.counterFeature === "cooktop" ? { counterFeature: f.counterFeature } : {}),
+    };
+    if (ids.has(item.id)) fail("Duplicate furniture identifier");
+    ids.add(item.id);
+    const footprint = furnitureFootprint(item);
+    if (!footprintInRoom(footprint, room) || walls.some(w => footprintsOverlap(footprint, w)) ||
+      (room.height.value !== null && item.height > room.height.value)) fail("Furniture exceeds room bounds: " + item.id);
+    if (kind !== "rug") {
+      if (solids.some(p => footprintsOverlap(footprint, p))) fail("Overlapping furniture: " + item.id);
+      solids.push(footprint);
+    }
+    return item;
+  });
+}
+
+function parsePlanOverlay(value: unknown, model: HouseModel): PlanOverlay {
+  const v = object(value), png = string(v.png, 500_000);
+  if (!model.furniture?.length || !png.startsWith("iVBORw0KGgo") || png.length < 60 ||
+    png.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(png)) fail("Invalid plan PNG");
+  const header = atob(png.slice(0, 32));
+  const view = new DataView(Uint8Array.from(header, c => c.charCodeAt(0)).buffer);
+  const width = number(view.getUint32(16), 1, 4096), height = number(view.getUint32(20), 1, 4096);
+  if (header.slice(12,16) !== "IHDR" || view.getUint32(8) !== 13) fail("Invalid PNG header");
+  if (!Array.isArray(v.origin) || v.origin.length !== 2) return fail("Missing plan origin");
+  const origin: Point = [number(v.origin[0], -8192, 8192), number(v.origin[1], -8192, 8192)];
+  const clearances = array(v.clearances ?? [], 100, raw => {
+    const c = object(raw), roomId = id(c.roomId);
+    if (!model.rooms.some(room => room.id === roomId)) fail("Unknown clearance room");
+    return { roomId, start: point(c.start), end: point(c.end) };
+  });
+  return { source: source(v.source), png, width, height, origin, pixelsPerMetre: number(v.pixelsPerMetre, 1, 4096), clearances };
+}
+
 export function parseHouseModel(value: unknown): HouseModel {
   const v = object(value);
   if (v.schemaVersion !== 1) fail("Unsupported model version");
@@ -123,6 +178,8 @@ export function parseHouseModel(value: unknown): HouseModel {
     openings: array(v.openings, 500, raw => { const o = object(raw); if (o.kind !== "door" && o.kind !== "window") fail("Invalid opening"); return { id: id(o.id), wallId: id(o.wallId), roomIds: array(o.roomIds, 2, id), kind: o.kind as Opening["kind"], ...(o.glazed === undefined ? {} : { glazed: typeof o.glazed === "boolean" ? o.glazed : fail("Invalid opening glazing") }), offset: number(o.offset), width: number(o.width, .01, 30), height: number(o.height, .01, 30), sill: number(o.sill, 0, 30), source: source(o.source), status: evidence(o.status), ...(o.notes === undefined ? {} : { notes: string(o.notes, 4000) }), ...(o.references === undefined ? {} : { references: array(o.references, 12, source) }) }; }),
     fixtures: array(v.fixtures, 2000, raw => { const f = object(raw); if (!FIXTURE_KINDS.includes(f.kind as FixtureKind)) fail("Invalid fixture kind"); return { id: id(f.id), roomId: id(f.roomId), kind: f.kind as FixtureKind, type: string(f.type, 160), position: point(f.position), height: number(f.height, 0, 30), circuit: string(f.circuit, 100), specifications: string(f.specifications), status: evidence(f.status), source: source(f.source), ...(f.heightMeasurement === undefined ? {} : { heightMeasurement: measurement(f.heightMeasurement) }), ...(f.mount === undefined ? {} : { mount: lightMountKind(f.mount, f.kind) }) }; }),
   };
+  if (v.furniture !== undefined) model.furniture = parseFurniture(v.furniture, model);
+  if (v.planOverlay !== undefined) model.planOverlay = parsePlanOverlay(v.planOverlay, model);
   if (v.surfaces !== undefined) model.surfaces = array(v.surfaces, 6, raw => {
     const s = object(raw), polygon = array(s.polygon, 100, point);
     if (!["roof", "property"].includes(String(s.kind)) || polygon.length < 3 || polygonMetrics(polygon).area < .01 || !validPolygon(polygon)) fail("Invalid measurement surface");
@@ -183,7 +240,7 @@ export function parseHouseModel(value: unknown): HouseModel {
 }
 
 export function modelSources(model: HouseModel): SourceReference[] {
-  return [...model.rooms.flatMap(r => [r.source, r.height.source, ...(r.sectionHeight ? [r.sectionHeight.min.source, r.sectionHeight.max.source] : [])]), ...model.walls.map(w => w.source), ...model.openings.flatMap(o => [o.source, ...(o.references || [])]), ...model.fixtures.flatMap(f => [f.source, ...(f.heightMeasurement ? [f.heightMeasurement.source] : [])]), ...(model.surfaces || []).flatMap(s => [s.source, ...s.measurements.map(m => m.source)]), ...(model.envelope ? [model.envelope.source, ...model.envelope.levels.map(l => l.source), ...(model.envelope.variants || []).map(v => v.source)] : []), ...(model.areaSchedule ? [model.areaSchedule.source] : [])];
+  return [...(model.planOverlay ? [model.planOverlay.source] : []), ...model.rooms.flatMap(r => [r.source, r.height.source, ...(r.sectionHeight ? [r.sectionHeight.min.source, r.sectionHeight.max.source] : [])]), ...model.walls.map(w => w.source), ...model.openings.flatMap(o => [o.source, ...(o.references || [])]), ...model.fixtures.flatMap(f => [f.source, ...(f.heightMeasurement ? [f.heightMeasurement.source] : [])]), ...(model.surfaces || []).flatMap(s => [s.source, ...s.measurements.map(m => m.source)]), ...(model.envelope ? [model.envelope.source, ...model.envelope.levels.map(l => l.source), ...(model.envelope.variants || []).map(v => v.source)] : []), ...(model.areaSchedule ? [model.areaSchedule.source] : [])];
 }
 
 export function parseCorrection(kind: "room" | "fixture", value: unknown, model: HouseModel): RoomCorrection | FixtureCorrection {

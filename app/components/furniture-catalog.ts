@@ -22,7 +22,7 @@ export function addFurnitureItems(scene: THREE.Scene, items: readonly FurnitureI
     group.rotation.y = item.rotation;
     // Each design occupies a unit box, then scales to its declared footprint.
     // Accessories stay inside that box so placement clearance remains reliable.
-    group.scale.set(item.width, item.height, item.depth);
+
     const accent = item.id.length % 2 ? sage : clay;
     const itemMaterials = new Map<THREE.Material, THREE.Material>();
     const add = (geometry: THREE.BufferGeometry, surface: THREE.Material, x: number, height: number, z: number) => {
@@ -53,17 +53,20 @@ export function addFurnitureItems(scene: THREE.Scene, items: readonly FurnitureI
         box(0, .25, 0, .92, .22, .87, oak);
         box(0, .65, -.39, .96, .66, .18, linen, .06);
         for (const x of [-.45, .45]) box(x, .52, 0, .10, .55, .96, linen, .04);
-        for (const x of [-.29, 0, .29]) {
-          box(x, .48, .055, .275, .25, .69, linen, .06);
-          box(x, .77, -.24, .275, .34, .20, ivory, .045);
+        const seats = item.width < 1.2 ? 1 : item.width < 2.1 ? 2 : 3;
+        const cushion = .8 / seats;
+        for (let i = 0; i < seats; i++) {
+          const x = (i - (seats - 1) / 2) * cushion;
+          box(x, .48, .055, cushion - .008, .25, .69, linen, .06);
+          box(x, .77, -.24, cushion - .008, .34, .20, ivory, .045);
         }
-        for (const x of [-.30, .30]) box(x, .72, .02, .20, .25, .18, x < 0 ? sage : clay, .045);
+        if (seats > 1) for (const x of [-.30, .30]) box(x, .72, .02, .20, .25, .18, x < 0 ? sage : clay, .045);
         for (const x of [-.36, .36]) box(x, .07, 0, .09, .14, .68, oak, .01);
         break;
       }
       case "coffee-table":
-        box(0, .78, 0, .98, .18, .96, oakLight, .065);
-        box(0, .35, 0, .55, .70, .56, oak, .05);
+        box(0, .82, 0, 1, .12, 1, oakLight, .055);
+        box(0, .38, 0, .55, .76, .56, oak, .05);
         box(-.13, .89, 0, .30, .04, .29, ivory, .005);
         box(-.10, .93, 0, .26, .04, .26, sage, .005).rotation.y = .10;
         cylinder(.25, .94, .02, .07, .12, clay);
@@ -73,11 +76,26 @@ export function addFurnitureItems(scene: THREE.Scene, items: readonly FurnitureI
         for (const z of [-.43, .43]) box(0, .43, z, .93, .06, .035, linen, .005);
         break;
       case "dining-table":
-        cylinder(0, .84, 0, .49, .11, oakLight);
-        cylinder(0, .40, 0, .13, .80, oak, .25);
-        cylinder(0, .94, 0, .07, .12, porcelain, .05);
+        if (item.width > item.depth * 1.3) {
+          box(0, .97, 0, 1, .06, 1, oakLight, .018);
+          for (const x of [-.40, .40]) for (const z of [-.39, .39])
+            box(x, .47, z, .07 / item.width, .94, .07 / item.depth, oak, .006);
+        } else {
+          cylinder(0, .96, 0, .5, .08, oakLight);
+          cylinder(0, .46, 0, .13, .92, oak, .25);
+        }
         break;
       case "chair":
+        if (item.width > .8) {
+          box(0, .28, 0, .94, .36, .95, oak);
+          box(0, .46, .06, .82, .22, .87, linen, .06);
+          box(0, .65, -.38, .98, .70, .24, sage, .07);
+          for (const x of [-.43,.43]) {
+            box(x, .48, 0, .14, .53, .9, sage, .05);
+            box(x, .07, 0, .07, .14, .72, oak);
+          }
+          break;
+        }
         box(0, .405, .035, .90, .08, .85, oak, .025);
         box(0, .49, .065, .80, .13, .76, linen, .055);
         box(0, .76, -.405, .88, .48, .12, oak, .025);
@@ -89,7 +107,7 @@ export function addFurnitureItems(scene: THREE.Scene, items: readonly FurnitureI
         }
         break;
       case "kitchen-counter": {
-        box(0, .38, 0, .94, .72, .92, sage);
+        box(0, .365, 0, .94, .73, .92, sage);
         box(0, .77, 0, 1, .08, 1, ivory, .015);
         for (const x of [-.24, .24]) {
           box(x, .40, .47, .45, .64, .025, sage, .01);
@@ -103,8 +121,11 @@ export function addFurnitureItems(scene: THREE.Scene, items: readonly FurnitureI
           spout.rotation.x = Math.PI / 2;
         }
         if (item.counterFeature === "cooktop") {
-          box(0, .824, 0, .44, .025, .63, charcoal, .02);
-          for (const z of [-.17, .17]) cylinder(0, .844, z, .10, .012, steel);
+          const hobWidth = Math.min(.92, .6 / item.width);
+          box(0, .824, 0, hobWidth, .025, .88, charcoal, .02);
+          for (const x of [-.24, .24]) for (const z of [-.21, .21])
+            cylinder(x * hobWidth, .842, z, .10, .012, steel).scale.set(
+              hobWidth * 1.5, 1, Math.min(1.5, hobWidth * 1.5 * item.width / item.depth));
         }
         break;
       }
@@ -118,7 +139,7 @@ export function addFurnitureItems(scene: THREE.Scene, items: readonly FurnitureI
       case "bed":
         box(0, .21, 0, .96, .26, .93, oak);
         box(0, .55, -.455, 1, .90, .09, oakLight, .04);
-        box(0, .43, .025, .91, .24, .87, ivory, .06);
+        box(0, .43, .045, .97, .24, .91, ivory, .04);
         box(0, .59, .15, .93, .10, .56, accent, .035);
         box(0, .66, .35, .94, .04, .14, linen, .01);
         for (const x of [-.23, .23]) box(x, .61, -.27, .39, .16, .23, ivory, .055);
@@ -139,6 +160,10 @@ export function addFurnitureItems(scene: THREE.Scene, items: readonly FurnitureI
         for (const x of [-.045, .045]) box(x, .50, .495, .015, .20, .01, brass, .001);
         box(0, .035, .48, .94, .06, .03, oak, .005);
         break;
+      case "desk-return":
+        box(0, .965, 0, 1, .07, 1, oakLight);
+        for (const side of [-1, 1]) box(side*.46, .465, 0, .04, .93, .91, oak);
+        break;
       case "desk":
         box(0, .73, 0, 1, .07, .96, oakLight);
         legs(.695);
@@ -157,6 +182,16 @@ export function addFurnitureItems(scene: THREE.Scene, items: readonly FurnitureI
         box(0, .88, -.475, .83, .24, .025, steel, .025);
         for (const x of [-.22, .22]) box(x, .42, .46, .18, .02, .025, brass, .005);
         break;
+      case "bathtub": {
+        box(0, .065, 0, .94, .13, .9, porcelain);
+        for (const side of [-1, 1]) {
+          box(0, .5, side * .45, 1, 1, .1, porcelain);
+          box(side * .475, .5, 0, .05, 1, .84, porcelain);
+        }
+        box(0, .15, 0, .9, .04, .8, ivory);
+        cylinder(-.36, .18, 0, .028, .02, steel);
+        break;
+      }
       case "shower": {
         box(0, .025, 0, 1, .05, 1, porcelain, .015);
         box(-.49, .49, 0, .02, .88, 1, glass, .003);
@@ -195,8 +230,9 @@ export function addFurnitureItems(scene: THREE.Scene, items: readonly FurnitureI
           box(0,.20,0,1,.32,.96,oakLight);
           box(0,.055,0,.85,.10,.8,charcoal);
           box(0,.40,-.04,.14,.12,.40,charcoal);
-          box(0,.73,-.10,.87,.54,.13,charcoal,.015);
-          box(0,.73,-.025,.80,.46,.015,screen,.005);
+          const tvWidth = Math.min(.87, .54 * item.height * 16 / (9 * item.width));
+          box(0,.73,-.10,tvWidth,.54,.13,charcoal,.015);
+          box(0,.73,-.025,tvWidth * .95,.49,.015,screen,.005);
           break;
         }
         box(0, .50, 0, 1, .10, .96, oakLight);
@@ -222,6 +258,19 @@ export function addFurnitureItems(scene: THREE.Scene, items: readonly FurnitureI
         for (const x of [-.36, .36]) box(x, .28, 0, .10, .56, .72, oak);
         break;
     }
+    // Fit the actual local mesh bounds, including the backrest, legs and hardware.
+    // Keep the origin on the floor and rotation about the footprint's centre.
+    const bounds = new THREE.Box3();
+    for (const child of group.children) {
+      child.updateMatrix();
+      const geometry = (child as THREE.Mesh).geometry;
+      if (!geometry.boundingBox) geometry.computeBoundingBox();
+      bounds.union(geometry.boundingBox!.clone().applyMatrix4(child.matrix));
+    }
+    const centre = bounds.getCenter(new THREE.Vector3()), size = bounds.getSize(new THREE.Vector3());
+    centre.y = bounds.min.y;
+    for (const child of group.children) child.position.sub(centre);
+    group.scale.set(item.width / size.x, item.height / size.y, item.depth / size.z);
     furnishings.add(group);
   }
 

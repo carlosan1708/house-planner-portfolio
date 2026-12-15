@@ -1,4 +1,5 @@
 "use client";
+import { interiorDimensions } from "@/lib/interior-dimensions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -64,7 +65,7 @@ export default function DistributionViewer({ model, recordRevision, selection, o
   const [variantId, setVariantId] = useState("");
   const [touchInteraction, setTouchInteraction] = useState(false);
   const [materials, setMaterials] = useState(true);
-  const [roomLabels, setRoomLabels] = useState(true);
+  const [roomLabels, setRoomLabels] = useState(!model.furniture?.length);
   const [presentation, setPresentation] = useState(false);
   const displayRooms = useMemo(() => [...model.rooms, ...furnitureZones.map(zone => ({ id: zone.id, polygon: zone.polygon, name: zone.name[language] }))], [model.rooms, furnitureZones, language]);
   const surface = model.surfaces?.find(s => selection?.kind === "surface" && s.id === selection.id);
@@ -75,14 +76,21 @@ export default function DistributionViewer({ model, recordRevision, selection, o
   const viewKey = `${surface?.id || (volume ? "volume" : "interior")}:${variant?.id || "default"}:${viewReset}`;
   const dimensionRoomId = selection?.kind === "room" ? selection.id : selection?.kind === "fixture" ? model.fixtures.find(f => f.id === selection.id)?.roomId : selection?.kind === "furniture" ? furnitureItems.find(item => item.id === selection.id)?.roomId : undefined;
   const dimensionRoom = displayRooms.find(r => r.id === dimensionRoomId);
+  const dimensionItem = selection?.kind === "furniture" ? furnitureItems.find(item => item.id === selection.id) : undefined;
   const dimensions = useMemo(() => {
-    const points = surface?.polygon || dimensionRoom?.polygon || housePlanPoints(model);
+    if (dimensionItem) {
+      const [a,b,c] = furnitureFootprint(dimensionItem);
+      return { edges: [[a,b],[b,c]] as [Point, Point][], metrics: dimensionItem, interior: false,
+        lineHeight: (dimensionItem.elevation ?? 0) + dimensionItem.height + .05 };
+    }
+    const interior = dimensionRoom && interiorDimensions(dimensionRoom, model.walls);
+    const points = surface?.polygon || interior?.corners || dimensionRoom?.polygon || housePlanPoints(model);
     const minX = Math.min(...points.map(p => p[0])), maxX = Math.max(...points.map(p => p[0]));
     const minY = Math.min(...points.map(p => p[1])), maxY = Math.max(...points.map(p => p[1]));
-    const rectangular = dimensionRoom?.polygon.length === 4 && dimensionRoom.polygon.every(p => (p[0] === minX || p[0] === maxX) && (p[1] === minY || p[1] === maxY));
+    const rectangular = points.length === 4 && points.every(p => (p[0] === minX || p[0] === maxX) && (p[1] === minY || p[1] === maxY));
     const edges: [Point, Point][] = dimensionRoom && !rectangular ? dimensionRoom.polygon.map((a, i) => [a, dimensionRoom.polygon[(i + 1) % dimensionRoom.polygon.length]]) : [[[minX, minY - .65], [maxX, minY - .65]], [[maxX + .65, minY], [maxX + .65, maxY]]];
-    return { edges, metrics: polygonMetrics(points) };
-  }, [surface, dimensionRoom, model]);
+    return { edges, metrics: polygonMetrics(points), interior: !!interior, lineHeight: surface?.kind === 'roof' ? 5.15 : .35 };
+  }, [surface, dimensionRoom, dimensionItem, model]);
   const dimensionOverlay = layers.dimensions ? dimensions : null;
   const dimensionLabelRoomId = layers.dimensions ? dimensionRoomId : undefined;
   useEffect(() => { selectRef.current = onSelect; }, [onSelect]);
@@ -213,7 +221,7 @@ export default function DistributionViewer({ model, recordRevision, selection, o
     if (dimensionOverlay) {
       for (const [a, b] of dimensionOverlay.edges) {
         const distance = Math.hypot(a[0] - b[0], a[1] - b[1]);
-        const height = surface?.kind === "roof" ? 5.15 : .35;
+        const height = dimensionOverlay.lineHeight;
         const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(a[0], height, -a[1]), new THREE.Vector3(b[0], height, -b[1])]), new THREE.LineBasicMaterial({ color: "#244e3b", depthTest: false }));
         line.renderOrder = 2; scene.add(line);
         label(`≈ ${distance.toFixed(2)} m`, (a[0] + b[0]) / 2, height + .15, -(a[1] + b[1]) / 2, true);
@@ -337,7 +345,26 @@ export default function DistributionViewer({ model, recordRevision, selection, o
       composer.addPass(ambientOcclusion);
       composer.addPass(new OutputPass());
     }
-    const render = () => composer ? composer.render() : renderer.render(scene, camera); redraw.current = render;
+    // Dimension badges have a fixed screen size. When their projections collide,
+    // keep the numeric summary visible and let zoom reveal the individual labels.
+    const badges = labels.filter(sprite => !sprite.material.sizeAttenuation);
+    const render = () => {
+      if (badges.length > 1) {
+        camera.updateMatrixWorld();
+        const seen: THREE.Vector3[] = [];
+        for (const badge of badges) {
+          const p = badge.position.clone().project(camera);
+          const overlaps = seen.some(q =>
+            Math.abs(q.x - p.x) < badge.scale.x * camera.projectionMatrix.elements[0] &&
+            Math.abs(q.y - p.y) < badge.scale.y * camera.projectionMatrix.elements[5]);
+          badge.visible = !overlaps && Math.abs(p.z) <= 1;
+          if (badge.visible) seen.push(p);
+        }
+      }
+      if (composer) composer.render();
+      else renderer.render(scene, camera);
+    };
+    redraw.current = render;
     let cameraFrame = 0;
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const stopTransition = () => { cancelAnimationFrame(cameraFrame); cameraFrame = 0; };
@@ -496,7 +523,7 @@ export default function DistributionViewer({ model, recordRevision, selection, o
   return <div className="distribution-scene-wrap" data-render-mode={failed ? "2d" : "3d"} data-view={surface ? "surface" : volume ? "volume" : "interior"} data-furniture-count={furnitureItems.length} data-presentation={presentation && showEnvelope}>
     {!failed && <button type="button" className="distribution-touch-toggle" aria-pressed={touchInteraction} onClick={() => setTouchInteraction((active) => !active)}>{touchInteraction ? (es ? "Volver a desplazar la página" : "Return to page scrolling") : (es ? "Interactuar con el modelo" : "Interact with the model")}</button>}
     <div className="distribution-camera"><button onClick={() => { setVolume(!furnitureItems.length && !!model.envelope); setVariantId(""); setTouchInteraction(false); setPresentation(false); onResetView?.(); setViewReset(previous => previous + 1); }}>{es ? "Restablecer vista" : "Reset view"}</button><button onClick={() => cameraAction.current(true)}>{es ? "Vista superior" : "Top view"}</button>{model.envelope && !surface && !failed && <button aria-pressed={volume} onClick={() => setVolume(previous => !previous)}>{volume ? (es ? "Ver interior" : "Show interior") : (es ? "Ver casa completa" : "Show complete house")}</button>}{showEnvelope && !failed && <button onClick={()=>frontCameraAction.current()}>{es?"Fachada":"Front view"}</button>}{showEnvelope && !failed && model.rooms.some(r=>r.id==="carport") && <button onClick={()=>carportCameraAction.current()}>{es?"Vista de cochera":"Carport view"}</button>}</div>
-    {!failed && <><div className="distribution-display" role="group" aria-label={es ? "Apariencia del modelo" : "Model appearance"}>{showEnvelope && <button aria-pressed={presentation} onClick={() => setPresentation(value => !value)}>{es ? "Presentación" : "Presentation"}</button>}<button aria-pressed={materials} onClick={() => setMaterials(value => !value)}>{es ? "Materiales" : "Materials"}</button><button aria-pressed={roomLabels} onClick={() => setRoomLabels(value => !value)}>{es ? "Nombres de espacios" : "Room labels"}</button>{dimensionRoom && !surface && !showEnvelope && <button onClick={() => focusRoomAction.current(dimensionRoom.id)}>{es ? "Enfocar espacio" : "Focus room"}</button>}</div><div className="distribution-scene-status"><i /><span>{showEnvelope ? (es ? "VOLUMEN EXTERIOR" : "EXTERIOR VOLUME") : (es ? "VISTA INTERIOR" : "INTERIOR VIEW")}</span></div><div className="distribution-zoom" role="group" aria-label={es ? "Zoom del modelo" : "Model zoom"}><button aria-label={es ? "Acercar" : "Zoom in"} onClick={() => zoomAction.current(.8)}>＋</button><button aria-label={es ? "Alejar" : "Zoom out"} onClick={() => zoomAction.current(1.25)}>−</button></div></>}
+    {!failed && <><div className="distribution-display" role="group" aria-label={es ? "Apariencia del modelo" : "Model appearance"}>{showEnvelope && <button aria-pressed={presentation} onClick={() => setPresentation(value => !value)}>{es ? "Presentación" : "Presentation"}</button>}<button aria-pressed={materials} onClick={() => setMaterials(value => !value)}>{es ? "Materiales" : "Materials"}</button><button aria-pressed={roomLabels} onClick={() => setRoomLabels(value => !value)}>{es ? "Nombres de espacios" : "Room labels"}</button>{dimensionRoom && !surface && !showEnvelope && <button onClick={() => focusRoomAction.current(dimensionRoom.id)}>{es ? "Enfocar espacio" : "Focus room"}</button>}</div><div className="distribution-scene-status" style={layers.dimensions ? { display: "none" } : undefined}><i /><span>{showEnvelope ? (es ? "VOLUMEN EXTERIOR" : "EXTERIOR VOLUME") : (es ? "VISTA INTERIOR" : "INTERIOR VIEW")}</span></div><div className="distribution-zoom" role="group" aria-label={es ? "Zoom del modelo" : "Model zoom"}><button aria-label={es ? "Acercar" : "Zoom in"} onClick={() => zoomAction.current(.8)}>＋</button><button aria-label={es ? "Alejar" : "Zoom out"} onClick={() => zoomAction.current(1.25)}>−</button></div></>}
     <div ref={mount} className="distribution-scene" hidden={failed} />
     {failed && <div className="distribution-fallback"><p>{es ? "3D no disponible. Selecciona un espacio en el plano o la lista." : "3D unavailable. Select a room in the plan or list."}</p><svg viewBox={`${minX} ${-maxY} ${fallbackWidth} ${fallbackHeight}`} role="img" aria-label={es ? "Plano de espacios" : "Room plan"}>
       {surface?.kind === "property" && surfacePolygon}
@@ -507,7 +534,7 @@ export default function DistributionViewer({ model, recordRevision, selection, o
       {layers.dimensions && dimensions.edges.map(([a,b],i) => <g key={i} pointerEvents="none"><line x1={a[0]} y1={-a[1]} x2={b[0]} y2={-b[1]} stroke="#244e3b" strokeWidth=".06"/><text x={(a[0]+b[0])/2} y={-(a[1]+b[1])/2} textAnchor="middle" fontSize={surface?.kind === "property" ? 1.5 : .5} fill="#163b2b" paintOrder="stroke" stroke="white" strokeWidth=".12">≈ {Math.hypot(a[0]-b[0],a[1]-b[1]).toFixed(2)} m</text></g>)}
     </svg></div>}
     {showEnvelope && !failed && !!model.envelope?.variants?.length && <details className="distribution-roof-variant"><summary>{es ? "Fuente de la cubierta" : "Roof source"}</summary><label>{es ? "Cubierta visible" : "Visible roof"}<select value={variant?.id || ""} onChange={e => setVariantId(e.target.value)}><option value="">{es ? "Cubierta del modelo (aproximada)" : "Model roof (approximate)"}</option>{model.envelope.variants.map(v => <option key={v.id} value={v.id}>{v.label[language]}</option>)}</select></label>{variant ? <p>{variant.notes}</p>:model.rooms.some(r=>r.id==="carport")&&<p>{es?"Cubierta y cochera según cortes · Apoyos y aleros aproximados":"Roof and carport from sections · Approximate supports and eaves"}</p>}</details>}
-    {layers.dimensions && <div className="distribution-dimension-summary" role="status"><strong>{dimensionRoom?.name || (surface?.kind === "roof" ? (es ? "Techo · proyección horizontal" : "Roof · horizontal projection") : surface?.kind === "property" ? (es ? "Terreno completo" : "Entire property") : (es ? "Casa · medidas generales" : "House · overall dimensions"))}</strong><span>≈ {dimensions.metrics.width.toFixed(2)} × {dimensions.metrics.depth.toFixed(2)} m</span><small>{es ? "Selecciona un espacio, techo o terreno para ver sus cotas." : "Select a room, roof or property to see its dimensions."}</small></div>}
+    {layers.dimensions && <div className="distribution-dimension-summary" role="status"><strong>{dimensionItem?.label[language] || dimensionRoom?.name || (surface?.kind === "roof" ? (es ? "Techo · proyección horizontal" : "Roof · horizontal projection") : surface?.kind === "property" ? (es ? "Terreno completo" : "Entire property") : (es ? "Casa · medidas generales" : "House · overall dimensions"))}</strong><span>≈ {dimensions.metrics.width.toFixed(2)} × {dimensions.metrics.depth.toFixed(2)} m{dimensions.interior && (es ? " entre caras" : " between wall faces")}</span><small>{es ? "Selecciona un mueble o espacio y acerca la vista para ver sus cotas." : "Select a piece or space and zoom in to see its dimensions."}</small></div>}
     {!failed && <p className="distribution-touch-help">{touchInteraction ? (es ? "Arrastra con un dedo para girar; pellizca con dos para acercar. Usa Volver a desplazar la página para seguir navegando." : "Drag with one finger to rotate; pinch with two to zoom. Use Return to page scrolling to keep browsing.") : (es ? "Puedes desplazar la página sobre el modelo. Activa Interactuar con el modelo para girarlo y acercarte." : "Scroll the page over the model. Enable Interact with the model to rotate and zoom.")}</p>}
     <p className="distribution-hint">{es ? "Arrastra para girar · Pellizca o desplaza para acercar" : "Drag to rotate · Pinch or scroll to zoom"} · {showEnvelope ? (undersideFaces?.length ? (es ? "Alturas bajo cubierta trazadas de los cortes; cielo terminado pendiente" : "Roof underside heights traced from sections; finished ceiling pending") : (es ? "Volumen y apoyos aproximados; alturas pendientes" : "Approximate volume and mounts; heights pending")) : (layers.light ? (es ? "Paredes recortadas · Luces del cielo indicadas sobre el plano" : "Walls cut down · Ceiling lights marked on the plan") : (es ? "Paredes recortadas para mostrar la distribución interior" : "Walls cut down to show the interior layout"))}</p>
   </div>;
