@@ -1,7 +1,8 @@
+import { interiorDimensions } from "./interior-dimensions";
 import { polygonMetrics, type BuildingFace, type Evidence, type HouseModel, type Point, type SourceReference } from "./house-distribution";
 
 export type ExportMeasurement = {
-  entityType: "room" | "wall" | "opening" | "fixture" | "surface" | "envelope" | "envelopeVariant" | "envelopeFace" | "support" | "areaSchedule";
+  entityType: "room" | "furniture" | "wall" | "opening" | "fixture" | "surface" | "envelope" | "envelopeVariant" | "envelopeFace" | "support" | "areaSchedule";
   entityId: string;
   entityName: string;
   measurement: string;
@@ -76,6 +77,12 @@ export function buildDistributionMeasurements(model: HouseModel): ExportMeasurem
   for (const room of model.rooms) {
     const entity: Entity = { entityType: "room", entityId: room.id, entityName: room.name };
     polygon(entity, room.polygon, room.source, joinNotes(room.notes, `Acabados capturados: ${room.finishes}`));
+    const interior = interiorDimensions(room, model.walls);
+    if (interior) {
+      const note = "Entre caras de muro según espesores del modelo. Verificar acabados y obstáculos en obra.";
+      add(entity, "interiorWidth", "Ancho interior estimado", interior.width, "m", "approximate", room.source, note);
+      add(entity, "interiorDepth", "Fondo interior estimado", interior.depth, "m", "approximate", room.source, note);
+    }
     add(entity, "clearHeight", "Altura de habitación capturada", room.height.value, "m", room.height.status, room.height.source,
       joinNotes(room.height.value === null ? "Altura desconocida: no se sustituye por la altura visual de paredes o cubierta." : undefined, room.height.note, room.notes));
     if (room.sectionHeight) {
@@ -85,6 +92,14 @@ export function buildDistributionMeasurements(model: HouseModel): ExportMeasurem
       add(entity, "maxSectionHeight", "Altura máxima bajo cubierta · cortes", room.sectionHeight.max.value, "m", room.sectionHeight.max.status, room.sectionHeight.max.source,
         joinNotes(notes, room.sectionHeight.max.note));
     }
+  }
+  for (const item of model.furniture ?? []) {
+    const room = model.rooms.find(r => r.id === item.roomId)!;
+    const entity = { entityType: "furniture" as const, entityId: item.id, entityName: item.label.es };
+    const notes = room.name + ". Propuesta a escala. La altura incluye accesorios. Verificar producto y paso libre en obra.";
+    add(entity, "width", "Ancho de mueble", item.width, "m", "approximate", room.source, notes);
+    add(entity, "depth", "Fondo de mueble", item.depth, "m", "approximate", room.source, notes);
+    add(entity, "height", "Altura de mueble", item.height, "m", "approximate", room.source, notes);
   }
   for (const wall of model.walls) {
     const entity: Entity = { entityType: "wall", entityId: wall.id, entityName: wall.id };

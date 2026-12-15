@@ -2,52 +2,16 @@ import type { HouseModel, Point, Room } from "./house-distribution";
 import { wallFurniturePlacements, type WallPlacement } from "./furniture-wall-placement";
 import { furnitureEntranceClearances } from "./furniture-circulation";
 
-export type FurnitureKind = "sofa" | "coffee-table" | "rug" | "dining-table" | "chair" | "kitchen-counter" | "fridge" | "bed" | "nightstand" | "wardrobe" | "desk" | "vanity" | "shower" | "toilet" | "washer" | "console" | "plant" | "bench";
-type CounterFeature = "sink" | "cooktop";
+import { footprintInRoom, footprintsOverlap, furnitureFootprint, pointInRoom, wallFootprint, type FurnitureItem, type FurnitureKind } from "./furniture-geometry";
+export { footprintInRoom, furnitureFootprint, pointInRoom, type FurnitureItem, type FurnitureKind };
 
-export type FurnitureItem = {
-  id: string; roomId: string; kind: FurnitureKind; position: Point; rotation: number;
-  width: number; depth: number; height: number; label: { en: string; es: string }; elevation?: number; counterFeature?: CounterFeature;
-};
 export type FurnitureZone = { id: string; name: { en: string; es: string }; polygon: Point[]; elevation: number };
 export type FurnitureLayout = { items: FurnitureItem[]; unfurnishedRoomIds: string[]; zones?: FurnitureZone[] };
 
-type Candidate = { kind: FurnitureKind; width: number; depth: number; height: number; label: [string, string]; preferred: [number, number]; rotation?: number; decorative?: boolean; counterFeature?: CounterFeature };
+type Candidate = { kind: FurnitureKind; width: number; depth: number; height: number; label: [string, string]; preferred: [number, number]; rotation?: number; decorative?: boolean; counterFeature?: FurnitureItem["counterFeature"] };
 const tolerance = .00001;
 
-export function furnitureFootprint(item: Pick<FurnitureItem, "position" | "rotation" | "width" | "depth">, padding = 0): Point[] {
-  const cosine = Math.cos(item.rotation), sine = Math.sin(item.rotation);
-  return [[-1,-1],[1,-1],[1,1],[-1,1]].map(([x,y]) => {
-    const dx = x * (item.width / 2 + padding), dy = y * (item.depth / 2 + padding);
-    return [item.position[0] + dx * cosine - dy * sine, item.position[1] + dx * sine + dy * cosine];
-  });
-}
-
 function cross(a: Point, b: Point, c: Point) { return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]); }
-function segmentsCross(a: Point, b: Point, c: Point, d: Point) {
-  return cross(a,b,c)*cross(a,b,d) < -tolerance && cross(c,d,a)*cross(c,d,b) < -tolerance;
-}
-export function pointInRoom(point: Point, polygon: Point[]) {
-  let inside = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const a = polygon[i], b = polygon[j];
-    if (Math.abs(cross(a,b,point)) < tolerance && point[0] >= Math.min(a[0],b[0])-tolerance && point[0] <= Math.max(a[0],b[0])+tolerance && point[1] >= Math.min(a[1],b[1])-tolerance && point[1] <= Math.max(a[1],b[1])+tolerance) return true;
-    if ((a[1] > point[1]) !== (b[1] > point[1]) && point[0] < (b[0]-a[0])*(point[1]-a[1])/(b[1]-a[1])+a[0]) inside = !inside;
-  }
-  return inside;
-}
-export function footprintInRoom(footprint: Point[], room: Pick<Room, "polygon">) {
-  return footprint.every(point => pointInRoom(point, room.polygon)) && footprint.every((a,i) => !room.polygon.some((c,j) => segmentsCross(a,footprint[(i+1)%footprint.length],c,room.polygon[(j+1)%room.polygon.length])));
-}
-function footprintsOverlap(a: Point[], b: Point[]) {
-  for (const polygon of [a,b]) for (let i=0;i<polygon.length;i++) {
-    const start=polygon[i],end=polygon[(i+1)%polygon.length],axis:Point=[-(end[1]-start[1]),end[0]-start[0]];
-    const projection = (points: Point[]) => points.map(point => point[0]*axis[0]+point[1]*axis[1]);
-    const pa=projection(a),pb=projection(b);
-    if (Math.max(...pa) <= Math.min(...pb)+tolerance || Math.max(...pb) <= Math.min(...pa)+tolerance) return false;
-  }
-  return true;
-}
 
 /** Keep both sides of every known door clear; door swing direction is not inferred. */
 export function furnitureOpeningClearances(model: HouseModel, roomId: string): Point[][] {
@@ -158,6 +122,9 @@ function roomCandidates(room: Room): Candidate[] {
 
 /** Suggested pieces are fitted against the authorized runtime model; no private layout is bundled. */
 export function createFurnitureLayout(model: HouseModel): FurnitureLayout {
+  // A reviewed plan is complete. Never fill its intentional gaps with generated items.
+  if (model.furniture) return { items: model.furniture, unfurnishedRoomIds: [] };
+  const walls = model.walls.map(wallFootprint);
   const items: FurnitureItem[] = [], unfurnishedRoomIds: string[] = [];
   for (const room of model.rooms) {
     const candidates=roomCandidates(room); if (!candidates.length) continue;
@@ -200,6 +167,8 @@ export function createFurnitureLayout(model: HouseModel): FurnitureLayout {
         const item: FurnitureItem={id:`furniture-${room.id}-${index+1}`,roomId:room.id,kind:candidate.kind,position,rotation,width:candidate.width,depth:candidate.depth,height:candidate.height,counterFeature:candidate.counterFeature,label:{en:candidate.label[0],es:candidate.label[1]}};
         const footprint=furnitureFootprint(item,.08);
         if(!footprintInRoom(footprint,room) || doors.some(door=>footprintsOverlap(footprint,door))) continue;
+        const actual = furnitureFootprint(item);
+        if (walls.some(wall => footprintsOverlap(actual, wall))) continue;
         if(room.height.value !== null && item.height > room.height.value - .1) continue;
         if(!candidate.decorative && placed.some(previous=>previous.kind!=="rug" && footprintsOverlap(footprint,furnitureFootprint(previous,.08)))) continue;
         // The transparent shower enclosure may sit beside a window; opaque tall pieces may not.

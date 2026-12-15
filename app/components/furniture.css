@@ -2,3 +2,12 @@
 @media(max-width:1100px){.furniture-item-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .distribution-view-tabs{display:flex;gap:6px;max-width:100%;width:max-content;padding:5px;margin:0 0 24px;border:1px solid #d8e1d7;border-radius:12px;background:#edf1eb}.distribution-workspace .distribution-view-tabs>button{min-height:44px;padding:10px 22px;border:1px solid transparent;border-radius:8px;background:transparent;color:#536653;font-size:13px;font-weight:650;cursor:pointer}.distribution-workspace .distribution-view-tabs>button[aria-selected=true]{background:#fff;border-color:#d4dfd2;color:#234b34;box-shadow:0 2px 5px #254c3610}.distribution-workspace .distribution-view-tabs>button:focus-visible{outline:2px solid #3f7754;outline-offset:2px}
 @media(max-width:600px){.furniture-proposal-note{padding:15px;gap:10px;flex-direction:column}.furniture-proposal-note>span{font-size:10px}.furniture-item-grid{grid-template-columns:1fr}.furniture-inventory .distribution-room-heading{flex-direction:column;align-items:flex-start;gap:3px}.furniture-project-name{font-size:12px}}
+.plan-comparison { background:white; border:1px solid var(--line); border-radius:16px; padding:0 16px; margin:0 0 12px; }
+.plan-comparison summary { min-height:44px; }
+.plan-comparison svg { display:block; width:100%; height:min(70svh,760px); background:#fff; }
+.plan-comparison-tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.plan-comparison-tools button,.plan-comparison-tools label { min-height:44px; font-size:13px; }
+.plan-comparison-tools label { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.plan-comparison-tools input { accent-color:var(--forest); min-height:40px; }
+.plan-comparison-tools button[aria-pressed=true] { background:var(--forest); color:white; }
+.plan-comparison p { font-size:13px; color:var(--muted); }

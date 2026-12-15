@@ -142,3 +142,22 @@ describe("Distribution and Furniture views", () => {
     expect(container.querySelector('[data-testid="distribution-viewer"]')?.getAttribute("data-selection")).toBe("");
   });
 });
+
+it("selects a reviewed piece on the source plan and zooms to its room", async () => {
+  const { createDemoDistributionRecord } = await import("@/lib/demo-distribution");
+  const record = createDemoDistributionRecord("es");
+  const room = record.model.rooms[0];
+  record.model.furniture = [{ id:"seat", kind:"chair", roomId:room.id, label:{es:"Silla de lectura",en:"Reading chair"},
+    width:.65,depth:.70,height:.90,rotation:0,position:[2,2] }];
+  record.model.planOverlay = { png:"test", width:800, height:800, pixelsPerMetre:30, origin:[200,600],
+    source:room.source, clearances:[{roomId:room.id,start:[1,2],end:[1.8,2]}] };
+  fetchMock.mockResolvedValue({ok:true,json:async()=>({record})});
+  await act(async () => root.render(createElement(DistributionWorkspace, { language:"es", canEdit:false, furnitureView:true })));
+  const panel = container.querySelector(".plan-comparison")!;
+  const polygon = panel.querySelector("polygon")!;
+  expect(polygon.querySelector("title")?.textContent).toContain("Silla de lectura");
+  await act(async () => { polygon.dispatchEvent(new MouseEvent("click", { bubbles:true })); });
+  expect(container.querySelector(".furniture-selected")?.textContent).toContain("0.65 × 0.70");
+  await click(panel.querySelector<HTMLButtonElement>("button")!);
+  expect(panel.querySelector("text")?.textContent).toContain("80 cm");
+});
