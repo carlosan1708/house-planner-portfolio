@@ -421,6 +421,13 @@ html,body{background:var(--paper);color:var(--ink)}.sidebar{background:linear-gr
 .assistant-run :is(input,select) { width:100%; min-height:44px; border:1px solid #d5e0d7; border-radius:8px; padding:6px 8px; font-size:16px; background:#fff; color:inherit; }
 .assistant-run :is(.assistant-confirm,.assistant-open-draft) { width:100%; margin:4px 0; }
 .assistant-run-value { overflow-wrap:anywhere; }
+.assistant-invoice { display:grid; gap:8px; overflow-wrap:anywhere; }
+.assistant-invoice > div { display:grid; gap:3px; border-block-start:1px solid #d5e0d7; padding-top:8px; font-variant-numeric:tabular-nums; }
+.assistant-invoice p { margin:0; padding:0; }
+.assistant-invoice label { display:flex; align-items:center; gap:10px; min-height:44px; }
+.assistant-invoice input[type=checkbox] { width:20px; height:20px; min-height:20px; flex:none; }
+.assistant-invoice .assistant-confirm { min-height:44px; white-space:normal; }
+.assistant-attachment .assistant-invoice-start { background:#edf4ee; font-weight:650; flex-shrink:0; max-width:40%; }
 .assistant-error { margin:0 14px 8px; padding:8px 10px; border-radius:8px; background:#fff0ed; color:#813934; font-size:13px; overflow-wrap:anywhere; }
 .assistant-composer { flex:none; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:4px 8px; padding:10px 14px calc(9px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:#fff; }
 .assistant-composer textarea { width:100%; min-height:54px; max-height:112px; resize:vertical; border:1px solid #d5e0d7; border-radius:11px; background:#f8faf7; padding:9px 11px; color:inherit; font:inherit; font-size:16px; line-height:1.35; }

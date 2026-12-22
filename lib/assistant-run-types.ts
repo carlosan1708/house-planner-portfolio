@@ -1,7 +1,14 @@
-export const ACTION_TOOLS = ["createPurchase", "recordPayment", "attachReceipt", "createReminder", "sendReminderConfirmation"] as const;
+export const ACTION_TOOLS = ["createPurchase", "recordPayment", "attachReceipt", "saveDriveInvoice", "createReminder", "sendReminderConfirmation"] as const;
 export type ActionTool = typeof ACTION_TOOLS[number];
 export type AgentFields = Record<string, string | number | null>;
-export type AgentAction = { tool: ActionTool; fields: AgentFields; labels: Record<string, string> };
+export type InvoiceChange = {
+  budgetLineId: string; label: string; tab: string; sheetId: number; row: number; column: number;
+  address: string; before: number; amount: number; after: number;
+};
+export type InvoiceReview = {
+  fileId: string; version: string; analysisId: string; fingerprint: string; changes: InvoiceChange[];
+};
+export type AgentAction = { invoice?: InvoiceReview; tool: ActionTool; fields: AgentFields; labels: Record<string, string> };
 export type AgentOutcome = { tool: ActionTool; id: string; href?: string; status?: "sent" | "uncertain" };
 export type AgentPending =
   | { kind: "review"; action: AgentAction; question: string }
@@ -16,6 +23,30 @@ export const AGENT_FILE_LIMIT = 8 * 1024 * 1024;
 export type AgentUpload = { id: string; name: string };
 
 const confirmationFeedback = {
+  invoice_receipt_saved_sheet_unverified: {
+    en: "Receipt saved. Drive is unverified. Retry to check the same operation. If the sheet changed, reconcile it manually before adding anything.",
+    es: "Comprobante guardado. Falta verificar Drive. Reintentá para comprobar la misma operación. Si la hoja cambió, revisala antes de sumar importes.",
+  },
+  invoice_duplicate: {
+    en: "This invoice is already registered. Check Receipts and Drive.",
+    es: "Esta factura ya está registrada. Revisá Comprobantes y Drive.",
+  },
+  invoice_changed: {
+    en: "The sheet or a record changed. Review again before saving.",
+    es: "La hoja o un dato cambió. Revisá de nuevo antes de guardar.",
+  },
+  invoice_check_drive: {
+    en: "Could not verify the linked Drive sheet. Check access and retry.",
+    es: "No se pudo verificar la hoja vinculada. Revisá el acceso a Drive y reintentá.",
+  },
+  invoice_receipt_failed: {
+    en: "Could not save the receipt. The sheet was not updated.",
+    es: "No se pudo guardar el comprobante. La hoja sigue sin cambios.",
+  },
+  invoice_sheet_busy: {
+    en: "The sheet is busy. Retry shortly.",
+    es: "La hoja está en uso. Reintentá en unos segundos.",
+  },
   email_unavailable: {
     en: "Your reminder was saved. Email is currently unavailable. You can retry sending the confirmation.",
     es: "Guardamos el recordatorio. El correo no está disponible en este momento. Podés reintentar el envío de la confirmación.",

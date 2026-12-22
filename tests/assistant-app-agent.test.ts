@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_FOLDER_ACCESS, DEFAULT_MEMBER_PERMISSIONS, type MemberRecord } from "@/lib/project";
+import { BUDGET_LINES, CONFIG, EXPENSE_DOCUMENTS, projectConfigDoc, projectScopedId, DEFAULT_FOLDER_ACCESS, DEFAULT_MEMBER_PERMISSIONS, type MemberRecord } from "@/lib/project";
 
 const fake = vi.hoisted(() => {
   const docs = new Map<string, Record<string, unknown>>();
@@ -20,12 +20,12 @@ const fake = vi.hoisted(() => {
       delete: async () => { docs.delete(path); },
     };
   }
-  return { docs, ref, createReminder: vi.fn(), purchase: vi.fn(), payment: vi.fn(), attach: vi.fn(), send: vi.fn(), live: vi.fn(),
+  return { docs, ref, receipt: vi.fn(), grid: vi.fn(), version: vi.fn(), budgetView: vi.fn(), createReminder: vi.fn(), purchase: vi.fn(), payment: vi.fn(), attach: vi.fn(), send: vi.fn(), live: vi.fn(),
     render: vi.fn(), selectSheets: vi.fn(), plans: vi.fn(), resolvePlan: vi.fn(), storageSave: vi.fn() };
 });
 
 vi.mock("@/lib/firebase-admin", () => ({
-  projectBucket: { file: () => ({ save: fake.storageSave }) },
+  projectBucket: { file: () => ({ save: fake.storageSave, download: async () => [Buffer.from("synthetic invoice")] }) },
   firestore: {
     collection: (name: string) => ({
       doc: (id: string) => fake.ref(`${name}/${id}`),
@@ -52,6 +52,10 @@ vi.mock("@/lib/firebase-admin", () => ({
     },
   },
 }));
+vi.mock("@/lib/expense-documents-api", () => ({ createExpenseDocument: fake.receipt }));
+vi.mock("@/lib/google-budget", () => ({ googleBudgetRef: (id: string) => fake.ref("links/" + id) }));
+vi.mock("@/lib/drive-budget-store", () => ({ driveBudgetView: fake.budgetView }));
+vi.mock("@/lib/google-sheets", () => ({ serviceGoogle: async () => ({ request: fake.grid }), googleFileState: fake.version }));
 vi.mock("@/lib/auth", () => ({ requireApproved: fake.live }));
 vi.mock("@/lib/gmail", () => ({ gmailConfiguration: () => ({ configured: true, sender: "app@example.test" }), sendGmailMessage: fake.send }));
 vi.mock("@/lib/expense-reminders-api", () => ({ createExpenseReminder: fake.createReminder }));
@@ -288,4 +292,121 @@ it("only treats unambiguous date-only requests and explicit confirmation as dire
   expect(directlyRequestedDate("Find the due date and add a reminder", "2027-02-05", "2027-02-03")).toBe(false);
   expect(requestedConfirmation("Create the reminder and email me a confirmation")).toBe(true);
   expect(requestedConfirmation("Create the reminder but don't email me a confirmation")).toBe(false);
+});
+
+describe("invoice approval in the linked spreadsheet", () => {
+  const admin = { ...actor, role: "admin" as const };
+  const args = {
+    uploadId: "file", amount: 20.22, reference: "F-15", currency: "CRC", vendor: "Synthetic", documentDate: date,
+    allocations: [{ budgetLineId: "a", amount: 10.11 }, { budgetLineId: "b", amount: 10.11 }],
+  };
+  const thread = conversationRef("thread");
+  const start = () => startRun(thread, admin, "Actualizá Drive con esta factura y creá el comprobante", "es", ["file"]);
+  const propose = async () => (await proposeAgentAction(admin, thread, await start(), "saveDriveInvoice", args, [])).run;
+  const approve = (run: { id: string; revision: number }) => respondToRun(admin, thread, { id: run.id, revision: run.revision, action: "approve", confirmedPaid: true });
+  const line = (id: string) => BUDGET_LINES + "/" + projectScopedId(actor.projectId, id);
+  let version: string;
+  let spent: { userEnteredValue?: Record<string, string | number> };
+  let lost: boolean;
+  beforeEach(() => {
+    version = "10";
+    lost = false;
+    spent = { userEnteredValue: { numberValue: 2.01 } };
+    fake.live.mockResolvedValue(admin);
+    fake.docs.set("links/project", { fileId: "sheet", authMode: "service_account" });
+    fake.docs.set(CONFIG + "/" + projectConfigDoc("project"), { driveBudgetMode: true, driveBudgetApplied: { fileId: "sheet", id: "applied" } });
+    fake.docs.set(thread.path + "/uploads/file", { name: "original.pdf", objectKey: "staged", contentType: "application/pdf", expiresAt: Date.now() + 60000 });
+    const ids = ["a", "b"];
+    for (const id of ids) fake.docs.set(line(id), { id, projectId: "project" });
+    fake.budgetView.mockResolvedValue({ analyzedAt: date, items: Object.fromEntries(ids.map((name, i) => [name, {
+      name, chapter: "", outsideObjective: false, sources: [{ tab: "Plan", range: "A" + (i + 2) }],
+    }])) });
+    fake.version.mockImplementation(async () => ({ version }));
+    const markers: unknown[] = [];
+    let other = {};
+    const text = (stringValue: string) => ({ userEnteredValue: { stringValue } });
+    fake.grid.mockImplementation(async request => {
+      if (request.method === "POST") {
+        const [marker, first, second] = request.data.requests;
+        expect(first.updateCells.start).toEqual({ sheetId: 7, rowIndex: 1, columnIndex: 2 });
+        expect(second.updateCells.start).toEqual({ sheetId: 7, rowIndex: 2, columnIndex: 2 });
+        expect(first.updateCells.fields).toBe("userEnteredValue");
+        markers.push(marker.createDeveloperMetadata.developerMetadata);
+        spent = first.updateCells.rows[0].values[0];
+        other = second.updateCells.rows[0].values[0];
+        version = "11";
+        if (lost) throw new Error("response lost");
+        return {};
+      }
+      return { data: { developerMetadata: markers, sheets: [{ properties: { title: "Plan", sheetId: 7 }, data: [{ rowData: [
+        { values: ["Partida", "Fuera de objetivo", "Gasto (CRC)"].map(text) },
+        { values: [text("a"), text("No"), spent] }, { values: [text("b"), text("No"), other] },
+      ] }] }] } };
+    });
+    fake.receipt.mockImplementation(async (_actor, request: Request, operation) => {
+      const form = await request.formData();
+      expect(form.getAll("budgetLineIds")).toEqual(ids);
+      expect((form.get("file") as File).name).toBe("original.pdf");
+      expect(form.get("documentType")).toBe("invoice");
+      const { firestore } = await import("@/lib/firebase-admin");
+      await firestore.runTransaction(async tx => {
+        await operation.validate(tx);
+        tx.create(firestore.collection(EXPENSE_DOCUMENTS).doc("doc1"), { ...args, projectId: "project" });
+        operation.record(tx, "doc1");
+      });
+      return Response.json({ id: "doc1" });
+    });
+  });
+
+  it("requires explicit approval of the paid total, verifies both cells and saves one original without a payment", async () => {
+    const reviewed = await propose();
+    expect(reviewed.action?.invoice?.changes.map(c => [c.address, c.before, c.after])).toEqual([["C2", 2.01, 12.12], ["C3", 0, 10.11]]);
+    expect(fake.receipt).not.toHaveBeenCalled();
+    const approval = { id: reviewed.id, revision: reviewed.revision, action: "approve" as const };
+    await expect(respondToRun(admin, thread, approval)).rejects.toThrow("invoice_review_required");
+    await expect(respondToRun(admin, thread, { ...approval, confirmedPaid: true, fields: { amount: 999 } })).rejects.toThrow("invoice_review_required");
+    expect((await approve(reviewed)).completed[0]).toMatchObject({ tool: "saveDriveInvoice", id: "doc1", href: expect.stringContaining("expenseRecord=doc1") });
+    await expect(approve(reviewed)).rejects.toThrow("run_changed");
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
+    expect(fake.payment).not.toHaveBeenCalled();
+    expect(spent.userEnteredValue?.numberValue).toBe(12.12);
+    const again = await readRun(thread);
+    await expect(proposeAgentAction(admin, thread, again!, "saveDriveInvoice", args, [])).rejects.toThrow("invoice_already_recorded");
+  });
+
+  it("checks the batch marker after a lost response and never adds the invoice twice", async () => {
+    lost = true;
+    const failed = await approve(await propose());
+    expect(failed.pending).toMatchObject({ kind: "retry", question: expect.stringContaining("Comprobante guardado") });
+    const retried = await respondToRun(admin, thread, { id: failed.id, revision: failed.revision, action: "retry" });
+    expect(retried.completed[0]?.id).toBe("doc1");
+    expect(fake.grid.mock.calls.filter(([r]) => r.method === "POST")).toHaveLength(1);
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a formula, a different project, an unowned upload, a foreign currency and an unbalanced split", async () => {
+    const run = await start();
+    const attempt = (changes = {}) => proposeAgentAction(admin, thread, run, "saveDriveInvoice", { ...args, ...changes }, []);
+    await expect(attempt({ uploadId: "foreign" })).rejects.toThrow("upload_unavailable");
+    await expect(attempt({ currency: "USD" })).rejects.toThrow("invoice_project_currency_required");
+    await expect(attempt({ amount: 21 })).rejects.toThrow("invoice_allocations_must_equal_total");
+    fake.docs.set(line("a"), { projectId: "elsewhere", id: "a" });
+    await expect(attempt()).rejects.toThrow("target_changed");
+    spent = { userEnteredValue: { formulaValue: "=SUM(E5:E7)" } };
+    await expect(attempt()).rejects.toThrow("invoice_check_budget_row");
+    expect(fake.receipt).not.toHaveBeenCalled();
+  });
+
+  it("blocks editors, read links and revoked admin access and refuses an outdated preview", async () => {
+    const review = await propose();
+    for (const person of [actor, { ...admin, accessLinkId: "read" }, { ...admin, projectMembershipVerified: false }]) {
+      fake.live.mockResolvedValue(person);
+      await expect(approve(review)).rejects.toThrow("access_required");
+    }
+    fake.live.mockResolvedValue(admin);
+    version = "13";
+    expect((await approve(review)).completed).toHaveLength(0);
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(fake.grid.mock.calls.some(([r]) => r.method === "POST")).toBe(false);
+  });
 });

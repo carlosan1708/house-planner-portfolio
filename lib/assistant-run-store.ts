@@ -34,6 +34,10 @@ const lease = () => Date.now() + 300_000;
 export const recordVersion = (snapshot: FirebaseFirestore.DocumentSnapshot) =>
   snapshot.updateTime ? `${snapshot.updateTime.seconds}:${snapshot.updateTime.nanoseconds}` : "";
 
+export class ToolFailure extends Error {
+  constructor(readonly code: string, readonly retryable: boolean) { super(code); }
+}
+
 export class RunConflict extends Error {}
 export class SourceChanged extends Error {}
 
