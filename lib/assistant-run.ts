@@ -5,7 +5,7 @@ import type { MemberRecord } from "./project";
 import { formatAssistantActionFeedback, type AgentAction, type AgentFields } from "./assistant-run-types";
 import { invoiceAdmin } from "./assistant-invoice";
 import { actionFields, applyAgentAction, duplicateFinancialRecords, expenseEditor, liveAgent, prepareAction, ToolFailure } from "./assistant-app-tools";
-import { agentId, changeRun, checkpoint, checkRun, claimExecution, claimPlanning, readRun, RunConflict, SourceChanged, type Run } from "./assistant-run-store";
+import { agentId, canReviseInvoice, changeRun, checkpoint, checkRun, claimExecution, claimPlanning, readRun, RunConflict, SourceChanged, type Run } from "./assistant-run-store";
 
 type Conversation = FirebaseFirestore.DocumentReference;
 const todayInCostaRica = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Costa_Rica", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
@@ -51,7 +51,7 @@ function actionKey(action: AgentAction) {
 
 export async function visibleRun(actor: MemberRecord, run: Run | null) {
   if (!run || !expenseEditor(actor) || !actor.projectMembershipVerified || actor.anonymousLink) return null;
-  if (run.action?.tool === "saveDriveInvoice" && !invoiceAdmin(actor)) return null;
+  if ((run.invoiceReview || run.action?.tool === "saveDriveInvoice") && !invoiceAdmin(actor)) return null;
   if (await validSources(actor, run.sources)) return run;
   return { ...run, pending: { kind: "continue" as const, question: run.language === "es" ? "Una fuente cambió. Retomá la consulta con las fuentes actuales." : "A source changed. Resume to check the current sources." }, completed: [] };
 }
@@ -127,7 +127,7 @@ async function executeRunAction(actor: MemberRecord, conversation: Conversation,
   }
 }
 
-export type RunResponse = { id: string; revision: number; action: "answer" | "approve" | "retry" | "continue" | "cancel" | "save"; answer?: string; confirmedPaid?: boolean; fields?: AgentFields };
+export type RunResponse = { id: string; revision: number; action: "answer" | "reviseInvoice" | "approve" | "retry" | "continue" | "cancel" | "save"; answer?: string; confirmedPaid?: boolean; fields?: AgentFields };
 
 export async function respondToRun(actor: MemberRecord, conversation: Conversation, input: RunResponse) {
   const live = await liveAgent(actor);
@@ -136,12 +136,18 @@ export async function respondToRun(actor: MemberRecord, conversation: Conversati
   const run = await changeRun(conversation, live, (current) => {
     const state = checkRun(current, input);
     const expired = state.leaseUntil < Date.now();
-    if (input.action === "cancel") return { ...state, status: "complete", pending: null, action: null, operationId: null, sources: [], targets: [], answer: null };
+    if (input.action === "cancel") return { ...state, status: "complete", pending: null, action: null, operationId: null, sources: [], targets: [], answer: null, invoiceFollowup: false };
     if (!expenseEditor(live)) throw new RunConflict("expenses_editor_access_required");
-    if (state.action?.tool === "saveDriveInvoice" && !invoiceAdmin(live)) throw new RunConflict("budget_admin_access_required");
+    if ((input.action === "reviseInvoice" || state.invoiceReview || state.action?.tool === "saveDriveInvoice") && !invoiceAdmin(live)) throw new RunConflict("budget_admin_access_required");
     if (sourceChanged) {
       if (input.action !== "continue") throw new RunConflict("source_changed");
       return { ...claimPlanning(state), sources: [], answer: null, action: null, operationId: null, targets: [] };
+    }
+    if (input.action === "reviseInvoice") {
+      const answer = input.answer?.trim();
+      if (!canReviseInvoice(state) || !answer || answer.length > 1000) throw new RunConflict("invalid_answer");
+      // A correction invalidates the old preview and starts planning again. It can never execute it.
+      return { ...claimPlanning(state), invoiceReview: true, invoiceFollowup: false, answer, action: null, operationId: null, targets: [] };
     }
     if (input.action === "answer" && state.status === "input" && state.pending?.kind === "input") {
       const answer = input.answer?.trim().slice(0, 1000);

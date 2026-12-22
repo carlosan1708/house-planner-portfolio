@@ -415,6 +415,56 @@ test("an editor can ask about an invoice but cannot start the combined save", as
   await expect(page.getByRole("button", { name: "Resumila" })).toBeVisible();
 });
 
+test("a chat correction replaces an invoice choice with a new detail preview on the same upload", async ({ page }) => {
+  const answer = "No es el tubo, son clavos. Creá una línea de materiales de construcción varios. Total 37404, ya pagué.";
+  const pending = { id: "invoice", revision: 4, invoiceAttachment: true, active: true, completed: [],
+    pending: { kind: "input", question: "¿Qué línea?", options: [{ id: "tube", label: "Tubo rectangular" }] } };
+  const review = { ...pending, revision: 6, pending: { kind: "review", question: "Revisá los datos", action: {
+    tool: "saveDriveInvoice", fields: { vendor: "Ferretería de prueba", reference: "F-15", documentDate: "2026-02-21", amount: 37404, currency: "CRC" },
+    labels: { uploadId: "ferreteria.pdf" },
+    invoice: { changes: [{ budgetLineId: "a", label: "Consumibles", tab: "Presupuesto", address: "G12", amount: 37404, before: 0, after: 37404,
+      details: ["↳ Factura · F-15 · Materiales de construcción varios · Clavos · CRC 37404.00"] }] },
+  } } };
+  const requests: object[] = [];
+  let uploads = 0;
+  await page.setViewportSize({ width: 320, height: 690 });
+  await page.route("**/api/assistant/conversations**", route => route.fulfill({ json: { conversations: [] } }));
+  await page.route("**/api/assistant/documents**", route => route.fulfill({ json: { status: "ready" } }));
+  await page.route("**/api/assistant/chat", route => {
+    uploads++;
+    return route.fulfill({ contentType: "text/event-stream", body: sse("conversation", { id: "thread" }) +
+      sse("text_delta", { delta: pending.pending.question }) + sse("run", { run: pending }) + sse("done", {}) });
+  });
+  await page.route("**/api/assistant/runs", route => {
+    requests.push(route.request().postDataJSON());
+    return requests.length === 1 ? route.fulfill({ status: 503 }) : route.fulfill({ json: { conversation: { messages: [], run: review } } });
+  });
+  await page.goto(url + "/?visual=1");
+  await page.getByRole("button", { name: "Abrir asistente del proyecto" }).click();
+  await page.locator('input[type="file"]').setInputFiles({ name: "ferreteria.pdf", mimeType: "application/pdf", buffer: Buffer.from("demo") });
+  const chat = page.getByRole("textbox", { name: "Pregunta para el asistente del proyecto" });
+  await chat.fill("Registrá esta factura");
+  await chat.press("Enter");
+  await expect(page.getByRole("button", { name: "Tubo rectangular" })).toBeVisible();
+  await expect(page.getByText("¿Qué línea?", { exact: true })).toHaveCount(1);
+  await chat.fill(answer);
+  await chat.press("Enter");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(chat).toHaveValue(answer);
+  await chat.press("Enter");
+  await expect(page.getByText(/Nuevas líneas de detalle · 1/)).toBeVisible();
+  await expect(page.getByText(/Materiales de construcción varios · Clavos/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Tubo rectangular" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Actualizar Drive y crear comprobante" })).toBeEnabled();
+  await expect(chat).toHaveValue("");
+  await chat.fill("Sí");
+  await chat.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("Usá la tarjeta");
+  expect(uploads).toBe(1);
+  expect(requests).toHaveLength(2);
+  for (const request of requests) expect(request).toMatchObject({ action: "reviseInvoice", revision: 4, id: "invoice", conversationId: "thread", projectId: "alpha", answer });
+});
+
 test("reviews an invoice for Drive before saving on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 690 });
   const requests: unknown[] = [];

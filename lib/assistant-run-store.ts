@@ -24,6 +24,8 @@ export type Run = {
   answer: string | null;
   leaseUntil: number;
   lastTool: string | null;
+  invoiceReview?: boolean;
+  invoiceFollowup?: boolean;
   image?: { plan: PlanRef | null; choices: Record<string, string>; pageCount: number; evidence: SheetEvidence[]; progress?: ImageProgress } | null;
 };
 export type TargetVersion = { collection: string; id: string; version: string };
@@ -45,6 +47,14 @@ export function ownsConversation(data: FirebaseFirestore.DocumentData | undefine
   return !!data && !data.deletedAt && data.projectId === actor.projectId && data.createdByUid === actor.uid;
 }
 
+export function canReviseInvoice(run: Run) {
+  return !run.image && run.uploads.length === 1 && !run.completed.length && (
+    (run.status === "input" && run.pending?.kind === "input") ||
+    (run.status === "review" && run.action?.tool === "saveDriveInvoice") ||
+    (run.status === "complete" && run.invoiceFollowup === true)
+  );
+}
+
 export function runView(run: Run | null): AgentRunView | null {
   if (!run) return null;
   let pending = run.pending;
@@ -56,6 +66,7 @@ export function runView(run: Run | null): AgentRunView | null {
   }
   return { id: run.id, revision: run.revision, pending, completed: run.completed.map(({ key, ...outcome }) => { void key; return outcome; }),
     active: run.status !== "complete",
+    ...(canReviseInvoice(run) ? { invoiceAttachment: true } : {}),
     ...(run.image ? { imageWorkflow: true, ...(run.status === "executing" && !pending ? { imageProgress: run.image.progress ?? { stage: "reading" } } : {}) } : {}) };
 }
 
@@ -83,12 +94,12 @@ export function checkRun(current: Run | null, expected: { id: string; revision: 
   return current;
 }
 
-export async function startRun(conversation: FirebaseFirestore.DocumentReference, actor: MemberRecord, goal: string, language: Run["language"], uploads: string[]) {
+export async function startRun(conversation: FirebaseFirestore.DocumentReference, actor: MemberRecord, goal: string, language: Run["language"], uploads: string[], invoiceReview = false) {
   return changeRun(conversation, actor, (current) => {
     if (current && current.status !== "complete") throw new RunConflict("run_pending");
     return {
       id: randomUUID(), revision: 0, goal, language, status: "planning", pending: null, completed: [], action: null,
-      operationId: null, sources: [], uploads, targets: [], answer: null, leaseUntil: lease(), lastTool: null,
+      operationId: null, sources: [], uploads, targets: [], answer: null, leaseUntil: lease(), lastTool: null, invoiceReview,
     };
   });
 }

@@ -86,6 +86,7 @@ vi.mock("@/lib/assistant-plan-sources", () => ({
 }));
 
 import { runAssistantTurn } from "@/lib/assistant-service";
+import { requestsInvoiceReview } from "@/lib/assistant";
 import { conversationRef, readRun, startRun } from "@/lib/assistant-run-store";
 import { directlyRequestedDate, proposeAgentAction, requestedConfirmation, requestRunInput, respondToRun } from "@/lib/assistant-run";
 import { askForPlan, readAssistantImage, respondToImageRun } from "@/lib/assistant-image-run";
@@ -316,6 +317,7 @@ describe("invoice approval in the linked spreadsheet", () => {
   const line = (id: string) => BUDGET_LINES + "/" + projectScopedId(actor.projectId, id);
   let version: string;
   let spent: { userEnteredValue?: Record<string, string | number> };
+  let expectedLines: string[];
   let dropDetails: boolean;
   let lost: boolean;
   beforeEach(() => {
@@ -328,6 +330,7 @@ describe("invoice approval in the linked spreadsheet", () => {
     fake.docs.set(CONFIG + "/" + projectConfigDoc("project"), { driveBudgetMode: true, driveBudgetApplied: { fileId: "sheet", id: "applied" } });
     fake.docs.set(thread.path + "/uploads/file", { name: "original.pdf", objectKey: "staged", contentType: "application/pdf", expiresAt: Date.now() + 60000 });
     const ids = ["a", "b"];
+    expectedLines = ids;
     for (const id of ids) fake.docs.set(line(id), { id, projectId: "project" });
     fake.budgetView.mockResolvedValue({ analyzedAt: date, items: Object.fromEntries(ids.map((name, i) => [name, {
       name, chapter: "", outsideObjective: false, sources: [{ tab: "Plan", range: "A" + (i + 2) }],
@@ -339,17 +342,20 @@ describe("invoice approval in the linked spreadsheet", () => {
     const text = (stringValue: string) => ({ userEnteredValue: { stringValue } });
     fake.grid.mockImplementation(async request => {
       if (request.method === "POST") {
-        const [marker, first, second, insertB, detailB, , insertA, detailA] = request.data.requests;
-        expect(insertB.insertDimension.range).toMatchObject({ startIndex: 3, endIndex: 4 });
-        expect(insertA.insertDimension.range).toMatchObject({ startIndex: 2, endIndex: 4 });
+        const [marker, first, second, insertB, detailB] = request.data.requests;
+        const [insertA, detailA] = request.data.requests.slice(-3);
+        if (expectedLines.length === 2) {
+          expect(insertB.insertDimension.range).toMatchObject({ startIndex: 3, endIndex: 4 });
+          expect(second.updateCells.start).toEqual({ sheetId: 7, rowIndex: 2, columnIndex: 2 });
+          secondDetails = detailB.updateCells.rows;
+          other = second.updateCells.rows[0].values[0];
+        }
+        expect(insertA.insertDimension.range).toMatchObject({ startIndex: 2, endIndex: expectedLines.length === 2 ? 4 : 3 });
         firstDetails = dropDetails ? [] : detailA.updateCells.rows;
-        secondDetails = detailB.updateCells.rows;
         expect(first.updateCells.start).toEqual({ sheetId: 7, rowIndex: 1, columnIndex: 2 });
-        expect(second.updateCells.start).toEqual({ sheetId: 7, rowIndex: 2, columnIndex: 2 });
         expect(first.updateCells.fields).toBe("userEnteredValue");
         markers.push(marker.createDeveloperMetadata.developerMetadata);
         spent = first.updateCells.rows[0].values[0];
-        other = second.updateCells.rows[0].values[0];
         version = "11";
         if (lost) throw new Error("response lost");
         return {};
@@ -361,21 +367,21 @@ describe("invoice approval in the linked spreadsheet", () => {
     });
     fake.receipt.mockImplementation(async (_actor, request: Request, operation) => {
       const form = await request.formData();
-      expect(form.getAll("budgetLineIds")).toEqual(ids);
+      expect(form.getAll("budgetLineIds")).toEqual(expectedLines);
       expect((form.get("file") as File).name).toBe("original.pdf");
       expect(form.get("documentType")).toBe("invoice");
       const { firestore } = await import("@/lib/firebase-admin");
       await firestore.runTransaction(async tx => {
         await operation.validate(tx);
-        tx.create(firestore.collection(EXPENSE_DOCUMENTS).doc("doc1"), { ...args, projectId: "project" });
+        tx.create(firestore.collection(EXPENSE_DOCUMENTS).doc("doc1"), { ...args, vendor: form.get("vendor"), amount: Number(form.get("amount")), projectId: "project" });
         operation.record(tx, "doc1");
       });
       return Response.json({ id: "doc1" });
     });
   });
 
-  const turn = () => runAssistantTurn(admin, { conversationId: thread.id, language: "es",
-    message: "Revisá esta factura, actualizá Gasto en la hoja de Drive vinculada y creá un comprobante.",
+  const turn = (message = "Revisá esta factura, actualizá Gasto en la hoja de Drive vinculada y creá un comprobante.") => runAssistantTurn(admin, { conversationId: thread.id, language: "es",
+    message,
     file: new File(["synthetic invoice"], "original.pdf", { type: "application/pdf" }),
   });
   const call = (name: string, args: object = {}) => ({ functionCalls: [{ name, args, id: name }] });
@@ -389,6 +395,124 @@ describe("invoice approval in the linked spreadsheet", () => {
       return replies.shift()?.(run!.uploads[0]) || { text: "Todo guardado" };
     });
   }
+
+  it.each([
+    ["Registrá esta factura", true], ["Creá una línea de materiales para los clavos", true],
+    ["Registrá esta factura, ya realicé el pago", true],
+    ["Revisá esta factura para actualizar Gasto en el Excel de Drive y crear un comprobante con el archivo adjunto. No registres un pago.", true],
+    ["Review this invoice to update spending in the linked Drive sheet and create a receipt with the attached file. Do not record a payment.", true],
+    ["Summarize this invoice without saving it.", false], ["Summarize this invoice", false],
+    ["¿Esta factura ya está registrada?", false], ["¿Ya está guardada la factura?", false],
+    ["Agregá un renglón de ferretería", true], ["Save this invoice", true],
+    ["Resumí esta factura sin guardarla.", false], ["No actualices el Excel", false],
+    ["Registrá solo el pago de esta factura", false], ["Creá una compra a crédito", false],
+    ["¿Cuál es el total de la factura?", false],
+  ] as const)("routes the request %s without requiring the spreadsheet name", (message, expected) => {
+    expect(requestsInvoiceReview(message)).toBe(expected);
+  });
+
+  const hardware = { vendor: "Ferretería sintética", reference: "F-15", amount: 37404, currency: "CRC",
+    documentDate: date, products: ["Clavos de acero"], paymentEvidence: "Pagada" };
+  const nails = (uploadId: string) => call("saveDriveInvoice", { ...args, uploadId, vendor: hardware.vendor, amount: hardware.amount,
+    allocations: [{ budgetLineId: "a", amount: hardware.amount, description: "Materiales de construcción varios · Clavos de acero" }] });
+  const hardwareBudget = () => fake.budget.mockResolvedValue({ lines: [
+    { id: "a", item: "Formaleta / madera / consumibles", chapter: "Obra" },
+    { id: "b", item: "Tubo rectangular galvanizado", chapter: "Metal", supplier: hardware.vendor },
+  ] });
+
+  it("uses the product instead of the supplier and declines redundant date, total and payment questions", async () => {
+    model([
+      () => call("findPayments", { reference: hardware.reference }),
+      () => call("requestInput", { missing: "amount" }), () => call("requestInput", { missing: "documentDate" }),
+      () => call("requestInput", { missing: "payment" }), nails,
+    ], JSON.stringify(hardware));
+    hardwareBudget();
+    const result = await turn("Registrá esta factura, ya la pagué.");
+    const evidence = JSON.parse(fake.generate.mock.calls[1][1].contents[0].parts[1].text).invoiceEvidence;
+    const input = fake.generate.mock.calls[1][1].config.tools[0].functionDeclarations.find((tool: { name: string }) => tool.name === "requestInput");
+    expect(input.parametersJsonSchema.properties.missing.enum).toEqual(["line"]);
+    expect(evidence.budgetCandidates.map((item: { id: string }) => item.id)).toEqual(["a"]);
+    expect(result.run?.pending?.kind).toBe("review");
+    expect(result.text).not.toContain("¿");
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(fake.grid.mock.calls.every(([request]) => !request.method)).toBe(true);
+  });
+
+  it("asks only for a genuinely missing total, accepts the answer in chat and reuses the attachment", async () => {
+    model([() => call("requestInput", { missing: "amount" }),
+      () => call("findPayments", { reference: "F-15" }), nails], JSON.stringify({ ...hardware, amount: null }));
+    hardwareBudget();
+    const result = await turn("Agregá una línea de materiales varios para los clavos");
+    expect(result.text).toBe("¿Cuál es el total de la factura con impuestos y descuentos?");
+    const pending = (await readRun(thread))!;
+    const planning = await respondToRun(admin, thread, { id: pending.id, revision: pending.revision, action: "answer", answer: "37404" });
+    const reviewed = await runAssistantTurn(admin, { conversationId: thread.id, message: planning.goal, language: "es", resume: planning, resumeResponse: planning.answer! });
+    expect(reviewed.run?.pending?.kind).toBe("review");
+    expect(fake.generate.mock.calls.at(-1)![1].contents.some((c: { parts: { text?: string }[] }) => c.parts.some(p => p.text?.includes('"userAnswer":"37404"')))).toBe(true);
+    expect(fake.storageSave).toHaveBeenCalledTimes(1);
+    expect(fake.receipt).not.toHaveBeenCalled();
+  });
+
+  it("can preview a detail after a read-only summary without picking up another project's file", async () => {
+    model([() => ({ text: "Clavos de acero" }), () => call("findPayments", { reference: "F-15" }), nails], JSON.stringify(hardware));
+    hardwareBudget();
+    const summary = await turn("Resumí esta factura sin guardarla.");
+    expect(summary.run).toMatchObject({ active: false, invoiceAttachment: true });
+    const correction = { id: summary.run!.id, revision: summary.run!.revision, action: "reviseInvoice" as const, answer: "Creá una línea para los clavos" };
+    fake.live.mockResolvedValueOnce({ ...admin, projectId: "other" });
+    await expect(respondToRun(admin, thread, correction)).rejects.toThrow("project_access_required");
+    const planning = await respondToRun(admin, thread, correction);
+    const review = await runAssistantTurn(admin, { conversationId: thread.id, message: planning.goal, language: "es", resume: planning, resumeResponse: planning.answer! });
+    expect(review.run?.pending?.kind).toBe("review");
+    expect(fake.storageSave).toHaveBeenCalledTimes(1);
+    expect(fake.receipt).not.toHaveBeenCalled();
+  });
+
+  it("reuses a staged invoice after a free-text correction, then inserts a named detail only on approval", async () => {
+    const initial = await startRun(thread, admin, "Revisá la factura", "es", ["file"]);
+    const old = await requestRunInput(admin, thread, initial, {
+      question: "¿Qué línea?", options: [{ id: "b", label: "Tubo rectangular" }],
+    }, []);
+    const answer = "No es el tubo, son clavos. Creá una línea de materiales de construcción varios. El total es 37404 y ya pagué.";
+    const correction = { action: "reviseInvoice" as const, id: old.id, revision: old.revision, answer };
+    fake.live.mockResolvedValueOnce(actor);
+    await expect(respondToRun(actor, thread, correction)).rejects.toThrow("budget_admin_access_required");
+    const planning = await respondToRun(admin, thread, correction);
+    expect(planning).toMatchObject({ status: "planning", answer, uploads: ["file"], action: null, operationId: null });
+    model([() => call("findPayments", { reference: hardware.reference }), nails], JSON.stringify(hardware));
+    hardwareBudget();
+    const result = await runAssistantTurn(admin, { conversationId: thread.id, message: planning.goal, language: "es", resume: planning, resumeResponse: answer });
+    expect(result.run?.pending?.kind).toBe("review");
+    const review = (await readRun(thread))!;
+    const detail = "↳ Factura · F-15 · Materiales de construcción varios · Clavos de acero · CRC 37404.00";
+    expect(review.action?.invoice?.changes).toEqual([expect.objectContaining({ budgetLineId: "a", before: 2.01, after: 37406.01, details: [detail] })]);
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(fake.payment).not.toHaveBeenCalled();
+    await expect(respondToRun(admin, thread, correction)).rejects.toThrow("run_changed");
+    expectedLines = ["a"];
+    const saved = await approve(review);
+    expect(saved.completed[0]).toMatchObject({ tool: "saveDriveInvoice", id: "doc1" });
+    await expect(approve(review)).rejects.toThrow("run_changed");
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
+    expect(fake.payment).not.toHaveBeenCalled();
+    const writes = fake.grid.mock.calls.filter(([request]) => request.method === "POST");
+    expect(writes).toHaveLength(1);
+    const batch = writes[0][0].data.requests;
+    expect(batch).toHaveLength(5);
+    expect(batch[1].updateCells.rows[0].values[0].userEnteredValue.numberValue).toBe(37406.01);
+    expect(batch[2].insertDimension.range).toMatchObject({ dimension: "ROWS", startIndex: 2, endIndex: 3 });
+    expect(batch[3].updateCells.rows).toEqual([{ values: [expect.objectContaining({ userEnteredValue: { stringValue: detail } })] }]);
+  });
+
+  it("invalidates an old approval after correction and refuses revision of a cancelled run", async () => {
+    const review = await propose();
+    const planning = await respondToRun(admin, thread, { id: review.id, revision: review.revision, action: "reviseInvoice", answer: "Son clavos" });
+    expect(planning.action).toBeNull();
+    await expect(approve(review)).rejects.toThrow("run_changed");
+    const cancelled = await respondToRun(admin, thread, { id: planning.id, revision: planning.revision, action: "cancel" });
+    await expect(respondToRun(admin, thread, { id: cancelled.id, revision: cancelled.revision, action: "reviseInvoice", answer: "Clavos" })).rejects.toThrow("invalid_answer");
+    expect(fake.receipt).not.toHaveBeenCalled();
+  });
 
   it("preloads candidates and reaches a single review in three model calls", async () => {
     model([

@@ -2,6 +2,7 @@
 
 import { FormEvent, KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { AssistantCitation, AssistantMessage, AssistantProposal, AssistantStage } from "@/lib/assistant";
+import { requestsInvoiceReview } from "@/lib/assistant";
 import { AGENT_FILE_LIMIT, AGENT_FILE_TYPES, formatAssistantActionFeedback, type AgentFields, type AgentOutcome, type AgentRunView, type AgentView, type ImageProgress } from "@/lib/assistant-run-types";
 import { workspacePathWithLanguage } from "@/lib/workspace-navigation";
 import { AssistantAnswer, AssistantSources } from "./AssistantAnswer";
@@ -232,6 +233,20 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
   const send = async (textValue?: string) => {
     let text = (textValue ?? draft).trim();
     if (!text || busy) return;
+    const correction = !attachment && canReviewInvoice && run?.invoiceAttachment && requestsInvoiceReview(text);
+    const freeAnswer = run?.pending?.kind === "input" && !run.pending.options.length;
+    if (!attachment && canReviewInvoice && run?.invoiceAttachment && (correction || run.pending?.kind === "review" || freeAnswer)) {
+      if (run.pending?.kind === "review" && attachmentReply(text)) {
+        setError(tr(language, "Use the review card to approve or cancel. You can type corrections here.", "Usá la tarjeta para aprobar o cancelar. Podés escribir correcciones acá."));
+        return;
+      }
+      if (text.length > 1000) {
+        setError(tr(language, "Keep the correction under 1,001 characters.", "La corrección admite hasta 1.000 caracteres."));
+        return;
+      }
+      await respond(freeAnswer && !correction ? "answer" : "reviseInvoice", { answer: text });
+      return;
+    }
     setDraft("");
     setError("");
     if (attachment) {
@@ -366,7 +381,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     }
   };
 
-  const respond = async (action: "answer" | "approve" | "retry" | "continue" | "cancel" | "save", input?: { answer?: string; confirmedPaid?: boolean; fields?: AgentFields }) => {
+  const respond = async (action: "answer" | "reviseInvoice" | "approve" | "retry" | "continue" | "cancel" | "save", input?: { answer?: string; confirmedPaid?: boolean; fields?: AgentFields }) => {
     if (!run || !conversationId || busy) return;
     setBusy(true);
     setError("");
@@ -380,6 +395,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
         throw Object.assign(new Error(failure?.error || "action"), { status: response.status });
       }
       const data = await response.json() as { conversation: { messages: AssistantMessage[]; run?: AgentRunView | null }; view?: AgentView | null };
+      if (input?.answer && input.answer === draft.trim()) setDraft("");
       setMessages(data.conversation.messages);
       setRun(data.conversation.run || null);
       applyView(data.view);
@@ -501,7 +517,12 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
             {tr(language, ...imageStageLabels[run?.imageProgress?.stage ?? "reading"])}
             {run?.imageProgress?.total ? ` ${run.imageProgress.current ?? 0}/${run.imageProgress.total}` : ""}
           </p>}
-          {run && <AssistantRunCard run={run} language={language} busy={busy} onRespond={(action, input) => void respond(action, input)} />}
+          {run && <AssistantRunCard run={run} language={language} busy={busy}
+            lastAnswer={messages.at(-1)?.role === "assistant" ? messages.at(-1)?.text : undefined}
+            onRespond={(action, input) => void respond(action, input)} />}
+          {run?.active && run.invoiceAttachment && canReviewInvoice && <p className="assistant-progress">
+            {tr(language, "To correct an item or add a detail row under an existing budget item, type it in the chat.", "Podés corregir el producto o pedir una línea de detalle bajo una partida existente desde el chat.")}
+          </p>}
           {attachment && !busy && <>
             {attachment.saveRequest && canReviewInvoice && <article className="assistant-message user"><p>{attachment.saveRequest}</p></article>}
             <article className="assistant-message assistant">

@@ -17,7 +17,7 @@ export type AgentPending =
   | { kind: "retry"; question: string }
   | { kind: "continue"; question: string };
 export type ImageProgress = { stage: "reading" | "analyzing" | "generating" | "saving"; current?: number; total?: number };
-export type AgentRunView = { id: string; revision: number; pending: AgentPending | null; completed: AgentOutcome[]; active: boolean; imageWorkflow?: boolean; imageProgress?: ImageProgress };
+export type AgentRunView = { id: string; revision: number; pending: AgentPending | null; completed: AgentOutcome[]; active: boolean; invoiceAttachment?: boolean; imageWorkflow?: boolean; imageProgress?: ImageProgress };
 export type AgentView = { href: string; label: string };
 export const AGENT_FILE_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp"] as const;
 export const AGENT_FILE_LIMIT = 8 * 1024 * 1024;
