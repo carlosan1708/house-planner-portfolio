@@ -24,7 +24,7 @@ test.beforeAll(async () => {
           return <>
             <button onClick={() => setProjectId("beta")}>Switch project</button>
             <AssistantIndexStatus key={projectId} id="invoice" projectId={projectId} language="es" />
-            <AssistantPanel projectId={projectId} language={language} role="admin" canBudget canDocuments canNotes canExpenses onOpenBudget={() => {}} />
+            <AssistantPanel projectId={projectId} language={language} role={location.search.includes("editor=1") ? "editor" : "admin"} canBudget canDocuments canNotes canExpenses onOpenBudget={() => {}} />
           </>;
         }
         createRoot(document.getElementById("root")).render(<Workspace />);
@@ -341,6 +341,80 @@ test("keeps the answer free of inline links and folds document pages under Sourc
   expect((await download).suggestedFilename()).toBe("municipal.pdf");
 });
 
+test("invoice choices stay local until a specific request and never follow a new file", async ({ page }) => {
+  const sent: string[] = [];
+  await page.route("**/api/assistant/conversations**", route => route.fulfill({ json: { conversations: [] } }));
+  await page.route("**/api/assistant/documents**", route => route.fulfill({ json: { status: "ready" } }));
+  await page.route("**/api/assistant/chat", route => {
+    sent.push(route.request().postDataBuffer()!.toString());
+    return route.fulfill({ contentType: "text/event-stream", body: sse("text_delta", { delta: "Resumen solicitado" }) + sse("done", {}) });
+  });
+  await page.goto(url + "/?visual=1");
+  await page.getByRole("button", { name: "Abrir asistente del proyecto" }).click();
+  const attach = (name: string) => page.locator('input[type="file"]').setInputFiles({ name, mimeType: "application/pdf", buffer: Buffer.from("demo") });
+  await attach("primera.pdf");
+  await page.getByRole("button", { name: "Guardala" }).click();
+  await page.getByRole("button", { name: "No, volver" }).click();
+  await expect(page.getByText("primera.pdf")).toBeVisible();
+  await expect(page.getByText("¿Qué querés que haga con esta factura?")).toBeVisible();
+  await page.getByRole("textbox").fill("Guárdala, por favor.");
+  await page.getByRole("textbox").press("Enter");
+  await expect(page.getByText(/¿Querés que actualice el Excel/)).toBeVisible();
+  await page.getByRole("button", { name: "Quitar" }).click();
+  await attach("segunda.pdf");
+  await expect(page.getByText(/¿Querés que actualice el Excel/)).toHaveCount(0);
+  await page.getByRole("textbox").fill("sí");
+  await page.getByRole("textbox").press("Enter");
+  await expect(page.getByRole("alert")).toContainText("Elegí");
+  expect(sent).toEqual([]);
+  await page.getByRole("button", { name: "Resumila" }).click();
+  await expect(page.getByText("Resumen solicitado")).toBeVisible();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("segunda.pdf");
+  expect(sent[0]).toContain("Resumí esta factura sin guardarla");
+  expect(sent[0]).not.toMatch(/primera.pdf|Excel|Drive/);
+});
+
+test("a failed invoice preview keeps the file and waits for another explicit choice", async ({ page }) => {
+  let attempts = 0;
+  await page.route("**/api/assistant/conversations**", route => route.fulfill({ json: { conversations: [] } }));
+  await page.route("**/api/assistant/documents**", route => route.fulfill({ json: { status: "ready" } }));
+  await page.route("**/api/assistant/chat", route => {
+    attempts++;
+    return route.fulfill({ status: 503, body: "" });
+  });
+  await page.goto(url + "/?visual=1");
+  await page.getByRole("button", { name: "Abrir asistente del proyecto" }).click();
+  await page.locator('input[type="file"]').setInputFiles({ name: "pendiente.pdf", mimeType: "application/pdf", buffer: Buffer.from("demo") });
+  await page.getByRole("button", { name: "Guardala" }).click();
+  await page.getByRole("button", { name: "Sí, ver cambios" }).click();
+  await expect(page.getByRole("alert")).toContainText("no pudo completar");
+  await expect(page.getByText("pendiente.pdf")).toBeVisible();
+  await expect(page.getByText(/¿Querés que actualice el Excel/)).toBeVisible();
+  await expect(page.getByText(/Revisá esta factura para actualizar/)).toHaveCount(0);
+  await page.getByRole("textbox").fill("no");
+  await page.getByRole("textbox").press("Enter");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Guardala" })).toBeVisible();
+  await page.getByRole("button", { name: "Nueva conversación" }).click();
+  await expect(page.getByText("pendiente.pdf")).toHaveCount(0);
+  expect(attempts).toBe(1);
+});
+
+test("an editor can ask about an invoice but cannot start the combined save", async ({ page }) => {
+  await page.route("**/api/assistant/conversations**", route => route.fulfill({ json: { conversations: [] } }));
+  await page.route("**/api/assistant/documents**", route => route.fulfill({ json: { status: "ready" } }));
+  await page.goto(url + "/?visual=1&editor=1");
+  await page.getByRole("button", { name: "Abrir asistente del proyecto" }).click();
+  await page.locator('input[type="file"]').setInputFiles({ name: "editor.png", mimeType: "image/png", buffer: Buffer.from("test") });
+  await expect(page.getByRole("button", { name: "Guardala" })).toHaveCount(0);
+  await page.getByRole("textbox").fill("guardala");
+  await page.getByRole("textbox").press("Enter");
+  await expect(page.getByRole("alert")).toContainText("administrador del proyecto");
+  await expect(page.getByRole("button", { name: "Sí, ver cambios" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Resumila" })).toBeVisible();
+});
+
 test("reviews an invoice for Drive before saving on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 690 });
   const requests: unknown[] = [];
@@ -352,8 +426,12 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }) =>
   const run = { id: "invoice", active: true, revision: 1, completed: [], pending: { kind: "review", question: "Revisá la factura", action } };
   await page.route("**/api/assistant/conversations**", route => route.fulfill({ json: { conversations: [] } }));
   await page.route("**/api/assistant/documents**", route => route.fulfill({ json: { status: "ready" } }));
-  await page.route("**/api/assistant/chat", route => route.fulfill({ contentType: "text/event-stream", body:
-    sse("conversation", { id: "thread" }) + sse("text_delta", { delta: "Revisá la factura" }) + sse("run", { run }) + sse("done", { messageId: "review" }) }));
+  const chats: string[] = [];
+  await page.route("**/api/assistant/chat", route => {
+    chats.push(route.request().postDataBuffer()!.toString());
+    return route.fulfill({ contentType: "text/event-stream", body:
+      sse("conversation", { id: "thread" }) + sse("text_delta", { delta: "Revisá la factura" }) + sse("run", { run }) + sse("done", { messageId: "review" }) });
+  });
   await page.route("**/api/assistant/runs", route => {
     requests.push(route.request().postDataJSON());
     if (requests.length === 2) return route.fulfill({ json: { conversation: { messages: [], run: {
@@ -365,8 +443,25 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }) =>
   await page.goto(url + "/?visual=1");
   await page.getByRole("button", { name: "Abrir asistente del proyecto" }).click();
   await page.locator('input[type="file"]').setInputFiles({ name: action.labels.uploadId, mimeType: "application/pdf", buffer: Buffer.from("test") });
-  await page.getByRole("button", { name: "Revisar para Drive" }).click();
+  await expect(page.getByText("¿Qué querés que haga con esta factura?")).toBeVisible();
+  await page.getByRole("textbox").fill("guardala");
+  await page.getByRole("textbox").press("Enter");
+  await expect(page.getByText("¿Querés que actualice el Excel de Drive y cree un comprobante con esta factura?")).toBeVisible();
+  for (const size of [{ width: 320, height: 690 }, { width: 844, height: 390 }]) {
+    await page.setViewportSize(size);
+    const choice = page.getByRole("button", { name: "Sí, ver cambios" });
+    await expect(choice).toBeVisible();
+    expect(await choice.evaluate(node => node.clientHeight)).toBeGreaterThanOrEqual(42);
+    expect(await page.locator(".assistant-messages").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  }
+  expect(chats).toEqual([]);
+  expect(requests).toEqual([]);
+  await page.getByRole("textbox").fill("Sí, por favor");
+  await page.getByRole("textbox").press("Enter");
   await expect(page.getByText(/Presupuesto!G12/)).toBeVisible();
+  expect(chats).toHaveLength(1);
+  expect(chats[0]).toContain(action.labels.uploadId);
+  expect(chats[0]).toContain("actualizar Gasto en el Excel de Drive y crear un comprobante");
   await expect(page.getByText(/Dos piezas/)).toBeVisible();
   const confirm = page.getByRole("button", { name: "Actualizar Drive y crear comprobante" });
   await expect(confirm).toBeEnabled();
