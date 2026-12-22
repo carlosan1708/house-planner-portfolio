@@ -25,6 +25,35 @@ export function invoiceAdmin(actor: MemberRecord) {
     !actor.anonymousLink && !actor.accessLinkId;
 }
 
+// These failures cannot be repaired by asking the model to choose a different parent.
+// Only return known codes, never a provider message, URL or project identifier.
+export function invoicePreviewProblem(error: unknown) {
+  if (error instanceof RunConflict) {
+    return error.message === "invoice_check_budget_row_and_numeric_spending" ? "invoice_check_budget_row" : null;
+  }
+  if (error instanceof SourceChanged) {
+    if (error.message === "invoice_apply_linked_budget_first") return "invoice_link_mismatch";
+    if (error.message === "invoice_budget_unavailable") return "invoice_analysis_unavailable";
+    return "invoice_changed";
+  }
+  if (error instanceof ToolFailure && ["invoice_sheet_busy", "invoice_sheets_disabled", "invoice_read_limited", "invoice_check_drive"].includes(error.code))
+    return error.code;
+  return "invoice_preview_unavailable";
+}
+
+function sheetReadFailure(error: unknown): never {
+  const response = (error as { response?: { status?: number; data?: { error?: { details?: unknown } } } } | null)?.response;
+  const details = response?.data?.error?.details;
+  if (response?.status === 403 && Array.isArray(details) &&
+      details.some(d => d?.reason === "SERVICE_DISABLED" && d.metadata?.service === "sheets.googleapis.com"))
+    throw new ToolFailure("invoice_sheets_disabled", false);
+  if (response?.status === 429 || (response?.status ?? 0) >= 500)
+    throw new ToolFailure("invoice_read_limited", true);
+  if (response?.status === 401 || response?.status === 403 || response?.status === 404)
+    throw new ToolFailure("invoice_check_drive", false);
+  throw error;
+}
+
 function validateLink(config: FirebaseFirestore.DocumentData | undefined, link: FirebaseFirestore.DocumentData | undefined, review?: InvoiceReview) {
   const applied = config?.driveBudgetApplied;
   if (!config?.driveBudgetMode || !link?.fileId || !/^[\w-]+$/.test(link.fileId) || applied?.fileId !== link.fileId ||
@@ -66,7 +95,7 @@ export async function prepareInvoice(actor: MemberRecord, conversation: Conversa
   if (reserved.some(s => s.exists) || existing.docs.some(doc => !doc.data().deletedAt && identity(doc.data()) === identity(fields)))
     throw new RunConflict("invoice_already_recorded_check_receipts_and_sheet");
   const { client, fileId, analysisId, items } = await sheetContext(actor, fields);
-  const { version, changes } = await readInvoiceSheet(client, fileId, items, parts, String(fields.currency));
+  const { version, changes } = await readInvoiceSheet(client, fileId, items, parts, String(fields.currency)).catch(sheetReadFailure);
   return { name: upload.name, invoice: { fileId, analysisId, version, changes, fingerprint } };
 }
 

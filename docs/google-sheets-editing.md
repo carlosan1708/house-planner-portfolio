@@ -22,6 +22,10 @@ La operación admite hasta 100 líneas de factura repartidas entre 25 partidas d
 
 El proyecto de Google debe tener habilitadas las API de Drive y Google Sheets y permiso de edición del archivo. El servidor verifica la revisión de Drive antes de escribir. Evitá editar esas celdas a la vez desde otra sesión. El lote de Sheets actualiza los valores de gasto, inserta el detalle de abajo hacia arriba y añade un identificador técnico de la operación. Se vuelven a leer los importes, el detalle y el identificador para comprobar el resultado.
 
+Si la vista previa se detiene porque la API de Google Sheets está desactivada, el administrador de la aplicación debe comprobar `sheets.googleapis.com` en el proyecto de Google Cloud que usa la cuenta de Sheets de ese entorno. La lectura del archivo con `drive.googleapis.com` por sí sola no comprueba el acceso a las celdas. No hace falta volver a importar el presupuesto por ese aviso.
+
+Una vez restablecido el acceso, tocá **Retomar acciones** en la conversación pendiente. Se vuelve a preparar la vista previa con el mismo adjunto mientras siga disponible. La escritura sigue requiriendo la aprobación del administrador del proyecto.
+
 Si la IA falla, omite la lectura del archivo o propone una partida que no encontró, el chat no puede confirmar la operación. **Retomar acciones** conserva el adjunto. La confirmación final del guardado proviene de la verificación de Drive y del comprobante.
 
 Si el comprobante se guardó y Drive no se pudo verificar, usá **Reintentar acción** en la misma conversación. El reintento reutiliza el comprobante. Si la hoja cambió y no se puede comprobar la operación, cotejá el comprobante y las celdas antes de corregir la hoja. Cancelar una acción pendiente conserva los cambios ya guardados.

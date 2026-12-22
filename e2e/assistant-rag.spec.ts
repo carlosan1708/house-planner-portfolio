@@ -270,6 +270,32 @@ test("restores a pending app action and submits a versioned choice after reload"
   await expect(page.getByRole("link", { name: "Vínculo del comprobante" })).toHaveAttribute("href", /expenseRecord=second-payment&lang=es$/);
 });
 
+test("shows a blocked invoice preview once and waits for an explicit resume", async ({ page }) => {
+  const question = "La API de Google Sheets está desactivada. No guardé cambios.";
+  const conversation = { id: "thread", title: "Factura pendiente", lastMessage: question,
+    messages: [{ id: "warning", role: "assistant", text: question, createdAt: "" }],
+    run: { id: "invoice", active: true, completed: [], revision: 3, pending: { kind: "continue", question } } };
+  const requests: unknown[] = [];
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/assistant/conversations**", route => route.fulfill({
+    json: new URL(route.request().url()).searchParams.has("id") ? { conversation } : { conversations: [conversation] },
+  }));
+  await page.route("**/api/assistant/runs", route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ json: { conversation } });
+  });
+  await page.goto(url);
+  await page.getByRole("button", { name: "Abrir asistente del proyecto" }).click();
+  await page.getByRole("button", { name: "Historial", exact: true }).click();
+  await page.getByRole("button", { name: /^Factura pendiente/ }).click();
+  await expect(page.getByText(question, { exact: true })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Cancelar acciones pendientes" })).toBeEnabled();
+  expect(requests).toHaveLength(0);
+  await page.getByRole("button", { name: "Retomar acciones" }).click();
+  await expect.poll(() => requests.length).toBe(1);
+  expect(requests[0]).toMatchObject({ id: "invoice", revision: 3, action: "continue" });
+});
+
 test("explains a saved reminder's email failure and keeps English on saved action links", async ({ page }) => {
   const conversation = {
     id: "history", title: "Payment and reminder", lastMessage: "",
@@ -287,7 +313,7 @@ test("explains a saved reminder's email failure and keeps English on saved actio
   await page.getByRole("button", { name: "Open project assistant" }).click();
   await page.getByRole("button", { name: "Conversation history", exact: true }).click();
   await page.getByRole("button", { name: "Payment and reminder", exact: true }).click();
-  await expect(page.getByText("Your reminder was saved. Email is currently unavailable. You can retry sending the confirmation.", { exact: true })).toHaveCount(2);
+  await expect(page.getByText("Your reminder was saved. Email is currently unavailable. You can retry sending the confirmation.", { exact: true })).toHaveCount(1);
   await expect(page.getByText("email_unavailable", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Retry failed action" })).toBeEnabled();
   await expect(page.getByRole("link", { name: "Payment", exact: true })).toHaveAttribute("href", "/projects/alpha/expenses?expenseTab=payments&expenseRecord=first-payment&lang=en");

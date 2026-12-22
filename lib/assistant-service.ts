@@ -1,10 +1,10 @@
 import { manualAppAgentEnabled, manualAppAgentResponse } from "./qa-manual-app-agent";
 import { randomUUID } from "node:crypto";
 import { appToolDeclarations, appView, cleanAgentUploads, expenseEditor, invoiceInput, invoiceInputTool, isActionTool, liveAgent, readAppTool, stageAgentFile } from "./assistant-app-tools";
-import { invoiceAdmin } from "./assistant-invoice";
+import { invoiceAdmin, invoicePreviewProblem } from "./assistant-invoice";
 import { agentToday, proposeAgentAction, requestRunInput, requestedConfirmation, validSources, visibleRun } from "./assistant-run";
 import { agentId, checkpoint, ownsConversation, readRun, RunConflict, startRun, runView, type Run } from "./assistant-run-store";
-import type { AgentOutcome, AgentUpload, AgentView } from "./assistant-run-types";
+import { formatAssistantActionFeedback, type AgentOutcome, type AgentUpload, type AgentView } from "./assistant-run-types";
 import { projectCurrency } from "./currency";
 import { lockProjectCurrency } from "./project-currency";
 import { FunctionCallingConfigMode, type Content, type FunctionCall, type Part } from "@google/genai";
@@ -243,6 +243,7 @@ export async function runAssistantTurn(
   let matchingPayments = 0;
   const knownFacts = new Set<string>();
   let invoiceError = "";
+  let previewProblem: string | null = null;
   const recent = await conversationRef.collection("messages").orderBy("createdAt", "desc").limit(20).get();
   const history = await permittedMessages(recent.docs.reverse(), actor);
   const dependencies = new Map<string, AssistantCitation>();
@@ -414,7 +415,11 @@ export async function runAssistantTurn(
           result = await executeTool(actor, conversationRef.id, call, language, citations);
         }
       } catch (error) {
-        result = { error: error instanceof RunConflict ? error.message : name === "saveDriveInvoice" ? "invoice_check_linked_sheet_and_applied_budget" : "tool_unavailable" };
+        if (invoiceRequest && name === "saveDriveInvoice") {
+          previewProblem = invoicePreviewProblem(error);
+          if (previewProblem) break;
+        }
+        result = { error: error instanceof RunConflict ? error.message : "tool_unavailable" };
       }
       if (invoiceRequest && result.error) {
         invoiceError = String(result.error);
@@ -428,7 +433,7 @@ export async function runAssistantTurn(
       outputs.push({ functionResponse: { id: call.id, name: call.name, response: result } });
       if (paused) break;
     }
-    if (invoiceError.includes("invoice_already_recorded")) break;
+    if (previewProblem || invoiceError.includes("invoice_already_recorded")) break;
     contents.push({ role: "user", parts: outputs });
   }
   if (!response) throw new Error("assistant_unavailable");
@@ -437,8 +442,8 @@ export async function runAssistantTurn(
     const duplicate = invoiceError.includes("invoice_already_recorded");
     const question = duplicate
       ? (language === "es" ? "La factura ya está registrada. Revisá Comprobantes y Drive antes de continuar." : "This invoice is already registered. Check Receipts and Drive.")
-      : invoiceError.includes("invoice_check_")
-        ? (language === "es" ? "No pude verificar las partidas o el gasto en Drive. Revisá la hoja vinculada y el último análisis." : "Check the linked sheet, spending cells and latest budget analysis.")
+      : previewProblem
+        ? formatAssistantActionFeedback(previewProblem, language)
         : invoiceError === "model_limit"
           ? (language === "es" ? "Se alcanzó el límite de llamadas a la IA durante la revisión. No guardé cambios." : "The AI call limit was reached during review. Nothing was saved.")
           : (language === "es" ? "No pude completar la revisión de la factura. No guardé cambios. Podés retomar la revisión o cancelarla." : "I couldn't finish reviewing this invoice. Nothing was saved. You can resume or cancel the review.");
