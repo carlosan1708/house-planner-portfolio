@@ -481,7 +481,7 @@ test("a chat correction replaces an invoice choice with a new detail preview on 
   await expect(page.getByText("Nueva línea", { exact: true })).toBeVisible();
   await expect(page.getByText(/Materiales de construcción varios · Clavos/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Tubo rectangular" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Actualizar Drive y crear comprobante" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Aprobar gasto en Drive y crear comprobante" })).toBeEnabled();
   await expect(chat).toHaveValue("");
   await chat.fill("Sí");
   await chat.press("Enter");
@@ -489,6 +489,41 @@ test("a chat correction replaces an invoice choice with a new detail preview on 
   expect(uploads).toBe(1);
   expect(requests).toHaveLength(2);
   for (const request of requests) expect(request).toMatchObject({ action: "reviseInvoice", revision: 4, id: "invoice", conversationId: "thread", projectId: "alpha", answer });
+});
+
+test("keeps an earlier invoice identifiable in history and shows an existing receipt without opening or approving it", async ({ page }) => {
+  const filename = "factura-sintetica-0000000000000000000000000000000000000001234.pdf";
+  const prompt = "Revisá esta factura para actualizar Gasto en el Excel de Drive y crear un comprobante con el archivo adjunto. No registres un pago.";
+  const conversation = { id: "old", title: filename, lastMessage: "", updatedAt: "2026-12-22T19:49:00Z", messages: [
+    { id: "u", role: "user", text: prompt + " [" + filename + "]" },
+    { id: "a", role: "assistant", text: "La factura ya está registrada. Revisá Comprobantes y Drive antes de continuar." },
+  ] };
+  const actions: unknown[] = [];
+  await page.setViewportSize({ width: 320, height: 690 });
+  await page.route("**/api/assistant/conversations**", route => route.fulfill({ json: new URL(route.request().url()).searchParams.has("id")
+    ? { conversation } : { conversations: [conversation] } }));
+  await page.route("**/api/assistant/runs", route => { actions.push(route.request().postDataJSON()); return route.abort(); });
+  await page.route("**/api/assistant/chat", route => route.fulfill({ contentType: "text/event-stream", body:
+    sse("conversation", { id: "new" }) + sse("text_delta", { delta: "Ya existe un comprobante con este archivo. Esta revisión no guardó nada.\n\n#F-1234 · Ferretería de prueba" }) +
+    sse("view", { href: "/projects/alpha/expenses?expenseTab=documents&expenseRecord=earlier", label: "documents", existingReceipt: true }) +
+    sse("done", { messageId: "match" }) }));
+  await page.goto(url + "/?visual=1");
+  await page.getByRole("button", { name: "Abrir asistente del proyecto" }).click();
+  await page.getByRole("button", { name: "Historial", exact: true }).click();
+  await page.getByRole("button", { name: /^factura-sintetica/ }).click();
+  await expect(page.locator(".assistant-invoice-file")).toHaveText(filename);
+  await expect(page.getByText(/posible coincidencia anterior/)).toBeVisible();
+  await expect(page.getByText(/ya está registrada/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Nueva conversación" }).click();
+  await page.locator('input[type="file"]').setInputFiles({ name: filename, mimeType: "application/pdf", buffer: Buffer.from("test") });
+  await page.getByRole("button", { name: "Guardala" }).click();
+  await page.getByRole("button", { name: "Sí, ver cambios" }).click();
+  await expect(page.getByRole("link", { name: "Ver comprobante existente" })).toHaveAttribute("href", /expenseRecord=earlier/);
+  await expect(page.locator(".assistant-invoice-file")).toHaveText(filename);
+  await expect(page.getByText(/#F-1234/)).toBeVisible();
+  expect(await page.locator(".assistant-messages").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  expect(actions).toEqual([]);
+  expect(page.url()).not.toContain("/expenses");
 });
 
 test("reviews an invoice for Drive before saving on mobile", async ({ page }, testInfo) => {
@@ -519,8 +554,9 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }, te
     return route.fulfill({ json: { conversation: { messages: [
       { id: "prompt", role: "user", text: "Revisá esta factura para actualizar Gasto en el Excel de Drive y crear un comprobante con el archivo adjunto. No registres un pago. [" + action.labels.uploadId + "]" },
       { id: "review", role: "assistant", text: question, citations },
+      { id: "approval", role: "assistant", invoiceApproval: true, createdAt: "2026-02-01T19:00:05Z", text: "Aprobación recibida para actualizar Drive y crear el comprobante." },
     ], run: { ...run, invoiceAttachment: false, revision: 2, pending: { kind: "retry", question: "invoice_receipt_saved_sheet_unverified",
-      savedInvoice: { vendor: action.fields.vendor, currency: "CRC", amount: action.fields.amount, parents: [action.invoice.changes[0].label] } } } } } });
+      savedInvoice: { vendor: action.fields.vendor, reference: action.fields.reference, documentDate: action.fields.documentDate, currency: "CRC", amount: action.fields.amount, parents: [action.invoice.changes[0].label] } } } } } });
   });
   await page.goto(url + "/?visual=1");
   await page.getByRole("button", { name: "Abrir asistente del proyecto" }).click();
@@ -547,13 +583,15 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }, te
   await expect(page.getByText(/Presupuesto!G12/)).toBeHidden();
   await page.getByText("Ver detalles", { exact: true }).click();
   await expect(page.getByText(/Presupuesto!G12/)).toBeVisible();
-  await expect(page.getByText(action.labels.uploadId)).toBeVisible();
+  await expect(page.locator(".invoice-card details")).toContainText(action.labels.uploadId);
   await page.getByText("Ver detalles", { exact: true }).click();
   expect(chats).toHaveLength(1);
   expect(chats[0]).toContain(action.labels.uploadId);
   expect(chats[0]).toContain("actualizar Gasto en el Excel de Drive y crear un comprobante");
   await expect(page.locator(".invoice-balance")).toContainText(/25.000,00 → .*62.404,00/);
-  const confirm = page.getByRole("button", { name: "Actualizar Drive y crear comprobante" });
+  await expect(page.locator(".invoice-card header")).toContainText("#F-1821");
+  await expect(page.locator(".assistant-approval-time")).toHaveCount(0);
+  const confirm = page.getByRole("button", { name: "Aprobar gasto en Drive y crear comprobante" });
   await expect(confirm).toBeEnabled();
   await expect(confirm).toHaveAccessibleDescription(/Al aprobar, confirmás que la factura está pagada por completo/);
   await expect(page.locator(".assistant-invoice input")).toHaveCount(0);
@@ -572,7 +610,10 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }, te
   await expect(page.getByText("Gasto en Drive sin confirmar")).toBeVisible();
   await expect(page.getByText(question)).toHaveCount(0);
   await expect(page.locator(".assistant-sources")).toHaveCount(0);
-  await expect(page.getByText(/No registres un pago|factura-sintetica/)).toHaveCount(0);
+  await expect(page.getByText(/No registres un pago/)).toHaveCount(0);
+  await expect(page.locator(".assistant-invoice-file")).toHaveText(action.labels.uploadId);
+  await expect(page.locator(".assistant-approval-time")).toHaveAttribute("datetime", "2026-02-01T19:00:05Z");
+  await expect(page.locator(".invoice-card header")).toContainText("#F-1821");
   await page.locator(".invoice-card").screenshot({ path: testInfo.outputPath("invoice-pending.png"), animations: "disabled" });
   expect(requests).toEqual([expect.objectContaining({ action: "approve", confirmedPaid: true, revision: 1, projectId: "alpha" })]);
   await page.getByRole("button", { name: "Verificar y completar en Drive" }).click();

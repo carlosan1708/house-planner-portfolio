@@ -3,7 +3,8 @@ import type { AssistantCitation } from "./assistant";
 import { assistantSourceToken, readableAssistantSources } from "./rag-search";
 import type { MemberRecord } from "./project";
 import { formatAssistantActionFeedback, type AgentAction, type AgentFields } from "./assistant-run-types";
-import { invoiceAdmin } from "./assistant-invoice";
+import { invoiceAdmin, invoiceLabel } from "./assistant-invoice";
+import { FieldValue } from "firebase-admin/firestore";
 import { actionFields, applyAgentAction, duplicateFinancialRecords, expenseEditor, liveAgent, prepareAction, ToolFailure } from "./assistant-app-tools";
 import { agentId, canReviseInvoice, changeRun, checkpoint, checkRun, claimExecution, claimPlanning, readRun, RunConflict, SourceChanged, type Run } from "./assistant-run-store";
 
@@ -160,7 +161,8 @@ export async function respondToRun(actor: MemberRecord, conversation: Conversati
     if ((input.action === "approve" || input.action === "save") && state.status === "review" && state.action) {
       const changed = input.fields || {};
       if (state.action.tool === "saveDriveInvoice") {
-        if (input.action !== "approve" || input.confirmedPaid !== true || Object.keys(changed).length) throw new RunConflict("invoice_review_required");
+        if (input.action !== "approve" || input.confirmedPaid !== true || Object.keys(changed).length ||
+            !state.operationId || !state.action.invoice || state.pending?.kind !== "review") throw new RunConflict("invoice_review_required");
         return claimExecution(state);
       }
       for (const field of Object.keys(changed)) {
@@ -176,6 +178,17 @@ export async function respondToRun(actor: MemberRecord, conversation: Conversati
     if (input.action === "retry" && (state.status === "retry" || (state.status === "executing" && expired))) return claimExecution(state);
     if (input.action === "continue" && (state.status === "ready" || (state.status === "planning" && expired))) return claimPlanning(state);
     throw new RunConflict("run_changed");
+  }, (tx, next) => {
+    // Record the accepted request atomically with the transition, before either external effect.
+    // Neither resuming nor retrying an operation constitutes a new approval.
+    if (input.action !== "approve" || next.status !== "executing" || next.action?.tool !== "saveDriveInvoice") return;
+    const label = invoiceLabel(next.action.fields, next.language);
+    tx.create(conversation.collection("messages").doc("approval-" + next.operationId), {
+      role: "assistant", language: next.language, createdAt: FieldValue.serverTimestamp(),
+      text: (next.language === "es" ? "Aprobación recibida para actualizar Drive y crear el comprobante." : "Approval received to update Drive and save the receipt.") + "\n" + label,
+      invoiceApproval: { operationId: next.operationId, revision: input.revision, uid: live.uid, confirmedPaid: true },
+      requiresExpenses: true, requiresBudget: true, requiresInventory: false, documentDependencies: next.sources,
+    });
   });
   if (run.status !== "executing") return run;
   return (await executeRunAction(live, conversation, run, false)).run;

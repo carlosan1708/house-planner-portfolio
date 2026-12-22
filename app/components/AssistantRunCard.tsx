@@ -63,9 +63,12 @@ function PendingAction({ pending, language, busy, onRespond, lastAnswer }: Props
     style: "currency", currency, minimumFractionDigits: 2,
   });
   if (pending.kind === "retry" && pending.savedInvoice) {
-    const { vendor, amount, currency, parents } = pending.savedInvoice;
+    const { vendor, reference, documentDate, amount, currency, parents } = pending.savedInvoice;
     return <div className="assistant-invoice">
-      <header><strong>{vendor}</strong><b>{money(currency).format(amount)}</b></header>
+      <header>
+        <small>{t("Invoice", "Factura")} #{reference} · {documentDate}</small>
+        <strong>{vendor}</strong><b>{money(currency).format(amount)}</b>
+      </header>
       <div className="invoice-status" role="status">
         <strong>✓ {t("Receipt saved", "Comprobante guardado")}</strong>
         <strong>{t("Drive update unconfirmed", "Gasto en Drive sin confirmar")}</strong>
@@ -92,7 +95,7 @@ function PendingAction({ pending, language, busy, onRespond, lastAnswer }: Props
       const prefix = "↳ Factura · " + reference + " · ";
       return <div className="assistant-invoice">
         <header>
-          <small>{t("Invoice", "Factura")} · {date}</small>
+          <small>{t("Invoice", "Factura")} #{reference} · {date}</small>
           <strong>{vendor}</strong><b>{format.format(Number(amount))}</b>
         </header>
         {action.invoice.changes.map(part => <section key={part.budgetLineId}>
@@ -110,13 +113,12 @@ function PendingAction({ pending, language, busy, onRespond, lastAnswer }: Props
         </section>)}
         <details>
           <summary>{t("View details", "Ver detalles")}</summary>
-          <p>{t("Reference", "Referencia")} · {reference}</p>
-          <p>{action.labels.uploadId}</p>
+          <p>{t("File", "Archivo")} · {action.labels.uploadId}</p>
           {action.invoice.changes.map(part => <p key={part.budgetLineId}>{part.tab}!{part.address} · +{format.format(part.amount)}</p>)}
         </details>
         <p id={invoiceConsent}>{t("By approving, you confirm the invoice is paid in full and hasn't been counted yet. No payment or budget import will be made.", "Al aprobar, confirmás que la factura está pagada por completo y que el gasto aún no está incluido. No se registrará un pago ni se importará el presupuesto.")}</p>
         <button type="button" className="assistant-confirm" aria-describedby={invoiceConsent} disabled={busy} onClick={() => onRespond("approve", { confirmedPaid: true })}>
-          {t("Update Drive and save receipt", "Actualizar Drive y crear comprobante")}
+          {t("Approve Drive update and save receipt", "Aprobar gasto en Drive y crear comprobante")}
         </button>
       </div>;
     }

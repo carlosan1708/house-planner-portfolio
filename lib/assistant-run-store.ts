@@ -68,8 +68,9 @@ export function runView(run: Run | null): AgentRunView | null {
   // Existing runs store the localized failure text. Only show a saved receipt when confirmed.
   if (pending?.kind === "retry" && run.action?.tool === "saveDriveInvoice" && run.action.invoice &&
       (pending.driveIssue || pending.question === formatAssistantActionFeedback("invoice_receipt_saved_sheet_unverified", run.language))) {
-    const { vendor, amount, currency } = run.action.fields;
+    const { vendor, reference, documentDate, amount, currency } = run.action.fields;
     pending = { ...pending, savedInvoice: { vendor: String(vendor), amount: Number(amount), currency: String(currency),
+      reference: String(reference), documentDate: String(documentDate),
       parents: run.action.invoice.changes.map(change => change.label) } };
   }
   return { id: run.id, revision: run.revision, pending, completed: run.completed.map(({ key, ...outcome }) => { void key; return outcome; }),

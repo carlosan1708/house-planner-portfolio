@@ -716,6 +716,8 @@ describe("invoice approval in the linked spreadsheet", () => {
     expect((await readRun(thread))?.uploads).toEqual(run.uploads);
   });
 
+  const approvals = () => [...fake.docs.entries()].filter(([path]) => path.startsWith(thread.path + "/messages/approval-")).map(([, data]) => data);
+
   it("requires explicit approval of the paid total, verifies both cells and saves one original without a payment", async () => {
     const reviewed = await propose();
     expect(reviewed.action?.invoice?.changes.map(c => [c.address, c.before, c.after])).toEqual([["C2", 2.01, 12.12], ["C3", 0, 10.11]]);
@@ -723,8 +725,13 @@ describe("invoice approval in the linked spreadsheet", () => {
     const approval = { id: reviewed.id, revision: reviewed.revision, action: "approve" as const };
     await expect(respondToRun(admin, thread, approval)).rejects.toThrow("invoice_review_required");
     await expect(respondToRun(admin, thread, { ...approval, confirmedPaid: true, fields: { amount: 999 } })).rejects.toThrow("invoice_review_required");
+    expect(approvals()).toEqual([]);
     expect((await approve(reviewed)).completed[0]).toMatchObject({ tool: "saveDriveInvoice", id: "doc1", href: expect.stringContaining("expenseRecord=doc1") });
     await expect(approve(reviewed)).rejects.toThrow("run_changed");
+    expect(approvals()).toEqual([expect.objectContaining({
+      text: expect.stringContaining("#F-15 · Synthetic"), requiresExpenses: true, requiresBudget: true,
+      invoiceApproval: { uid: admin.uid, revision: reviewed.revision, operationId: reviewed.operationId, confirmedPaid: true },
+    })]);
     expect(fake.receipt).toHaveBeenCalledTimes(1);
     expect(fake.payment).not.toHaveBeenCalled();
     expect(spent.userEnteredValue?.numberValue).toBe(12.12);
@@ -803,6 +810,47 @@ describe("invoice approval in the linked spreadsheet", () => {
     const retry = await respondToRun(admin, thread, { id: interrupted.id, revision: interrupted.revision, action: "retry" });
     expect(retry.completed).toEqual([]);
     expect(fake.grid.mock.calls.filter(([request]) => request.method === "POST")).toHaveLength(1);
+  });
+
+  it("shows a previous receipt for an identical file without saving again or assuming Drive was updated", async () => {
+    const initial = await approve(await propose());
+    await respondToRun(admin, thread, { id: initial.id, revision: initial.revision, action: "cancel" });
+    fake.grid.mockClear();
+    model([() => call("findPayments"), () => call("findBudgetLines", { query: "Materiales" }), uploadId => call("saveDriveInvoice", { ...args, reference: "misread", uploadId })]);
+    const result = await turn();
+    expect(result.text).toContain("comprobante con este archivo");
+    expect(result.text).toContain("#F-15 · Synthetic");
+    expect(result.text).toContain("Esta revisión no guardó nada");
+    expect(result.view).toMatchObject({ existingReceipt: true, href: expect.stringContaining("expenseRecord=doc1") });
+    expect(result.run?.active).toBe(false);
+    expect(result.actions).toEqual([]);
+    expect(approvals()).toHaveLength(1);
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
+    expect(fake.grid).not.toHaveBeenCalled();
+  });
+
+  it("identifies a number match as a possible duplicate and links only the project's active receipt", async () => {
+    fake.docs.set(EXPENSE_DOCUMENTS + "/earlier", { projectId: "project", ...args });
+    fake.docs.set(EXPENSE_DOCUMENTS + "/other", { projectId: "foreign", ...args });
+    model([() => call("findPayments"), () => call("findBudgetLines", { query: "Materiales" }), uploadId => call("saveDriveInvoice", { ...args, uploadId })]);
+    const result = await turn();
+    expect(result.text).toContain("mismo proveedor y número");
+    expect(result.text).toContain("No se verificó el gasto en Drive");
+    expect(result.view?.href).toContain("expenseRecord=earlier");
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(approvals()).toEqual([]);
+  });
+
+  it("does not claim a saved receipt from an orphaned reservation", async () => {
+    const initial = await approve(await propose());
+    await respondToRun(admin, thread, { id: initial.id, revision: initial.revision, action: "cancel" });
+    fake.docs.delete(EXPENSE_DOCUMENTS + "/doc1");
+    model([() => call("findPayments"), () => call("findBudgetLines", { query: "Materiales" }), uploadId => call("saveDriveInvoice", { ...args, uploadId })]);
+    const result = await turn();
+    expect(result.text).toContain("No pude confirmar que exista un comprobante activo");
+    expect(result.view).toBeNull();
+    expect(result.run?.active).toBe(false);
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
   });
 
   it("stops on a duplicate supplier and invoice number even for a different file", async () => {
