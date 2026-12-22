@@ -570,10 +570,39 @@ describe("invoice approval in the linked spreadsheet", () => {
     expect(fake.receipt).not.toHaveBeenCalled();
   });
 
-  it("checks the batch marker after a lost response and never adds the invoice twice", async () => {
+  it("rechecks the marker after a lost write response without another approval or write", async () => {
     lost = true;
+    const saved = await approve(await propose());
+    expect(saved.completed[0]?.id).toBe("doc1");
+    expect(fake.grid.mock.calls.filter(([r]) => r.method === "POST")).toHaveLength(1);
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
+  });
+
+  it("rereads after Drive changes revision during post-write verification without repeating the batch", async () => {
+    let reads = 0;
+    fake.version.mockImplementation(async () => {
+      if (version === "11" && ++reads === 2) version = "12";
+      return { version };
+    });
+    const saved = await approve(await propose());
+    expect(saved.completed[0]?.id).toBe("doc1");
+    expect(version).toBe("12");
+    expect(fake.grid.mock.calls.filter(([r]) => r.method === "POST")).toHaveLength(1);
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires the batch marker even when all amounts and descriptions match", async () => {
+    const request = fake.grid.getMockImplementation()!;
+    let hidden = true;
+    fake.grid.mockImplementation(async input => {
+      const reply = await request(input);
+      if (hidden && version === "11" && reply.data) reply.data.developerMetadata = [];
+      return reply;
+    });
     const failed = await approve(await propose());
     expect(failed.pending).toMatchObject({ kind: "retry", question: expect.stringContaining("Comprobante guardado") });
+    expect(failed.completed).toEqual([]);
+    hidden = false;
     const retried = await respondToRun(admin, thread, { id: failed.id, revision: failed.revision, action: "retry" });
     expect(retried.completed[0]?.id).toBe("doc1");
     expect(fake.grid.mock.calls.filter(([r]) => r.method === "POST")).toHaveLength(1);

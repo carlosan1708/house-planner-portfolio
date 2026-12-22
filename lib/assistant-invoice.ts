@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { FieldValue } from "firebase-admin/firestore";
 import { createExpenseDocument } from "./expense-documents-api";
 import { firestore } from "./firebase-admin";
@@ -134,8 +135,26 @@ export async function applyInvoice(actor: MemberRecord, conversation: Conversati
             data.amount !== fields.amount || data.currency !== fields.currency) throw new SourceChanged("receipt_changed");
       });
       if ((await googleFileState(client, fileId)).version !== review.version) throw new SourceChanged("sheet_changed");
-      await writeInvoiceSheet(client, review, op);
-      if (!verified(await read())) throw new SourceChanged("invoice_not_verified");
+      // A lost batch response is inconclusive. Only the operation marker and the
+      // exact amounts and detail rows on a stable revision can prove success.
+      const acknowledged = await writeInvoiceSheet(client, review, op).then(() => true, () => false);
+      let confirmed = false;
+      let reason = "invoice_not_verified";
+      for (const wait of [0, 300, 900]) {
+        if (wait) await delay(wait);
+        try {
+          confirmed = verified(await read());
+          if (confirmed) break;
+          reason = "invoice_not_verified";
+        } catch (error) {
+          reason = error instanceof SourceChanged ? error.message : "read_failed";
+          if (error instanceof RunConflict) break;
+        }
+      }
+      if (!confirmed) {
+        console.warn("invoice_verification_failed", { acknowledged, reason });
+        throw new SourceChanged("invoice_not_verified");
+      }
     }
     if (!receiptId) throw new SourceChanged("receipt_missing");
     const id = receiptId;
