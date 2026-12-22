@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
-import { formatAssistantActionFeedback, type ActionTool, type AgentFields, type AgentOutcome, type AgentPending, type AgentRunView } from "@/lib/assistant-run-types";
+import { formatAssistantActionFeedback, needsReceiptConfirmation, type ActionTool, type AgentFields, type AgentOutcome, type AgentPending, type AgentRunView, type RunFields } from "@/lib/assistant-run-types";
 
 import { workspacePathWithLanguage } from "@/lib/workspace-navigation";
 
@@ -10,7 +10,7 @@ type Props = {
   lastAnswer?: string;
   language: "en" | "es";
   busy: boolean;
-  onRespond: (action: "answer" | "approve" | "retry" | "continue" | "cancel" | "save", input?: { answer?: string; confirmedPaid?: boolean; fields?: AgentFields }) => void;
+  onRespond: (action: "answer" | "approve" | "retry" | "continue" | "cancel" | "save", input?: RunFields) => void;
 };
 const titles: Record<ActionTool, [string, string]> = {
   createPurchase: ["Purchase", "Compra"],
@@ -33,7 +33,8 @@ export default function AssistantRunCard(props: Props) {
   const { run, language, busy, onRespond } = props;
   const t = (en: string, es: string) => language === "es" ? es : en;
   const partial = run.pending?.kind === "retry" && run.pending.savedInvoice;
-  const invoice = partial || (run.pending?.kind === "review" && run.pending.action.tool === "saveDriveInvoice");
+  const invoice = partial || (run.pending?.kind === "review" && run.pending.action.tool === "saveDriveInvoice")
+    || (run.pending?.kind === "retry" && run.pending.receiptAction?.tool === "saveDriveInvoice");
   if (!run.active && !run.completed.length) return null;
   return <section className={invoice ? "assistant-proposal assistant-run invoice-card" : "assistant-proposal assistant-run"} aria-label={t("Assistant actions", "Acciones del asistente")}>
     <AssistantActionResults actions={run.completed} language={language} />
@@ -54,18 +55,37 @@ export function AssistantActionResults({ actions, language }: { actions: AgentOu
   </ul>;
 }
 
-function PendingAction({ pending, language, busy, onRespond, lastAnswer }: Props & { pending: AgentPending }) {
+function PendingAction({ pending, run, language, busy, onRespond, lastAnswer }: Props & { pending: AgentPending }) {
   const t = (en: string, es: string) => language === "es" ? es : en;
   const invoiceConsent = useId();
+  const [checked, setChecked] = useState(false);
+  const confirmReceipt = (consent: string, button: string, drive = true) => <>
+    <label className="receipt-consent">
+      <input type="checkbox" autoComplete="off" disabled={busy} checked={checked} onChange={event => setChecked(event.target.checked)} />
+      <span id={invoiceConsent}>{consent}</span>
+    </label>
+    <button type="button" className="assistant-confirm" aria-describedby={invoiceConsent}
+      disabled={busy || !checked || !run.receiptConfirmation} onClick={() => {
+        if (!checked || !run.receiptConfirmation) return;
+        setChecked(false);
+        onRespond(pending.kind === "retry" ? "retry" : "approve", {
+          receiptConfirmation: run.receiptConfirmation, ...(drive ? { confirmedPaid: checked } : {}),
+        });
+      }}>{button}</button>
+  </>;
   const [answer, setAnswer] = useState("");
   const [edits, setEdits] = useState<AgentFields>({});
   const money = (currency: string) => new Intl.NumberFormat(language === "es" ? "es-CR" : "en-US", {
     style: "currency", currency, minimumFractionDigits: 2,
   });
+  if (pending.kind === "unavailable") return <p role="status">{pending.question}</p>;
   if (pending.kind === "retry" && pending.savedInvoice) {
-    const { vendor, amount, currency, parents } = pending.savedInvoice;
+    const { vendor, reference, documentDate, amount, currency, parents } = pending.savedInvoice;
     return <div className="assistant-invoice">
-      <header><strong>{vendor}</strong><b>{money(currency).format(amount)}</b></header>
+      <header>
+        <small>{t("Invoice", "Factura")} #{reference} · {documentDate}</small>
+        <strong>{vendor}</strong><b>{money(currency).format(amount)}</b>
+      </header>
       <div className="invoice-status" role="status">
         <strong>✓ {t("Receipt saved", "Comprobante guardado")}</strong>
         <strong>{t("Drive update unconfirmed", "Gasto en Drive sin confirmar")}</strong>
@@ -76,13 +96,19 @@ function PendingAction({ pending, language, busy, onRespond, lastAnswer }: Props
             : t("We'll reuse this receipt. We can add the missing expense only if the sheet hasn't changed.", "Se usará el mismo comprobante. El gasto solo se sumará si falta y la hoja sigue igual.")}</p>
       </div>
       <details><summary>{t("View budget items", "Ver partidas")}</summary>{parents.map((label, i) => <p key={i}>{label}</p>)}</details>
-      <button type="button" className="assistant-confirm" disabled={busy} onClick={() => onRespond("retry")}>
-        {pending.driveIssue === "changed" ? t("Check Drive again", "Volver a verificar Drive") : t("Check and update Drive", "Verificar y completar en Drive")}
-      </button>
+      {confirmReceipt(
+        t("This invoice is paid in full. I authorize adding any missing expense to Drive.", "La factura está pagada por completo. Autorizo sumar el gasto en Drive si falta."),
+        t("Check and update Drive", "Verificar y completar en Drive"))}
     </div>;
   }
-  if (pending.kind === "review") {
-    const { action } = pending;
+  const action = pending.kind === "review" ? pending.action : pending.kind === "retry" ? pending.receiptAction : null;
+  if (action) {
+    if (action.tool === "attachReceipt" && needsReceiptConfirmation(action)) return <>
+      <strong>{action.labels.uploadId || action.fields.uploadId}</strong>
+      <p>{t("Payment", "Pago")} · {action.labels.paymentId || action.fields.paymentId}</p>
+      {confirmReceipt(t("I authorize saving this file and linking it to this payment.", "Autorizo guardar este archivo y vincularlo a este pago."),
+        t("Confirm and attach receipt", "Confirmar y adjuntar comprobante"), false)}
+    </>;
     if (action.tool === "saveDriveInvoice" && action.invoice) {
       const { currency, reference, vendor, amount, documentDate } = action.fields;
       const format = money(String(currency));
@@ -92,7 +118,7 @@ function PendingAction({ pending, language, busy, onRespond, lastAnswer }: Props
       const prefix = "↳ Factura · " + reference + " · ";
       return <div className="assistant-invoice">
         <header>
-          <small>{t("Invoice", "Factura")} · {date}</small>
+          <small>{t("Invoice", "Factura")} #{reference} · {date}</small>
           <strong>{vendor}</strong><b>{format.format(Number(amount))}</b>
         </header>
         {action.invoice.changes.map(part => <section key={part.budgetLineId}>
@@ -110,14 +136,14 @@ function PendingAction({ pending, language, busy, onRespond, lastAnswer }: Props
         </section>)}
         <details>
           <summary>{t("View details", "Ver detalles")}</summary>
-          <p>{t("Reference", "Referencia")} · {reference}</p>
-          <p>{action.labels.uploadId}</p>
+          <p>{t("File", "Archivo")} · {action.labels.uploadId}</p>
           {action.invoice.changes.map(part => <p key={part.budgetLineId}>{part.tab}!{part.address} · +{format.format(part.amount)}</p>)}
         </details>
-        <p id={invoiceConsent}>{t("By approving, you confirm the invoice is paid in full and hasn't been counted yet. No payment or budget import will be made.", "Al aprobar, confirmás que la factura está pagada por completo y que el gasto aún no está incluido. No se registrará un pago ni se importará el presupuesto.")}</p>
-        <button type="button" className="assistant-confirm" aria-describedby={invoiceConsent} disabled={busy} onClick={() => onRespond("approve", { confirmedPaid: true })}>
-          {t("Update Drive and save receipt", "Actualizar Drive y crear comprobante")}
-        </button>
+        <p>{t("No payment will be recorded and no budget will be imported.", "No se registrará un pago ni se importará el presupuesto.")}</p>
+        {confirmReceipt(pending.kind === "retry"
+          ? t("The invoice is paid in full. I authorize completing any missing steps.", "La factura está pagada por completo. Autorizo completar solo los pasos pendientes.")
+          : t("I confirm this invoice is paid in full and hasn't been counted in Drive.", "Confirmo que la factura está pagada por completo y que el gasto aún no está incluido en Drive."),
+          t("Create receipt and update Drive", "Crear comprobante y actualizar Drive"))}
       </div>;
     }
     return <>

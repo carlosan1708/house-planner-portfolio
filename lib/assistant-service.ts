@@ -1,7 +1,7 @@
 import { manualAppAgentEnabled, manualAppAgentResponse } from "./qa-manual-app-agent";
 import { randomUUID } from "node:crypto";
 import { appToolDeclarations, appView, cleanAgentUploads, expenseEditor, invoiceInput, invoiceInputTool, isActionTool, liveAgent, readAppTool, stageAgentFile } from "./assistant-app-tools";
-import { invoiceAdmin, invoicePreviewProblem } from "./assistant-invoice";
+import { invoiceAdmin, invoiceLabel, InvoiceMatch, invoicePreviewProblem } from "./assistant-invoice";
 import { agentToday, proposeAgentAction, requestRunInput, requestedConfirmation, validSources, visibleRun } from "./assistant-run";
 import { agentId, checkpoint, ownsConversation, readRun, RunConflict, startRun, runView, type Run } from "./assistant-run-store";
 import { formatAssistantActionFeedback, type AgentOutcome, type AgentUpload, type AgentView } from "./assistant-run-types";
@@ -122,7 +122,8 @@ async function permittedMessages(messages: FirebaseFirestore.QueryDocumentSnapsh
 async function saveMessage(conversationRef: FirebaseFirestore.DocumentReference, data: Record<string, unknown>, actor: MemberRecord) {
   const ref = conversationRef.collection("messages").doc();
   const preview = documentDependencies(data).length || data.requiresExpenses || data.requiresBudget || messageRequiresInventory(data) ? "" : String(data.text || "").slice(0, 180);
-  const latest = { updatedAt: FieldValue.serverTimestamp(), lastMessageRole: data.role, lastMessage: preview };
+  const latest = { updatedAt: FieldValue.serverTimestamp(), lastMessageRole: data.role, lastMessage: preview,
+    ...(data.invoiceTitle && invoiceAdmin(actor) ? { invoiceTitle: data.invoiceTitle } : {}) };
   const record = { ...data, createdAt: FieldValue.serverTimestamp() };
   if (actor.projectMembershipVerified) {
     await firestore.runTransaction(async (tx) => {
@@ -244,6 +245,7 @@ export async function runAssistantTurn(
   let matchingPayments = 0;
   const knownFacts = new Set<string>();
   let invoiceError = "";
+  let match: InvoiceMatch | undefined;
   let previewProblem: string | null = null;
   const recent = await conversationRef.collection("messages").orderBy("createdAt", "desc").limit(20).get();
   const history = await permittedMessages(recent.docs.reverse(), actor);
@@ -262,7 +264,8 @@ export async function runAssistantTurn(
   if (input.resumeResponse && input.resume) {
     await saveMessage(conversationRef, { role: "user", text: input.resumeResponse, language, requiresExpenses: true, requiresInventory: false, documentDependencies: input.resume.sources }, actor);
   }
-  const userMessageId = input.resume ? null : await saveMessage(conversationRef, { role: "user", text: upload ? `${message} [${upload.name}]` : message, language }, actor);
+  const userMessageId = input.resume ? null : await saveMessage(conversationRef, { role: "user", text: upload ? `${message} [${upload.name}]` : message, language,
+    ...(upload && invoiceRequest ? { invoiceTitle: upload.name, requiresExpenses: true, requiresInventory: false } : {}) }, actor);
   if (userMessageId) input.onUserMessage?.(userMessageId);
   const continuation = input.resume ? JSON.stringify({ originalRequest: input.resume.goal, completedActions: input.resume.completed, userAnswer: input.resume.answer }) : null;
   const currentContext = [upload ? `Attached file: ${JSON.stringify(upload)}` : "",
@@ -417,6 +420,7 @@ export async function runAssistantTurn(
         }
       } catch (error) {
         if (invoiceRequest && name === "saveDriveInvoice") {
+          if (error instanceof InvoiceMatch) match = error;
           previewProblem = invoicePreviewProblem(error);
           if (previewProblem) break;
         }
@@ -424,7 +428,7 @@ export async function runAssistantTurn(
       }
       if (invoiceRequest && result.error) {
         invoiceError = String(result.error);
-        if (invoiceError.includes("invoice_already_recorded")) break;
+        if (match) break;
       }
       if (run?.status === "planning" && !isActionTool(name) && name !== "requestInput") {
         const sources = new Map([...run.sources, ...[...citations.values()].filter((citation) => citation.kind === "document")].map((citation) => [assistantSourceToken(citation), citation]));
@@ -434,15 +438,19 @@ export async function runAssistantTurn(
       outputs.push({ functionResponse: { id: call.id, name: call.name, response: result } });
       if (paused) break;
     }
-    if (previewProblem || invoiceError.includes("invoice_already_recorded")) break;
+    if (previewProblem || match) break;
     contents.push({ role: "user", parts: outputs });
   }
   if (!response) throw new Error("assistant_unavailable");
   let text = response.text?.trim() || "";
   if (invoiceRequest && run?.status === "planning" && !paused && !invoiceDone) {
-    const duplicate = invoiceError.includes("invoice_already_recorded");
-    const question = duplicate
-      ? (language === "es" ? "La factura ya está registrada. Revisá Comprobantes y Drive antes de continuar." : "This invoice is already registered. Check Receipts and Drive.")
+    const duplicate = Boolean(match);
+    if (match?.receiptId) {
+      const receipt = await appView(await liveAgent(actor), { section: "expenses", expenseTab: "documents", recordId: match.receiptId });
+      if (receipt) view = { ...receipt, existingReceipt: true };
+    }
+    const question = match
+      ? match.feedback(language, Boolean(view?.existingReceipt))
       : previewProblem
         ? formatAssistantActionFeedback(previewProblem, language)
         : invoiceError === "model_limit"
@@ -504,19 +512,32 @@ export async function runAssistantTurn(
     return Array.isArray(stored) ? (stored as AgentOutcome[]).map((action) => `${action.tool}:${action.id}`) : [];
   }));
   const actions = (runView(run)?.completed || []).filter((action) => !shownActions.has(`${action.tool}:${action.id}`));
-  const assistantMessageId = await saveMessage(conversationRef, { role: "assistant", text, language, ...(userMessageId ? { replyTo: userMessageId } : {}), citations: [...citations.values()], documentDependencies: [...dependencies.values()], proposal, ...(view ? { view } : {}), ...(actions.length ? { actions } : {}), requiresInventory, ...(requiresExpenses ? { requiresExpenses: true } : {}), ...(requiresBudget ? { requiresBudget: true } : {}) }, actor);
+  const invoiceTitle = match?.label || (run?.action?.tool === "saveDriveInvoice" ? invoiceLabel(run.action.fields, language) : "");
+  const assistantMessageId = await saveMessage(conversationRef, { role: "assistant", text, language,
+    ...(invoiceTitle ? { invoiceTitle } : {}), ...(userMessageId ? { replyTo: userMessageId } : {}), citations: [...citations.values()], documentDependencies: [...dependencies.values()], proposal, ...(view ? { view } : {}), ...(actions.length ? { actions } : {}), requiresInventory, ...(requiresExpenses ? { requiresExpenses: true } : {}), ...(requiresBudget ? { requiresBudget: true } : {}) }, actor);
   await completedUsageAction(actor, "assistant.message", "overview", assistantMessageId);
   const state = run || existing;
-  return { conversationId: conversationRef.id, userMessageId, assistantMessageId, language, text, citations: [...citations.values()], proposal, actions, ...(allowAppTools ? { run: state?.image ? await visibleImageRun(actor, state) : runView(await visibleRun(actor, state)), view } : {}) };
+  return { conversationId: conversationRef.id, userMessageId, assistantMessageId, language, text, citations: [...citations.values()], proposal, actions, ...(allowAppTools ? { run: state?.image ? await visibleImageRun(actor, state) : runView(await visibleRun(actor, state, conversationRef)), view } : {}) };
 }
 
 export async function listAssistantConversations(actor: MemberRecord) {
   const snapshot = await firestore.collection(AGENT_CONVERSATIONS).where("projectId", "==", actor.projectId).where("createdByUid", "==", actor.uid).get();
-  return snapshot.docs.filter((document) => !document.data().deletedAt).map((document) => ({
-    id: document.id, title: String(document.data().title || "Conversation"),
-    lastMessage: document.data().lastMessageRole ? String(document.data().lastMessage || "") : "",
-    updatedAt: iso(document.data().updatedAt),
-  })).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 30);
+  const recent = snapshot.docs.filter(document => !document.data().deletedAt)
+    .sort((a, b) => iso(b.data().updatedAt).localeCompare(iso(a.data().updatedAt))).slice(0, 30);
+  return Promise.all(recent.map(async document => {
+    const data = document.data();
+    let invoiceTitle: string | undefined;
+    if (invoiceAdmin(actor)) {
+      if (data.invoiceTitle) invoiceTitle = String(data.invoiceTitle);
+      else if (/^(Revisá esta factura para actualizar Gasto|Review this invoice to update spending)/.test(data.title)) {
+        // Legacy generated titles were identical. Only read upload metadata for the owner's visible threads.
+        const files = await document.ref.collection("uploads").orderBy("createdAt", "desc").limit(1).get();
+        invoiceTitle = files.docs[0]?.data().name;
+      }
+    }
+    return { id: document.id, title: invoiceTitle || String(data.title || "Conversation"), ...(invoiceTitle ? { invoice: true } : {}),
+      lastMessage: data.lastMessageRole ? String(data.lastMessage || "") : "", updatedAt: iso(data.updatedAt) };
+  }));
 }
 
 export async function getAssistantConversation(actor: MemberRecord, id: string) {
@@ -530,11 +551,12 @@ export async function getAssistantConversation(actor: MemberRecord, id: string) 
   return {
     id: ref.id,
     title: String(snapshot.data()?.title || "Conversation"),
-    run: state?.image ? await visibleImageRun(actor, state) : runView(await visibleRun(actor, state)),
+    run: state?.image ? await visibleImageRun(actor, state) : runView(await visibleRun(actor, state, ref)),
     messages: (await permittedMessages(messages.docs, actor)).map((document) => {
       const data = document.data();
       const image = data.assistantImage as StoredAssistantImage | undefined;
       return { id: document.id, role: data.role, text: String(data.text || ""), createdAt: iso(data.createdAt), citations: data.citations || [], proposal: data.proposal || null,
+        ...(data.invoiceApproval ? { invoiceApproval: true } : {}),
         ...(typeof data.replyTo === "string" ? { replyTo: data.replyTo } : {}),
         ...(data.view ? { view: data.view } : {}), ...(data.actions ? { actions: data.actions } : {}),
         ...(image ? { image: { name: image.name, pages: image.pages, references: image.references, model: image.model,

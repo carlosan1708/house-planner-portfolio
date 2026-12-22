@@ -3,7 +3,7 @@
 import { FormEvent, KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { AssistantCitation, AssistantMessage, AssistantProposal, AssistantStage } from "@/lib/assistant";
 import { requestsInvoiceReview } from "@/lib/assistant";
-import { AGENT_FILE_LIMIT, AGENT_FILE_TYPES, formatAssistantActionFeedback, type AgentFields, type AgentOutcome, type AgentRunView, type AgentView, type ImageProgress } from "@/lib/assistant-run-types";
+import { AGENT_FILE_LIMIT, AGENT_FILE_TYPES, formatAssistantActionFeedback, type RunFields, type AgentOutcome, type AgentRunView, type AgentView, type ImageProgress } from "@/lib/assistant-run-types";
 import { workspacePathWithLanguage } from "@/lib/workspace-navigation";
 import { AssistantAnswer, AssistantSources } from "./AssistantAnswer";
 import AssistantRunCard, { AssistantActionResults } from "./AssistantRunCard";
@@ -13,7 +13,7 @@ import { DEMO_BUDGET_LINES, DEMO_PROPERTY_PROFILE } from "@/lib/demo-project";
 import { demoProjectNotes } from "@/lib/demo-notes";
 
 type Language = "en" | "es";
-type Conversation = { id: string; title: string; lastMessage: string; updatedAt: string };
+type Conversation = { id: string; title: string; lastMessage: string; updatedAt: string; invoice?: boolean };
 type Props = {
   mode?: "demo" | "real";
   projectId?: string;
@@ -35,9 +35,20 @@ const invoiceRequest = {
 
 function displayRequest(text: string, language: Language) {
   // Also recognize the generated request in older conversations, which append the filename.
-  const generated = Object.values(invoiceRequest).some(prompt =>
+  const generated = Object.values(invoiceRequest).find(prompt =>
     text === prompt || (text.startsWith(prompt + " [") && text.endsWith("]")));
-  return generated ? tr(language, "Review invoice for Drive and Receipts", "Revisar factura para Drive y Comprobantes") : text;
+  if (!generated) return text;
+  const filename = text.slice(generated.length + 2, -1);
+  return <>{tr(language, "Review invoice for Drive and Receipts", "Revisar factura para Drive y Comprobantes")}
+    {filename && <small className="assistant-invoice-file">{filename}</small>}
+  </>;
+}
+
+function localDateTime(value: string, language: Language) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString(language === "es" ? "es-CR" : "en-US", {
+    day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
+  });
 }
 
 // Only short, unambiguous replies belong to the local attachment dialogue.
@@ -209,7 +220,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
   }, [open]);
 
   const applyView = (view?: AgentView | null) => {
-    if (!view?.href || !projectId) return;
+    if (!view?.href || view.existingReceipt || !projectId) return;
     const url = new URL(workspacePathWithLanguage(view.href, language), window.location.origin);
     if (url.origin !== window.location.origin) return;
     if (url.pathname.startsWith(`/projects/${encodeURIComponent(projectId)}/`)) {
@@ -284,7 +295,8 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
       }
     }
     const sequence = messages.length;
-    const userMessage: AssistantMessage = { id: `${localPrefix}-user-${sequence}`, role: "user", text, createdAt: "" };
+    const userMessage: AssistantMessage = { id: `${localPrefix}-user-${sequence}`, role: "user",
+      text: attachment ? `${text} [${attachment.file.name}]` : text, createdAt: "" };
     const assistantId = `${localPrefix}-assistant-${sequence + 1}`;
     setMessages((current) => [...current, userMessage, { id: assistantId, role: "assistant", text: "", createdAt: "", citations: [], proposal: null }]);
     setBusy(true);
@@ -367,7 +379,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
           if (eventName === "citation") streamState.current = { ...streamState.current, citations: [...streamState.current.citations.filter((item) => item.id !== data.id), data as AssistantCitation] };
           if (eventName === "run") setRun(data.run as AgentRunView | null);
           if (eventName === "actions" && Array.isArray(data.actions)) streamState.current = { ...streamState.current, actions: data.actions as AgentOutcome[] };
-          if (eventName === "view") streamState.current = { ...streamState.current, view: data as AgentView };
+          if (eventName === "view" && typeof data.href === "string") streamState.current = { ...streamState.current, view: data as AgentView };
           if (eventName === "proposal") streamState.current = { ...streamState.current, proposal: proposalFrom(data) };
           if (eventName === "error") throw new Error(String(data.message || "assistant"));
           const next = streamState.current;
@@ -397,7 +409,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     }
   };
 
-  const respond = async (action: "answer" | "reviseInvoice" | "approve" | "retry" | "continue" | "cancel" | "save", input?: { answer?: string; confirmedPaid?: boolean; fields?: AgentFields }) => {
+  const respond = async (action: "answer" | "reviseInvoice" | "approve" | "retry" | "continue" | "cancel" | "save", input?: RunFields) => {
     if (!run || !conversationId || busy) return;
     setBusy(true);
     setError("");
@@ -502,7 +514,10 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
           <b>{tr(language, "Your conversations", "Tus conversaciones")}</b>
           {conversations.length === 0 && <p>{mode === "demo" ? tr(language, "Demo conversations stay in this panel and are not saved.", "Las conversaciones demo quedan en este panel y no se guardan.") : tr(language, "No saved conversations yet.", "Todavía no hay conversaciones guardadas.")}</p>}
           {conversations.map((conversation) => <div className="assistant-history-item" key={conversation.id}>
-            <button disabled={busy} onClick={() => void loadConversation(conversation.id)}><b>{conversation.title}</b><small>{formatAssistantActionFeedback(conversation.lastMessage, language)}</small></button>
+            <button disabled={busy} onClick={() => void loadConversation(conversation.id)}>
+              <b className={conversation.invoice ? "invoice-history-label" : undefined} title={conversation.title}>{conversation.title}</b>
+              <small>{conversation.invoice ? localDateTime(conversation.updatedAt, language) : formatAssistantActionFeedback(conversation.lastMessage, language)}</small>
+            </button>
             {deleteId === conversation.id ? <div className="assistant-history-delete"><button disabled={busy} onClick={() => void removeConversation(conversation.id)}>{tr(language, "Delete conversation", "Eliminar conversación")}</button><button disabled={busy} onClick={() => setDeleteId(null)}>{tr(language, "Keep", "Conservar")}</button></div>
               : <button disabled={busy} className="assistant-history-delete" onClick={() => setDeleteId(conversation.id)} aria-label={`${tr(language, "Delete conversation", "Eliminar conversación")} ${conversation.title}`}>×</button>}
           </div>)}
@@ -517,6 +532,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
           {visibleMessages.map((message) => <article className={`assistant-message ${message.role}`} key={message.id}>
             <span>{message.role === "assistant" ? "✦" : tr(language, "You", "Tú")}</span>
             <div>
+              {message.invoiceApproval && <time className="assistant-approval-time" dateTime={message.createdAt}>{localDateTime(message.createdAt, language)}</time>}
               {message.text ? (message.role === "assistant"
                 ? <AssistantAnswer text={formatAssistantActionFeedback(message.text, language)} />
                 : <p>{displayRequest(message.text, language)}</p>) : message.role === "assistant" && stage && <p className="assistant-progress">
@@ -527,7 +543,8 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
               {message.image && <AssistantImage image={message.image} language={language} />}
               {message.actions && <AssistantActionResults language={language} actions={message.actions.filter((action) =>
                 !run?.completed.some((item) => item.tool === action.tool && item.id === action.id))} />}
-              {message.view && <div className="assistant-citations"><a href={workspacePathWithLanguage(message.view.href, language)}>{tr(language, "Open requested view", "Abrir la vista solicitada")}</a></div>}
+              {message.view && <div className="assistant-citations"><a href={workspacePathWithLanguage(message.view.href, language)}>{message.view.existingReceipt
+                ? tr(language, "View existing receipt", "Ver comprobante existente") : tr(language, "Open requested view", "Abrir la vista solicitada")}</a></div>}
               {message.proposal && <section className="assistant-proposal">
                 <header><div><small>{tr(language, "BUDGET DRAFT PREVIEW", "VISTA PREVIA DEL BORRADOR")}</small><b>{message.proposal.summary}</b></div><em>{message.proposal.changes.length}</em></header>
                 {message.proposal.changes.map((change, index) => <div className="assistant-change" key={`${change.lineId}:${change.field}:${index}`}><b>{change.label}</b><span>{change.field}: <del>{String(change.before)}</del> → <ins>{String(change.after)}</ins></span><small>{change.reason}</small></div>)}

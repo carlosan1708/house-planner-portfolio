@@ -366,6 +366,7 @@ html,body{background:var(--paper);color:var(--ink)}.sidebar{background:linear-gr
 .assistant-history-item > button:first-child:hover { background:#f0f5f0; }
 .assistant-history-item :is(b,small) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
 .assistant-history-item small { color:#52635a; font-size:12px; }
+.assistant-history-item .invoice-history-label { white-space:normal; overflow-wrap:anywhere; line-height:1.35; }
 .assistant-history-delete { display:flex; flex-wrap:wrap; }
 .assistant-history-delete button,button.assistant-history-delete { min-height:44px; min-width:44px; border:0; background:transparent; color:#813934; cursor:pointer; }
 .assistant-messages { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:20px 17px 24px; }
@@ -383,6 +384,8 @@ html,body{background:var(--paper);color:var(--ink)}.sidebar{background:linear-gr
 .assistant-message.user { display:flex; justify-content:flex-end; }
 .assistant-message.user > span { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; }
 .assistant-message.user p { margin:0; max-width:34ch; padding:10px 13px; border-radius:13px 13px 3px 13px; background:#214f3d; color:#fff; white-space:pre-wrap; }
+.assistant-invoice-file { display:block; margin-top:6px; padding-top:6px; border-top:1px solid #ffffff40; font-size:12px; line-height:1.4; color:#ebf6ef; overflow-wrap:anywhere; }
+.assistant-approval-time { display:block; color:#52635a; font-size:12px; margin-bottom:5px; }
 .assistant-message p,.assistant-answer li { font-size:15px; line-height:1.56; }
 .assistant-answer > :is(p,ul,ol) { margin:0; }
 .assistant-answer > :is(p,ul,ol) + :is(p,ul,ol) { margin-top:8px; }
@@ -418,6 +421,10 @@ html,body{background:var(--paper);color:var(--ink)}.sidebar{background:linear-gr
 .assistant-run > p { padding:0; margin:7px 0; }
 .assistant-run form,.assistant-run form label,.assistant-run-options { display:grid; gap:6px; }
 .assistant-run label { font-weight:650; }
+.assistant-run .receipt-consent { display:flex; align-items:center; gap:10px; min-height:44px; font-size:13px; line-height:1.4; color:#234839; cursor:pointer; }
+.assistant-invoice .receipt-consent { padding:4px 16px; }
+.assistant-run .receipt-consent input { flex:0 0 20px; width:20px; height:20px; min-height:20px; accent-color:#204e3e; cursor:pointer; }
+.assistant-run .assistant-confirm:disabled { color:#485b52; background:#e3ebe6; opacity:1; cursor:not-allowed; }
 .assistant-run :is(input,select) { width:100%; min-height:44px; border:1px solid #d5e0d7; border-radius:8px; padding:6px 8px; font-size:16px; background:#fff; color:inherit; }
 .assistant-run :is(.assistant-confirm,.assistant-open-draft) { width:100%; margin:4px 0; }
 .assistant-run-value { overflow-wrap:anywhere; }

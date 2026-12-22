@@ -25,6 +25,38 @@ export function invoiceAdmin(actor: MemberRecord) {
     !actor.anonymousLink && !actor.accessLinkId;
 }
 
+export function invoiceLabel(fields: FirebaseFirestore.DocumentData, language: Run["language"]) {
+  const money = typeof fields.amount === "number" && ["USD", "CRC"].includes(fields.currency)
+    ? new Intl.NumberFormat(language === "es" ? "es-CR" : "en-US", { style: "currency", currency: fields.currency }).format(fields.amount)
+    : "";
+  return [fields.reference && "#" + fields.reference, fields.vendor, money, fields.documentDate]
+    .filter(Boolean).join(" · ").replace(/\s+/g, " ");
+}
+
+export class InvoiceMatch extends RunConflict {
+  constructor(readonly kind: "file" | "reference" | "deleted" | "unconfirmed", readonly label: string, readonly receiptId?: string) {
+    super("invoice_already_recorded_check_receipts_and_sheet");
+  }
+
+  feedback(language: Run["language"], receiptAvailable: boolean) {
+    const spanish = language === "es";
+    const label = this.label ? "\n\n" + this.label : "";
+    if (this.kind === "deleted") return (spanish
+      ? "El comprobante anterior de este archivo fue eliminado. Para evitar duplicar el gasto, esta revisión no creó otro comprobante ni modificó Drive."
+      : "The previous receipt for this file was deleted. To avoid counting the expense twice, this review did not create a receipt or update Drive.") + label;
+    if (!receiptAvailable || this.kind === "unconfirmed") {
+      return (spanish
+        ? "Hay una posible coincidencia. No pude confirmar que exista un comprobante activo. Esta revisión no guardó nada."
+        : "Possible duplicate. I couldn't confirm an active receipt. This review saved nothing.") + label;
+    }
+    const sameFile = this.kind === "file";
+    if (spanish) return (sameFile ? "Ya existe un comprobante con este archivo." : "Encontré un comprobante con el mismo proveedor y número.")
+      + " Esta revisión no guardó nada. No se verificó el gasto en Drive." + label;
+    return (sameFile ? "A receipt already exists for this file." : "I found a receipt with the same vendor and number.")
+      + " This review saved nothing. Drive spending was not verified." + label;
+  }
+}
+
 // These failures cannot be repaired by asking the model to choose a different parent.
 // Only return known codes, never a provider message, URL or project identifier.
 export function invoicePreviewProblem(error: unknown) {
@@ -92,8 +124,22 @@ export async function prepareInvoice(actor: MemberRecord, conversation: Conversa
     firestore.collection(EXPENSE_DOCUMENTS).where("projectId", "==", actor.projectId).get(),
     ...claims(actor.projectId, fields, fingerprint).map(ref => ref.get()),
   ] as const);
-  if (reserved.some(s => s.exists) || existing.docs.some(doc => !doc.data().deletedAt && identity(doc.data()) === identity(fields)))
-    throw new RunConflict("invoice_already_recorded_check_receipts_and_sheet");
+  // A reservation alone does not prove that a receipt still exists or that Drive was updated.
+  const active = existing.docs.filter(doc => !doc.data().deletedAt && doc.data().status !== "void");
+  const byNumber = active.filter(doc => identity(doc.data()) === identity(fields));
+  const fileClaim = reserved[0];
+  if (fileClaim.exists && !byNumber.length) {
+    const deleted = existing.docs.find(doc => doc.id === fileClaim.data()?.id && doc.data().deletedAt);
+    if (deleted && reserved.every(s => !s.exists || s.data()?.id === deleted.id))
+      throw new InvoiceMatch("deleted", invoiceLabel(fields, language));
+  }
+  if (reserved.some(s => s.exists) || byNumber.length) {
+    const match = fileClaim.exists ? active.find(doc => doc.id === fileClaim.data()?.id)
+      : byNumber.length === 1 ? byNumber[0] : undefined;
+    if (!match || reserved.some(s => s.exists && s.data()?.id !== match.id))
+      throw new InvoiceMatch("unconfirmed", invoiceLabel(fields, language));
+    throw new InvoiceMatch(fileClaim.exists ? "file" : "reference", invoiceLabel(match.data(), language), match.id);
+  }
   const { client, fileId, analysisId, items } = await sheetContext(actor, fields);
   const { version, changes, canEdit } = await readInvoiceSheet(client, fileId, items, parts, String(fields.currency)).catch(sheetReadFailure);
   if (!canEdit) throw new ToolFailure("invoice_edit_required", false);

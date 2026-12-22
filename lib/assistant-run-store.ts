@@ -4,7 +4,7 @@ import { firestore } from "./firebase-admin";
 import { AGENT_CONVERSATIONS, type MemberRecord } from "./project";
 import type { AssistantCitation } from "./assistant";
 import type { AgentAction, AgentOutcome, AgentPending, AgentRunView, ImageProgress } from "./assistant-run-types";
-import { formatAssistantActionFeedback } from "./assistant-run-types";
+import { formatAssistantActionFeedback, needsReceiptConfirmation } from "./assistant-run-types";
 import type { AgentWrite } from "./agent-write";
 import type { PlanRef } from "./assistant-plan-sources";
 import type { SheetEvidence } from "./assistant-image-model";
@@ -56,24 +56,34 @@ export function canReviseInvoice(run: Run) {
   );
 }
 
+export function receiptConfirmation(run: Run) {
+  return run.operationId && needsReceiptConfirmation(run.action) ? run.operationId + ":" + run.revision : undefined;
+}
+
 export function runView(run: Run | null): AgentRunView | null {
   if (!run) return null;
   let pending = run.pending;
-  if (run.leaseUntil < Date.now()) {
+  if (run.leaseUntil < Date.now() && pending?.kind !== "unavailable") {
     if (run.status === "planning") pending = { kind: "continue", question: "" };
     if (run.status === "executing") pending = { kind: "retry", question: run.image
       ? run.language === "es" ? "La generación se interrumpió. Podés reintentar con el mismo plano." : "Generation was interrupted. You can retry with the same plan."
       : "" };
   }
+  if (pending?.kind === "retry" && run.action && needsReceiptConfirmation(run.action)) {
+    pending = { ...pending, receiptAction: run.action };
+  }
   // Existing runs store the localized failure text. Only show a saved receipt when confirmed.
   if (pending?.kind === "retry" && run.action?.tool === "saveDriveInvoice" && run.action.invoice &&
       (pending.driveIssue || pending.question === formatAssistantActionFeedback("invoice_receipt_saved_sheet_unverified", run.language))) {
-    const { vendor, amount, currency } = run.action.fields;
+    const { vendor, reference, documentDate, amount, currency } = run.action.fields;
     pending = { ...pending, savedInvoice: { vendor: String(vendor), amount: Number(amount), currency: String(currency),
+      reference: String(reference), documentDate: String(documentDate),
       parents: run.action.invoice.changes.map(change => change.label) } };
   }
   return { id: run.id, revision: run.revision, pending, completed: run.completed.map(({ key, ...outcome }) => { void key; return outcome; }),
     active: run.status !== "complete",
+    ...((pending?.kind === "review" || pending?.kind === "retry") && needsReceiptConfirmation(run.action)
+      ? { receiptConfirmation: receiptConfirmation(run) } : {}),
     ...(canReviseInvoice(run) ? { invoiceAttachment: true } : {}),
     ...(run.image ? { imageWorkflow: true, ...(run.status === "executing" && !pending ? { imageProgress: run.image.progress ?? { stage: "reading" } } : {}) } : {}) };
 }

@@ -37,6 +37,7 @@ export type AssistantProposal = {
   draftId?: string;
 };
 export type AssistantMessage = {
+  invoiceApproval?: boolean;
   replyTo?: string;
   id: string;
   role: "user" | "assistant";

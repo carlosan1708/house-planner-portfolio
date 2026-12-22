@@ -10,9 +10,11 @@ Respondé **Sí** o tocá **Sí, ver cambios** para enviar la factura y pedir un
 
 Podés pedir «Registrá esta factura» o «Agregá una línea de materiales varios para los clavos» sin nombrar Drive. El asistente busca partidas por el producto y su uso. Que el proveedor coincida con el de otra compra no basta para elegirla. Un producto nuevo puede ir bajo una partida general adecuada, como consumibles. Si falta un dato o hay varias partidas igualmente válidas, el asistente puede pedir una aclaración.
 
-1. Revisá el proveedor, el total, la partida, las líneas nuevas y el cambio en Gasto. Si la partida está clara y el detalle es incierto, la línea se llama **Varios** y conserva los datos legibles del producto. Si hay varias partidas posibles, el asistente puede pedir una aclaración. En **Ver detalles** encontrás la referencia, el archivo y las celdas. Las partidas descartadas durante la búsqueda quedan fuera de la tarjeta. Responder en el chat no autoriza la escritura.
+1. Revisá el número de factura, la fecha, el proveedor, el total, la partida, las líneas nuevas y el cambio en Gasto. Si la partida está clara y el detalle es incierto, la línea se llama **Varios** y conserva los datos legibles del producto. Si hay varias partidas posibles, el asistente puede pedir una aclaración. En **Ver detalles** encontrás el archivo y las celdas. Las partidas descartadas durante la búsqueda quedan fuera de la tarjeta. Responder en el chat no autoriza la escritura.
 2. Si el producto o la propuesta son incorrectos, escribí la corrección en el chat mientras esté pendiente la revisión. Por ejemplo, «Son clavos. Creá una línea de materiales varios». El asistente vuelve a preparar la vista previa con el mismo adjunto e invalida la aprobación anterior.
-3. Si la factura está pagada por completo y todavía no se sumó a la hoja, pulsá **Actualizar Drive y crear comprobante**. Esta única aprobación del administrador guarda el original en Gastos → Comprobantes y suma los importes a las celdas de **Gasto**.
+3. Si la factura está pagada por completo y todavía no se sumó a la hoja, marcá la casilla de confirmación. Marcarla solo habilita el botón. Para autorizar las dos acciones, pulsá **Crear comprobante y actualizar Drive**. La aplicación registra la aprobación del administrador en el historial con la factura, la fecha y la hora. Luego intenta guardar el original en Gastos → Comprobantes y sumar los importes a las celdas de **Gasto**. Verificá el resultado de ambos pasos.
+
+El chat conserva el nombre del adjunto. Cuando encuentra un comprobante anterior, distingue si coincide el archivo o el proveedor y el número. **Ver comprobante existente** abre el registro para consultarlo. Una coincidencia por sí sola no demuestra que Drive se haya actualizado. Las conversaciones anteriores a este registro de aprobaciones conservan sus mensajes originales sin atribuirles aprobaciones retroactivas.
 
 El registro de pagos y la publicación del presupuesto se revisan por separado.
 
@@ -30,7 +32,7 @@ Si la IA falla, omite la lectura del archivo o propone una partida que no encont
 
 La aplicación comprueba el permiso de edición de la hoja al preparar la propuesta y antes de crear el comprobante. Si falta, retomá la revisión cuando la cuenta de la aplicación tenga acceso de edición.
 
-Si el comprobante se guardó y Drive quedó sin confirmar, **Verificar y completar en Drive** reutiliza el comprobante y comprueba la operación. Puede escribir el gasto cuando la versión de la hoja sigue siendo la aprobada. Si la hoja cambió, cotejá el comprobante y las celdas antes de corregir la hoja. Cancelar los pasos pendientes conserva los cambios ya guardados.
+Si el comprobante se guardó y Drive quedó sin confirmar, revisá el estado y marcá la casilla para autorizar un nuevo intento. **Verificar y completar en Drive** reutiliza el comprobante y comprueba la operación. Puede escribir el gasto cuando la versión de la hoja sigue siendo la aprobada. Cada autorización corresponde a una sola versión de la propuesta. Si la hoja cambió, cotejá el comprobante y las celdas antes de corregir la hoja. Cancelar los pasos pendientes conserva los cambios ya guardados. Si eliminaste el comprobante, se bloquea el reintento y se conserva la protección contra duplicados.
 
 ## Edición en Drive y análisis manual
 

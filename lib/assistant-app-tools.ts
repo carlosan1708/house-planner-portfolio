@@ -361,6 +361,11 @@ export async function prepareAction(actor: MemberRecord, run: Run, tool: AgentAc
     labels.budgetLineId = String(line.row.item || fields.budgetLineId);
   }
   if (typeof fields.uploadId === "string" && !run.uploads.includes(fields.uploadId)) throw new RunConflict("upload_unavailable");
+  if (tool === "attachReceipt" && typeof fields.uploadId === "string" && conversation) {
+    const upload = (await fileCollection(conversation).doc(fields.uploadId).get()).data();
+    if (!upload || upload.expiresAt < Date.now()) throw new RunConflict("upload_unavailable");
+    labels.uploadId = String(upload.name);
+  }
   return { action: { tool, fields, labels }, targets };
 }
 
