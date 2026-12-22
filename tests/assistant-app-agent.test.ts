@@ -390,6 +390,67 @@ describe("invoice approval in the linked spreadsheet", () => {
     });
   }
 
+  it("returns existing candidates with the extraction and reaches review within four model calls", async () => {
+    model([
+      id => call("readPurchaseAttachment", { uploadId: id }),
+      () => call("findPayments", { reference: "F-15" }),
+      id => call("saveDriveInvoice", { ...args, uploadId: id }),
+    ], "F-15. 2 tubos de PVC, tornillos, cables THHN. Pagada completa CRC 20.22");
+    fake.budget.mockResolvedValue({ lines: [
+      { id: "a", item: "Tubería PVC y tornillos", chapter: "Agua", paid: 99 },
+      { id: "b", item: "Cables eléctricos", chapter: "Electricidad", paid: 12 },
+      { id: "c", item: "Pintura exterior", chapter: "Acabados" },
+    ] });
+    const answer = await turn();
+    expect(fake.generate.mock.calls.map(([task]) => task)).toEqual(["assistant", "receipt", "assistant", "assistant"]);
+    const response = fake.generate.mock.calls[2][1].contents[1].parts[0].functionResponse.response;
+    expect(response.budgetCandidates).toEqual([
+      { id: "a", item: "Tubería PVC y tornillos", chapter: "Agua" },
+      { id: "b", item: "Cables eléctricos", chapter: "Electricidad" },
+    ]);
+    expect(answer.run?.pending?.kind).toBe("review");
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(fake.payment).not.toHaveBeenCalled();
+  });
+
+  it("retrieves both target items from the six-item QA budget without selecting between similar candidates", async () => {
+    model([
+      id => call("readPurchaseAttachment", { uploadId: id }),
+      () => call("requestInput", { question: "¿Podés confirmar qué tipo de cable compraste?" }),
+    ], "Cable THHN 12 AWG 2 m x 1000. Conector eléctrico para THHN. Foco LED empotrable interior.");
+    fake.budget.mockResolvedValue({ lines: [
+      { id: "network", item: "Cableado de red y conectores RJ45", chapter: "Telecomunicaciones" },
+      { id: "power", item: "Cableado eléctrico y conexiones de fuerza", chapter: "Electricidad" },
+      { id: "visit", item: "Visita técnica adicional", chapter: "Servicios" },
+      { id: "garden", item: "Iluminación exterior de jardín", chapter: "Electricidad" },
+      { id: "lights", item: "Luminarias LED de interior", chapter: "Electricidad" },
+      { id: "water", item: "Tuberías y conexiones de agua", chapter: "Fontanería" },
+    ] });
+    const answer = await turn();
+    expect(fake.budget).toHaveBeenCalledExactlyOnceWith("project");
+    expect(answer.citations.map(c => c.budgetLineId).sort()).toEqual(["lights", "network", "power"]);
+    expect(answer.run?.pending?.kind).toBe("input");
+    expect(fake.grid).not.toHaveBeenCalled();
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(fake.payment).not.toHaveBeenCalled();
+  });
+
+  it("reports a model call limit after searches without blaming the image or writing anything", async () => {
+    model([
+      id => call("readPurchaseAttachment", { uploadId: id }),
+      () => call("findBudgetLines", { query: "cable" }),
+      () => call("findBudgetLines", { query: "foco" }),
+      () => { throw new Error("qa_ai_run_call_limit"); },
+    ]);
+    const answer = await turn();
+    expect(answer.text).toContain("límite");
+    expect(answer.text).not.toContain("más clara");
+    expect(answer.run?.pending?.kind).toBe("continue");
+    expect(fake.grid).not.toHaveBeenCalled();
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(fake.payment).not.toHaveBeenCalled();
+  });
+
   it("routes a real chat upload through extraction, a rejected invented ID, a lookup, a corrected split and confirmation", async () => {
     model([
       id => call("readPurchaseAttachment", { uploadId: id }),
