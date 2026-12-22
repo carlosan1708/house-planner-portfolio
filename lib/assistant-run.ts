@@ -120,9 +120,11 @@ async function executeRunAction(actor: MemberRecord, conversation: Conversation,
     if (error instanceof RunConflict) throw error;
     const stale = error instanceof SourceChanged || (error instanceof ToolFailure && !error.retryable);
     const question = error instanceof ToolFailure ? formatAssistantActionFeedback(error.code, run.language) : stale ? (run.language === "es" ? "Cambió un dato. Revisá la acción de nuevo." : "A record or source changed. Review the action again.") : "";
+    const driveIssue = error instanceof ToolFailure && error.code === "invoice_receipt_saved_sheet_changed" ? "changed"
+      : error instanceof ToolFailure && error.code === "invoice_receipt_saved_sheet_readonly" ? "readonly" : undefined;
     const next = await checkpoint(conversation, actor, run, stale
       ? { status: "ready", action: null, targets: [], operationId: null, sources: [], pending: { kind: "continue", question } }
-      : { status: "retry", pending: { kind: "retry", question } });
+      : { status: "retry", pending: { kind: "retry", question, ...(driveIssue ? { driveIssue } : {}) } });
     return { run: next, outcome: null };
   }
 }

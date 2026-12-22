@@ -21,14 +21,22 @@ const money = (n: unknown): n is number => typeof n === "number" && n >= 0 && n 
 const normalize = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 const invalid = (): never => { throw new RunConflict("invoice_check_budget_row_and_numeric_spending"); };
 
-export function invoiceAllocations(raw: unknown, amount: unknown, reference: string, currency: string): Allocation[] {
+export function invoiceAllocations(raw: unknown, amount: unknown, reference: string, currency: string, language: "es" | "en"): Allocation[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > 100 || !money(amount) || amount === 0)
     throw new RunConflict("invoice_invalid_total");
   const entries = new Map<string, Allocation>();
   let total = 0;
   for (const entry of raw) {
-    const description = typeof entry?.description === "string" ? entry.description.trim().replace(/\s+/g, " ") : "";
-    if (!agentId(entry?.budgetLineId) || !money(entry.amount) || !entry.amount || !description || description.length > 240)
+    if (!agentId(entry?.budgetLineId) || !money(entry.amount) || !entry.amount ||
+        (entry.description != null && typeof entry.description !== "string") ||
+        (entry.detailKind !== undefined && !["specific", "miscellaneous"].includes(entry.detailKind)))
+      throw new RunConflict("invoice_invalid_allocation");
+    const product = (entry.description ?? "").trim().replace(/\s+/g, " ");
+    const fallback = language === "es" ? "Varios" : "Miscellaneous";
+    const generic = /^(?:varios|otros?|misceláneos|miscellaneous|other|unknown|sin detalle|sin descripción|n\/a|desconocido)$/i;
+    const description = !product || generic.test(product) ? fallback
+      : entry.detailKind === "miscellaneous" ? fallback + " · " + product : product;
+    if (product.length > 240)
       throw new RunConflict("invoice_invalid_allocation");
     const group = entries.get(entry.budgetLineId) || { budgetLineId: entry.budgetLineId, amount: 0, details: [] as string[] };
     group.details.push("↳ Factura · " + reference + " · " + description + " · " + currency + " " + entry.amount.toFixed(2));
@@ -100,14 +108,14 @@ export async function readInvoiceSheet(client: OAuth2Client, fileId: string, ite
   for (const tab of tabs) params.append("ranges", "'" + tab.replaceAll("'", "''") + "'!A1:AZ5000");
   const start = await googleFileState(client, fileId);
   const { data } = await client.request<Grid>({ url: url(fileId) + "?" + params, timeout: 20000 });
-  const { version } = await googleFileState(client, fileId);
+  const { version, canEdit } = await googleFileState(client, fileId);
   if (!version || start.version !== version) throw new SourceChanged("sheet_changed");
   const changes = invoiceChanges(data, items, parts, currency);
   const detailsVerified = changes.every(part => {
     const rows = data.sheets.find(s => s.properties.sheetId === part.sheetId)!.data[0].rowData || [];
     return part.details.every((text, i) => rows[part.row + i]?.values?.[part.nameColumn]?.userEnteredValue?.stringValue === text);
   });
-  return { version, changes, detailsVerified, markers: data.developerMetadata || [] };
+  return { version, canEdit: start.canEdit && canEdit, changes, detailsVerified, markers: data.developerMetadata || [] };
 }
 
 // Reuse a single positive Sheets metadata ID for all attempts against this revision.

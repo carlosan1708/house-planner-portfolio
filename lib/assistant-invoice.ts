@@ -36,7 +36,7 @@ export function invoicePreviewProblem(error: unknown) {
     if (error.message === "invoice_budget_unavailable") return "invoice_analysis_unavailable";
     return "invoice_changed";
   }
-  if (error instanceof ToolFailure && ["invoice_sheet_busy", "invoice_sheets_disabled", "invoice_read_limited", "invoice_check_drive"].includes(error.code))
+  if (error instanceof ToolFailure && ["invoice_sheet_busy", "invoice_sheets_disabled", "invoice_read_limited", "invoice_check_drive", "invoice_edit_required"].includes(error.code))
     return error.code;
   return "invoice_preview_unavailable";
 }
@@ -83,9 +83,9 @@ function claims(projectId: string, fields: AgentFields, fingerprint: string) {
   return [refs.doc("file-" + fingerprint), refs.doc("invoice-" + identity(fields))];
 }
 
-export async function prepareInvoice(actor: MemberRecord, conversation: Conversation, fields: AgentFields, raw: unknown, readUpload: ReadUpload) {
+export async function prepareInvoice(actor: MemberRecord, conversation: Conversation, fields: AgentFields, raw: unknown, readUpload: ReadUpload, language: Run["language"]) {
   if (!invoiceAdmin(actor)) throw new RunConflict("budget_admin_access_required");
-  const parts = invoiceAllocations(raw, fields.amount, String(fields.reference), String(fields.currency));
+  const parts = invoiceAllocations(raw, fields.amount, String(fields.reference), String(fields.currency), language);
   const upload = await readUpload(conversation, String(fields.uploadId));
   const fingerprint = hash(upload.bytes);
   const [existing, ...reserved] = await Promise.all([
@@ -95,7 +95,8 @@ export async function prepareInvoice(actor: MemberRecord, conversation: Conversa
   if (reserved.some(s => s.exists) || existing.docs.some(doc => !doc.data().deletedAt && identity(doc.data()) === identity(fields)))
     throw new RunConflict("invoice_already_recorded_check_receipts_and_sheet");
   const { client, fileId, analysisId, items } = await sheetContext(actor, fields);
-  const { version, changes } = await readInvoiceSheet(client, fileId, items, parts, String(fields.currency)).catch(sheetReadFailure);
+  const { version, changes, canEdit } = await readInvoiceSheet(client, fileId, items, parts, String(fields.currency)).catch(sheetReadFailure);
+  if (!canEdit) throw new ToolFailure("invoice_edit_required", false);
   return { name: upload.name, invoice: { fileId, analysisId, version, changes, fingerprint } };
 }
 
@@ -129,6 +130,7 @@ export async function applyInvoice(actor: MemberRecord, conversation: Conversati
       data.changes.every((c, i) => c.sheetId === review.changes[i].sheetId && c.column === review.changes[i].column && c.before === review.changes[i].after);
     const current = await read();
     if (!verified(current)) {
+      if (!current.canEdit) throw new ToolFailure("invoice_edit_required", false);
       if (current.version !== review.version || current.changes.some((c, i) => {
         const old = review.changes[i];
         return c.nameColumn !== old.nameColumn || c.before !== old.before || c.sheetId !== old.sheetId || c.address !== old.address || c.label !== old.label;
@@ -163,7 +165,9 @@ export async function applyInvoice(actor: MemberRecord, conversation: Conversati
         if (!data || data.deletedAt || data.projectId !== actor.projectId || identity(data) !== identity(fields) ||
             data.amount !== fields.amount || data.currency !== fields.currency) throw new SourceChanged("receipt_changed");
       });
-      if ((await googleFileState(client, fileId)).version !== review.version) throw new SourceChanged("sheet_changed");
+      const state = await googleFileState(client, fileId);
+      if (!state.canEdit) throw new ToolFailure("invoice_edit_required", false);
+      if (state.version !== review.version) throw new SourceChanged("sheet_changed");
       // A lost batch response is inconclusive. Only the operation marker and the
       // exact amounts and detail rows on a stable revision can prove success.
       const acknowledged = await writeInvoiceSheet(client, review, op).then(() => true, () => false);
@@ -193,7 +197,13 @@ export async function applyInvoice(actor: MemberRecord, conversation: Conversati
     });
     return id;
   } catch (error) {
-    if (receiptId || (await receiptOp.get()).exists) throw new ToolFailure("invoice_receipt_saved_sheet_unverified", true);
+    if (receiptId || (await receiptOp.get()).exists) {
+      if (error instanceof ToolFailure && error.code === "invoice_edit_required")
+        throw new ToolFailure("invoice_receipt_saved_sheet_readonly", true);
+      if (error instanceof SourceChanged && error.message === "sheet_changed")
+        throw new ToolFailure("invoice_receipt_saved_sheet_changed", true);
+      throw new ToolFailure("invoice_receipt_saved_sheet_unverified", true);
+    }
     if (error instanceof SourceChanged || error instanceof RunConflict) throw new ToolFailure("invoice_changed", false);
     if (error instanceof ToolFailure) throw error;
     throw new ToolFailure("invoice_check_drive", true);

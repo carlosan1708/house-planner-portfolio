@@ -74,9 +74,9 @@ export async function googleFileState(client: OAuth2Client, fileId: string) {
   if (!/^[\w-]+$/.test(fileId)) throw new Error("Invalid spreadsheet id");
   // Drive v3 omits ETags for native Sheets. v2 exposes the revision guard
   // needed for conditional replacement of a Google Workspace document.
-  const response = await client.request<{ version: string; etag: string; labels: { trashed: boolean } }>({ url: `https://www.googleapis.com/drive/v2/files/${fileId}?fields=version,etag,labels/trashed` });
+  const response = await client.request<{ version: string; etag: string; labels: { trashed: boolean }; capabilities?: { canEdit?: boolean } }>({ url: `https://www.googleapis.com/drive/v2/files/${fileId}?fields=version,etag,labels/trashed,capabilities/canEdit` });
   if (response.data.labels?.trashed) throw new Error("La hoja consolidada está en la papelera. Restáurala en Drive.");
-  return { version: response.data.version, etag: response.data.etag || "" };
+  return { version: response.data.version, etag: response.data.etag || "", canEdit: response.data.capabilities?.canEdit === true };
 }
 
 export async function updateGoogleWorkbook(client: OAuth2Client, fileId: string, bytes: Buffer, etag: string) {

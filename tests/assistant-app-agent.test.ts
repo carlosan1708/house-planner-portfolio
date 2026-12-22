@@ -87,7 +87,7 @@ vi.mock("@/lib/assistant-plan-sources", () => ({
 
 import { runAssistantTurn } from "@/lib/assistant-service";
 import { requestsInvoiceReview } from "@/lib/assistant";
-import { conversationRef, readRun, startRun } from "@/lib/assistant-run-store";
+import { conversationRef, readRun, runView, startRun } from "@/lib/assistant-run-store";
 import { directlyRequestedDate, proposeAgentAction, requestedConfirmation, requestRunInput, respondToRun } from "@/lib/assistant-run";
 import { askForPlan, readAssistantImage, respondToImageRun } from "@/lib/assistant-image-run";
 
@@ -335,7 +335,7 @@ describe("invoice approval in the linked spreadsheet", () => {
     fake.budgetView.mockResolvedValue({ analyzedAt: date, items: Object.fromEntries(ids.map((name, i) => [name, {
       name, chapter: "", outsideObjective: false, sources: [{ tab: "Plan", range: "A" + (i + 2) }],
     }])) });
-    fake.version.mockImplementation(async () => ({ version }));
+    fake.version.mockImplementation(async () => ({ version, canEdit: true }));
     const markers: unknown[] = [];
     let other = {};
     let firstDetails: unknown[] = [], secondDetails: unknown[] = [];
@@ -644,7 +644,9 @@ describe("invoice approval in the linked spreadsheet", () => {
     ] });
     const answer = await turn();
     expect(fake.budget).toHaveBeenCalledExactlyOnceWith("project");
-    expect(answer.citations.map(c => c.budgetLineId).sort()).toEqual(["lights", "network", "power"]);
+    const evidence = JSON.parse(fake.generate.mock.calls[1][1].contents[0].parts[1].text).invoiceEvidence;
+    expect(evidence.budgetCandidates.map((item: { id: string }) => item.id).sort()).toEqual(["lights", "network", "power"]);
+    expect(answer.citations).toEqual([]);
     expect(answer.run?.pending?.kind).toBe("input");
     expect(answer.text).toContain("Cable THHN");
     expect(fake.grid).not.toHaveBeenCalled();
@@ -730,6 +732,70 @@ describe("invoice approval in the linked spreadsheet", () => {
     await expect(proposeAgentAction(admin, thread, again!, "saveDriveInvoice", args, [])).rejects.toThrow("invoice_already_recorded");
   });
 
+  it("uses Varios under the retrieved parent when only the detail is unclear, without exposing candidate sources", async () => {
+    expectedLines = ["a"];
+    model([() => call("findPayments"), uploadId => call("saveDriveInvoice", { ...args, uploadId,
+      allocations: [{ budgetLineId: "a", amount: args.amount, detailKind: "miscellaneous", description: "Clavos" }],
+    })], JSON.stringify({ ...hardware, amount: args.amount }));
+    hardwareBudget();
+    const answer = await turn();
+    expect(answer.citations).toEqual([]);
+    expect(answer.run?.pending?.kind).toBe("review");
+    const review = (await readRun(thread))!;
+    expect(review.action?.invoice?.changes).toEqual([expect.objectContaining({ budgetLineId: "a",
+      details: ["↳ Factura · F-15 · Varios · Clavos · CRC 20.22"] })]);
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect((await approve(review)).completed).toHaveLength(1);
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
+    expect(fake.payment).not.toHaveBeenCalled();
+  });
+
+  it.each([["es", "Varios"], ["en", "Miscellaneous"]] as const)("defaults a missing detail in %s, never the parent", async (language, fallback) => {
+    const run = { ...await start(), language };
+    const attempt = (budgetLineId: string) => proposeAgentAction(admin, thread, run, "saveDriveInvoice", {
+      ...args, allocations: [{ budgetLineId, amount: args.amount }],
+    }, []);
+    await expect(attempt("")).rejects.toThrow("invoice_invalid_allocation");
+    const review = await attempt("a");
+    expect(review.run.action?.invoice?.changes[0].details).toEqual(["↳ Factura · F-15 · " + fallback + " · CRC 20.22"]);
+    expect(fake.receipt).not.toHaveBeenCalled();
+  });
+
+  it("blocks a read-only sheet before review and before creating any receipt", async () => {
+    fake.version.mockResolvedValue({ version, canEdit: false });
+    model([() => call("findPayments"), nails], JSON.stringify(hardware));
+    hardwareBudget();
+    const blocked = await turn();
+    expect(blocked.text).toContain("permiso de edición");
+    expect(blocked.run?.pending?.kind).toBe("continue");
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(fake.grid.mock.calls.every(([request]) => !request.method)).toBe(true);
+  });
+
+  it("checks edit access again when the administrator approves", async () => {
+    const review = await propose();
+    fake.version.mockResolvedValue({ version, canEdit: false });
+    const result = await approve(review);
+    expect(result.pending).toMatchObject({ kind: "continue", question: expect.stringContaining("permiso de edición") });
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(fake.grid.mock.calls.every(([request]) => !request.method)).toBe(true);
+  });
+
+  it("shows a confirmed receipt separately if edit access is lost during the save", async () => {
+    const review = await propose();
+    let reads = 0;
+    fake.version.mockImplementation(async () => ({ version, canEdit: ++reads < 3 }));
+    const failed = await approve(review);
+    expect(runView(failed)?.pending).toMatchObject({ kind: "retry", driveIssue: "readonly",
+      savedInvoice: { vendor: "Synthetic", amount: args.amount, parents: ["a", "b"] } });
+    version = "12";
+    fake.version.mockResolvedValue({ version, canEdit: true });
+    const stale = await respondToRun(admin, thread, { id: failed.id, revision: failed.revision, action: "retry" });
+    expect(runView(stale)?.pending).toMatchObject({ driveIssue: "changed" });
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
+    expect(fake.grid.mock.calls.every(([request]) => !request.method)).toBe(true);
+  });
+
   it("never claims success when the amount changed but the details did not arrive", async () => {
     dropDetails = true;
     const interrupted = await approve(await propose());
@@ -764,7 +830,7 @@ describe("invoice approval in the linked spreadsheet", () => {
     let reads = 0;
     fake.version.mockImplementation(async () => {
       if (version === "11" && ++reads === 2) version = "12";
-      return { version };
+      return { version, canEdit: true };
     });
     const saved = await approve(await propose());
     expect(saved.completed[0]?.id).toBe("doc1");
@@ -783,6 +849,7 @@ describe("invoice approval in the linked spreadsheet", () => {
     });
     const failed = await approve(await propose());
     expect(failed.pending).toMatchObject({ kind: "retry", question: expect.stringContaining("Comprobante guardado") });
+    expect(runView(failed)?.pending).toMatchObject({ savedInvoice: { vendor: "Synthetic", amount: args.amount } });
     expect(failed.completed).toEqual([]);
     hidden = false;
     const retried = await respondToRun(admin, thread, { id: failed.id, revision: failed.revision, action: "retry" });

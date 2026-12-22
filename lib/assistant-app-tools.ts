@@ -28,7 +28,11 @@ const actionSchemas = {
   recordPayment: schema("Propose an actual payment. Call findPayments first. Use a purchase ID from a tool result when linked. Use paymentKind partial for a deposit and settlement for payment in full.", { amount: number, expectedCurrency: string, paymentDate: string, payee: string, reference: string, purchaseId: string, budgetLineId: string, paymentKind: { type: "string", enum: ["partial", "settlement"] } }, ["amount", "expectedCurrency", "paymentDate", "paymentKind"]),
   saveDriveInvoice: schema("Prepare an administrator preview. Each allocation INSERTS a NEW detail row under an existing parent (partida) when approved. The new product or detail label need not exist. Never create a parent. Include taxes and discounts once.", {
     uploadId: string, vendor: string, reference: string, documentDate: string, currency: string, amount: number,
-    allocations: { type: "array", minItems: 1, maxItems: 100, items: { type: "object", properties: { budgetLineId: { type: "string", description: "Existing parent ID, not a product ID." }, amount: number, description: { type: "string", description: "New detail row. Include any user-requested label, product, quantity and unit price when available. Repeat the parent ID for multiple items." } }, required: ["budgetLineId", "amount", "description"], additionalProperties: false } },
+    allocations: { type: "array", minItems: 1, maxItems: 100, items: { type: "object", properties: {
+      budgetLineId: { type: "string", description: "Existing parent ID, not a product ID." }, amount: number,
+      detailKind: { type: "string", enum: ["specific", "miscellaneous"], description: "Use miscellaneous when the parent is clear but the detail is uncertain. The app adds the localized label." },
+      description: { type: "string", description: "Requested label or supported product details only. Include quantity and unit price when known. Leave empty when unclear." },
+    }, required: ["budgetLineId", "amount"], additionalProperties: false } },
   }, ["uploadId", "vendor", "reference", "documentDate", "currency", "amount", "allocations"]),
   attachReceipt: schema("Propose linking an existing receipt ID or a staged upload ID to a saved payment. Supply one receipt source. RAG results may include an expenseReceiptId.", { paymentId: string, receiptId: string, uploadId: string }, ["paymentId"]),
   createReminder: schema("Create a date-only in-app payment or follow-up reminder. Use YYYY-MM-DD. If the user requested timed delivery, ask whether they accept the in-app date-only reminder before proposing it.", { description: string, dueDate: string, vendor: string, amount: number, currency: string }, ["description", "dueDate", "currency"]),
@@ -327,7 +331,7 @@ export async function prepareAction(actor: MemberRecord, run: Run, tool: AgentAc
     if (!invoiceAdmin(actor)) throw new RunConflict("budget_admin_access_required");
     if (!conversation || !run.uploads.includes(String(fields.uploadId))) throw new RunConflict("upload_unavailable");
     if (String(fields.vendor).length > 160 || String(fields.reference).length > 160) throw new RunConflict("invalid_action_fields");
-    const { name, invoice } = await prepareInvoice(actor, conversation, fields, args.allocations, readUpload);
+    const { name, invoice } = await prepareInvoice(actor, conversation, fields, args.allocations, readUpload, run.language);
     labels.uploadId = name;
     for (const part of invoice.changes) {
       const line = await target(actor, BUDGET_LINES, projectScopedId(actor.projectId, part.budgetLineId));
