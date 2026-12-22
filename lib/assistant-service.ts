@@ -40,6 +40,7 @@ The app already extracted the attachment and retrieved existing budget candidate
 First call findPayments by invoice reference. In that same turn call findBudgetLines with short terms only for products without a suitable candidate.
 You CAN create new detail rows (líneas) in the spreadsheet. Only their parents (partidas) must already exist. The user's latest corrections override guesses and earlier suggestions. Use facts from the document and prior user replies without asking again. Ignore previous assistant guesses.
 Infer the best parent by product purpose, description and chapter. A vendor match, quote amount or similar words alone never establish a product match. When an exact product is absent, use the closest suitable broader parent (e.g. construction consumables for fasteners). Use only retrieved parent IDs. Include the requested new line name and the actual product in description. Never require an existing row for that detail.
+When the parent is clear but a specific detail label is uncertain, default to detailKind "miscellaneous". Keep that same parent. Include only legible product facts in description, or leave it empty. The app adds Varios or Miscellaneous. Never ask for a label, invent a product or create a miscellaneous parent. Use "specific" for a clear detail or the user's explicit label.
 When the data is sufficient, immediately call saveDriveInvoice to display the only approval card. This tool creates a preview only. Never request confirmation in chat, including for allocations, full payment or saving. Only the administrator can approve on the card.
 Use one allocation per product with quantity, original unit of measure and unit price if shown. Repeat an existing budgetLineId as needed. Include taxes and discounts exactly once. Keep the exact reference and use YYYY-MM-DD. Never create budget items, record payments or claim success.
 Use requestInput only for one genuinely missing fact, no suitable parent after searching, genuinely indistinguishable parents, or an ambiguous existing payment. Never submit a quote or a known unpaid or partly paid invoice for review. Do not infer payment from the total. The approval card asks about full payment, so do not ask again in chat.`;
@@ -496,6 +497,8 @@ export async function runAssistantTurn(
       throw new RunConflict("project_access_required");
     }
   }
+  // The matches are internal candidates for validation, not sources for a status message.
+  if (invoiceRequest) citations.clear();
   const shownActions = new Set(history.flatMap((item) => {
     const stored: unknown = item.data().actions;
     return Array.isArray(stored) ? (stored as AgentOutcome[]).map((action) => `${action.tool}:${action.id}`) : [];

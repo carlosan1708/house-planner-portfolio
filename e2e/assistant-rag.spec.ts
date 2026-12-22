@@ -478,7 +478,7 @@ test("a chat correction replaces an invoice choice with a new detail preview on 
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(chat).toHaveValue(answer);
   await chat.press("Enter");
-  await expect(page.getByText(/Nuevas líneas de detalle · 1/)).toBeVisible();
+  await expect(page.getByText("Nueva línea", { exact: true })).toBeVisible();
   await expect(page.getByText(/Materiales de construcción varios · Clavos/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Tubo rectangular" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Actualizar Drive y crear comprobante" })).toBeEnabled();
@@ -491,22 +491,24 @@ test("a chat correction replaces an invoice choice with a new detail preview on 
   for (const request of requests) expect(request).toMatchObject({ action: "reviseInvoice", revision: 4, id: "invoice", conversationId: "thread", projectId: "alpha", answer });
 });
 
-test("reviews an invoice for Drive before saving on mobile", async ({ page }) => {
+test("reviews an invoice for Drive before saving on mobile", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 690 });
   const requests: unknown[] = [];
   const action = {
-    tool: "saveDriveInvoice", fields: { vendor: "Proveedor de prueba", reference: "F-1821", documentDate: "2026-02-01", amount: 12.11, currency: "CRC" },
+    tool: "saveDriveInvoice", fields: { vendor: "Ferretería de prueba", reference: "F-1821", documentDate: "2026-02-01", amount: 37404, currency: "CRC" },
     labels: { uploadId: "factura-sintetica-con-nombre-muy-largo.pdf" },
-    invoice: { changes: [{ budgetLineId: "a", label: "Acabados · Materiales para la cubierta de la terraza", tab: "Presupuesto", address: "G12", amount: 12.11, before: 100, after: 112.11, details: ["↳ Factura · F-1821 · Dos piezas · CRC 12.11"] }] },
+    invoice: { changes: [{ budgetLineId: "a", label: "Obra gris · Formaleta, madera y consumibles", tab: "Presupuesto", address: "G12", amount: 37404, before: 25000, after: 62404, details: ["↳ Factura · F-1821 · Varios · Clavos de acero · CRC 37404.00"] }] },
   };
-  const run = { id: "invoice", active: true, revision: 1, completed: [], pending: { kind: "review", question: "Revisá la factura", action } };
+  const question = "Revisá los datos antes de guardar.";
+  const run = { id: "invoice", active: true, invoiceAttachment: true, revision: 1, completed: [], pending: { kind: "review", question, action } };
+  const citations = Array.from({ length: 7 }, (_, i) => ({ kind: "budget", id: "budget:" + i, label: "Resultado " + i, budgetLineId: String(i) }));
   await page.route("**/api/assistant/conversations**", route => route.fulfill({ json: { conversations: [] } }));
   await page.route("**/api/assistant/documents**", route => route.fulfill({ json: { status: "ready" } }));
   const chats: string[] = [];
   await page.route("**/api/assistant/chat", route => {
     chats.push(route.request().postDataBuffer()!.toString());
     return route.fulfill({ contentType: "text/event-stream", body:
-      sse("conversation", { id: "thread" }) + sse("text_delta", { delta: "Revisá la factura" }) + sse("run", { run }) + sse("done", { messageId: "review" }) });
+      sse("conversation", { id: "thread" }) + sse("text_delta", { delta: question }) + citations.map(c => sse("citation", c)).join("") + sse("run", { run }) + sse("done", { messageId: "review" }) });
   });
   await page.route("**/api/assistant/runs", route => {
     requests.push(route.request().postDataJSON());
@@ -514,7 +516,11 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }) =>
       id: "invoice", active: false, revision: 3, pending: null,
       completed: [{ tool: "saveDriveInvoice", id: "receipt", href: "/projects/alpha/expenses?expenseTab=documents&expenseRecord=receipt" }],
     } } } });
-    return route.fulfill({ json: { conversation: { messages: [], run: { ...run, revision: 2, pending: { kind: "retry", question: "invoice_receipt_saved_sheet_unverified" } } } } });
+    return route.fulfill({ json: { conversation: { messages: [
+      { id: "prompt", role: "user", text: "Revisá esta factura para actualizar Gasto en el Excel de Drive y crear un comprobante con el archivo adjunto. No registres un pago. [" + action.labels.uploadId + "]" },
+      { id: "review", role: "assistant", text: question, citations },
+    ], run: { ...run, invoiceAttachment: false, revision: 2, pending: { kind: "retry", question: "invoice_receipt_saved_sheet_unverified",
+      savedInvoice: { vendor: action.fields.vendor, currency: "CRC", amount: action.fields.amount, parents: [action.invoice.changes[0].label] } } } } } });
   });
   await page.goto(url + "/?visual=1");
   await page.getByRole("button", { name: "Abrir asistente del proyecto" }).click();
@@ -534,11 +540,19 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }) =>
   expect(requests).toEqual([]);
   await page.getByRole("textbox").fill("Sí, por favor");
   await page.getByRole("textbox").press("Enter");
+  await expect(page.getByText("Ferretería de prueba", { exact: true })).toBeVisible();
+  await expect(page.getByText("Varios · Clavos de acero")).toBeVisible();
+  await expect(page.getByText(question)).toHaveCount(0);
+  await expect(page.locator(".assistant-sources")).toHaveCount(0);
+  await expect(page.getByText(/Presupuesto!G12/)).toBeHidden();
+  await page.getByText("Ver detalles", { exact: true }).click();
   await expect(page.getByText(/Presupuesto!G12/)).toBeVisible();
+  await expect(page.getByText(action.labels.uploadId)).toBeVisible();
+  await page.getByText("Ver detalles", { exact: true }).click();
   expect(chats).toHaveLength(1);
   expect(chats[0]).toContain(action.labels.uploadId);
   expect(chats[0]).toContain("actualizar Gasto en el Excel de Drive y crear un comprobante");
-  await expect(page.getByText(/Dos piezas/)).toBeVisible();
+  await expect(page.locator(".invoice-balance")).toContainText(/25.000,00 → .*62.404,00/);
   const confirm = page.getByRole("button", { name: "Actualizar Drive y crear comprobante" });
   await expect(confirm).toBeEnabled();
   await expect(confirm).toHaveAccessibleDescription(/Al aprobar, confirmás que la factura está pagada por completo/);
@@ -546,14 +560,22 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }) =>
   for (const size of [{ width: 320, height: 690 }, { width: 844, height: 390 }]) {
     await page.setViewportSize(size);
     expect(await page.locator(".assistant-invoice").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    expect(await page.locator(".assistant-messages").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    expect(await confirm.evaluate(node => node.clientHeight)).toBeGreaterThanOrEqual(44);
   }
   await page.setViewportSize({ width: 390, height: 720 });
   await expect(page.locator(".assistant-invoice button")).toHaveCount(1);
+  await page.locator(".invoice-card").screenshot({ path: testInfo.outputPath("invoice-review.png"), animations: "disabled" });
   expect(requests).toEqual([]);
   await confirm.click();
-  await expect(page.getByText(/Comprobante guardado. Falta verificar Drive/)).toBeVisible();
+  await expect(page.getByText(/Comprobante guardado/)).toBeVisible();
+  await expect(page.getByText("Gasto en Drive sin confirmar")).toBeVisible();
+  await expect(page.getByText(question)).toHaveCount(0);
+  await expect(page.locator(".assistant-sources")).toHaveCount(0);
+  await expect(page.getByText(/No registres un pago|factura-sintetica/)).toHaveCount(0);
+  await page.locator(".invoice-card").screenshot({ path: testInfo.outputPath("invoice-pending.png"), animations: "disabled" });
   expect(requests).toEqual([expect.objectContaining({ action: "approve", confirmedPaid: true, revision: 1, projectId: "alpha" })]);
-  await page.getByRole("button", { name: "Reintentar acción" }).click();
+  await page.getByRole("button", { name: "Verificar y completar en Drive" }).click();
   await expect(page.getByRole("link", { name: "Gasto en Drive y comprobante" })).toHaveAttribute("href", /expenseRecord=receipt/);
   expect(requests[1]).toMatchObject({ action: "retry", revision: 2, id: "invoice" });
   await expect(confirm).toHaveCount(0);

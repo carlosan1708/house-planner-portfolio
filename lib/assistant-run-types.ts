@@ -14,7 +14,7 @@ export type AgentOutcome = { tool: ActionTool; id: string; href?: string; status
 export type AgentPending =
   | { kind: "review"; action: AgentAction; question: string }
   | { kind: "input"; question: string; options: { id: string; label: string; suggested?: boolean }[] }
-  | { kind: "retry"; question: string }
+  | { kind: "retry"; question: string; savedInvoice?: { vendor: string; amount: number; currency: string; parents: string[] }; driveIssue?: "changed" | "readonly" }
   | { kind: "continue"; question: string };
 export type ImageProgress = { stage: "reading" | "analyzing" | "generating" | "saving"; current?: number; total?: number };
 export type AgentRunView = { id: string; revision: number; pending: AgentPending | null; completed: AgentOutcome[]; active: boolean; invoiceAttachment?: boolean; imageWorkflow?: boolean; imageProgress?: ImageProgress };
@@ -24,6 +24,10 @@ export const AGENT_FILE_LIMIT = 8 * 1024 * 1024;
 export type AgentUpload = { id: string; name: string };
 
 const confirmationFeedback = {
+  invoice_edit_required: {
+    en: "The app needs edit access to the linked sheet. Nothing was saved. Resume the review once access is granted.",
+    es: "La aplicación necesita permiso de edición en la hoja vinculada. No guardé cambios. Cuando tenga acceso, retomá la revisión.",
+  },
   invoice_sheets_disabled: {
     en: "The Google Sheets API is disabled. Ask the app administrator to enable it, then resume the review. Nothing was saved.",
     es: "La API de Google Sheets está desactivada. Pedile al administrador de la aplicación que la habilite y luego retomá la revisión. No guardé cambios.",
@@ -51,6 +55,14 @@ const confirmationFeedback = {
   invoice_receipt_saved_sheet_unverified: {
     en: "Receipt saved. Drive is unverified. Retry to check the same operation. If the sheet changed, reconcile it manually before adding anything.",
     es: "Comprobante guardado. Falta verificar Drive. Reintentá para comprobar la misma operación. Si la hoja cambió, revisala antes de sumar importes.",
+  },
+  invoice_receipt_saved_sheet_changed: {
+    en: "Receipt saved. The sheet changed after approval. Check spending before making further changes.",
+    es: "Comprobante guardado. La hoja cambió después de la aprobación. Revisá el gasto antes de hacer otros cambios.",
+  },
+  invoice_receipt_saved_sheet_readonly: {
+    en: "Receipt saved. The app needs edit access to the sheet.",
+    es: "Comprobante guardado. La aplicación necesita permiso de edición en la hoja.",
   },
   invoice_duplicate: {
     en: "This invoice is already registered. Check Receipts and Drive.",

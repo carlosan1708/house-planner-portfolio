@@ -32,11 +32,14 @@ const labels: Record<string, [string, string]> = {
 export default function AssistantRunCard(props: Props) {
   const { run, language, busy, onRespond } = props;
   const t = (en: string, es: string) => language === "es" ? es : en;
+  const partial = run.pending?.kind === "retry" && run.pending.savedInvoice;
+  const invoice = partial || (run.pending?.kind === "review" && run.pending.action.tool === "saveDriveInvoice");
   if (!run.active && !run.completed.length) return null;
-  return <section className="assistant-proposal assistant-run" aria-label={t("Assistant actions", "Acciones del asistente")}>
+  return <section className={invoice ? "assistant-proposal assistant-run invoice-card" : "assistant-proposal assistant-run"} aria-label={t("Assistant actions", "Acciones del asistente")}>
     <AssistantActionResults actions={run.completed} language={language} />
     {run.pending && <PendingAction key={`${run.id}:${run.revision}`} pending={run.pending} {...props} />}
-    {run.active && <button type="button" className="assistant-open-draft" disabled={busy} onClick={() => onRespond("cancel")}>{t("Cancel unfinished work", "Cancelar acciones pendientes")}</button>}
+    {run.active && <button type="button" className="assistant-open-draft" disabled={busy} onClick={() => onRespond("cancel")}>{partial
+      ? t("Cancel pending steps", "Cancelar pasos pendientes") : invoice ? t("Cancel review", "Cancelar revisión") : t("Cancel unfinished work", "Cancelar acciones pendientes")}</button>}
   </section>;
 }
 
@@ -56,26 +59,62 @@ function PendingAction({ pending, language, busy, onRespond, lastAnswer }: Props
   const invoiceConsent = useId();
   const [answer, setAnswer] = useState("");
   const [edits, setEdits] = useState<AgentFields>({});
+  const money = (currency: string) => new Intl.NumberFormat(language === "es" ? "es-CR" : "en-US", {
+    style: "currency", currency, minimumFractionDigits: 2,
+  });
+  if (pending.kind === "retry" && pending.savedInvoice) {
+    const { vendor, amount, currency, parents } = pending.savedInvoice;
+    return <div className="assistant-invoice">
+      <header><strong>{vendor}</strong><b>{money(currency).format(amount)}</b></header>
+      <div className="invoice-status" role="status">
+        <strong>✓ {t("Receipt saved", "Comprobante guardado")}</strong>
+        <strong>{t("Drive update unconfirmed", "Gasto en Drive sin confirmar")}</strong>
+        <p>{pending.driveIssue === "changed"
+          ? t("The sheet changed. Check the amount in Drive before adding it manually.", "La hoja cambió. Revisá el monto en Drive antes de sumarlo manualmente.")
+          : pending.driveIssue === "readonly"
+            ? t("The app needs edit access to this sheet.", "La aplicación necesita permiso de edición en esta hoja.")
+            : t("We'll reuse this receipt. We can add the missing expense only if the sheet hasn't changed.", "Se usará el mismo comprobante. El gasto solo se sumará si falta y la hoja sigue igual.")}</p>
+      </div>
+      <details><summary>{t("View budget items", "Ver partidas")}</summary>{parents.map((label, i) => <p key={i}>{label}</p>)}</details>
+      <button type="button" className="assistant-confirm" disabled={busy} onClick={() => onRespond("retry")}>
+        {pending.driveIssue === "changed" ? t("Check Drive again", "Volver a verificar Drive") : t("Check and update Drive", "Verificar y completar en Drive")}
+      </button>
+    </div>;
+  }
   if (pending.kind === "review") {
     const { action } = pending;
     if (action.tool === "saveDriveInvoice" && action.invoice) {
-      const format = new Intl.NumberFormat(language === "es" ? "es-CR" : "en-US", {
-        style: "currency", currency: String(action.fields.currency), minimumFractionDigits: 2,
-      });
+      const { currency, reference, vendor, amount, documentDate } = action.fields;
+      const format = money(String(currency));
+      const date = new Intl.DateTimeFormat(language === "es" ? "es-CR" : "en-US", {
+        day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
+      }).format(new Date(String(documentDate)));
+      const prefix = "↳ Factura · " + reference + " · ";
       return <div className="assistant-invoice">
-        <strong>{t(...titles.saveDriveInvoice)}</strong>
-        <p>{action.labels.uploadId}</p>
-        <p>{action.fields.vendor} · {action.fields.reference} · {action.fields.documentDate}</p>
-        <b>{t("Invoice total", "Total de factura")} · {format.format(Number(action.fields.amount))}</b>
-        {action.invoice.changes.map(part => <div key={part.budgetLineId}>
-          <b>{part.label}</b>
-          <span>{part.tab}!{part.address} · +{format.format(part.amount)}</span>
-          <span>{format.format(part.before)} → <b>{format.format(part.after)}</b></span>
-          {part.details?.length > 0 && <small>{t("New detail rows", "Nuevas líneas de detalle")} · {part.details.length}</small>}
-          {part.details?.map((detail, i) => <span key={i}>{detail}</span>)}
-        </div>)}
-        <p>{t("Saves the attached invoice in Receipts. No payment or budget import will be made.", "Se guardará la factura en Comprobantes. No se registrará un pago ni se importará el presupuesto.")}</p>
-        <p id={invoiceConsent}><strong>{t("By approving, you confirm the invoice is paid in full and has not been included in these amounts.", "Al aprobar, confirmás que la factura está pagada por completo y que estos gastos aún no la incluyen.")}</strong></p>
+        <header>
+          <small>{t("Invoice", "Factura")} · {date}</small>
+          <strong>{vendor}</strong><b>{format.format(Number(amount))}</b>
+        </header>
+        {action.invoice.changes.map(part => <section key={part.budgetLineId}>
+          <small>{t("Budget item", "Partida")}</small>
+          <strong>{part.label}</strong>
+          <small>{part.details.length === 1 ? t("New line", "Nueva línea") : t("New lines", "Nuevas líneas")}</small>
+          {part.details.map((detail, i) => {
+            const line = detail.startsWith(prefix) ? detail.slice(prefix.length) : detail;
+            const cost = / · (CRC|USD) (\d+\.\d{2})$/.exec(line);
+            return <div className="invoice-line" key={i}>
+              {cost && cost[1] === currency ? <><span>{line.slice(0, cost.index)}</span><b>+{format.format(Number(cost[2]))}</b></> : <span>{line}</span>}
+            </div>;
+          })}
+          <div className="invoice-balance"><span>{t("Spending", "Gasto")}</span><span>{format.format(part.before)} → <b>{format.format(part.after)}</b></span></div>
+        </section>)}
+        <details>
+          <summary>{t("View details", "Ver detalles")}</summary>
+          <p>{t("Reference", "Referencia")} · {reference}</p>
+          <p>{action.labels.uploadId}</p>
+          {action.invoice.changes.map(part => <p key={part.budgetLineId}>{part.tab}!{part.address} · +{format.format(part.amount)}</p>)}
+        </details>
+        <p id={invoiceConsent}>{t("By approving, you confirm the invoice is paid in full and hasn't been counted yet. No payment or budget import will be made.", "Al aprobar, confirmás que la factura está pagada por completo y que el gasto aún no está incluido. No se registrará un pago ni se importará el presupuesto.")}</p>
         <button type="button" className="assistant-confirm" aria-describedby={invoiceConsent} disabled={busy} onClick={() => onRespond("approve", { confirmedPaid: true })}>
           {t("Update Drive and save receipt", "Actualizar Drive y crear comprobante")}
         </button>

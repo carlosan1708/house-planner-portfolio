@@ -28,6 +28,17 @@ type Props = {
 };
 
 const tr = (language: Language, en: string, es: string) => language === "es" ? es : en;
+const invoiceRequest = {
+  es: "Revisá esta factura para actualizar Gasto en el Excel de Drive y crear un comprobante con el archivo adjunto. No registres un pago.",
+  en: "Review this invoice to update spending in the linked Drive sheet and create a receipt with the attached file. Do not record a payment.",
+};
+
+function displayRequest(text: string, language: Language) {
+  // Also recognize the generated request in older conversations, which append the filename.
+  const generated = Object.values(invoiceRequest).some(prompt =>
+    text === prompt || (text.startsWith(prompt + " [") && text.endsWith("]")));
+  return generated ? tr(language, "Review invoice for Drive and Receipts", "Revisar factura para Drive y Comprobantes") : text;
+}
 
 // Only short, unambiguous replies belong to the local attachment dialogue.
 // Keep questions and specific instructions intact for the assistant.
@@ -182,8 +193,13 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
   }, [busy, conversationId, historyUrl, monitorImage, open, projectId]);
 
   useEffect(() => {
-    messageList.current?.scrollTo({ top: messageList.current.scrollHeight, behavior: "smooth" });
-  }, [messages, busy, attachment, open]);
+    const list = messageList.current;
+    if (!list) return;
+    const card = list.querySelector(".invoice-card");
+    if (!busy && !attachment && card && card.clientHeight > list.clientHeight) {
+      card.scrollIntoView({ block: "start", behavior: "smooth" });
+    } else list.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
+  }, [messages, busy, attachment, open, run?.revision]);
 
   useEffect(() => {
     if (!open) return;
@@ -264,7 +280,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
           setError(tr(language, "Choose what you want to do with this invoice.", "Elegí qué querés hacer con esta factura."));
           return;
         }
-        text = tr(language, "Review this invoice to update spending in the linked Drive sheet and create a receipt with the attached file. Do not record a payment.", "Revisá esta factura para actualizar Gasto en el Excel de Drive y crear un comprobante con el archivo adjunto. No registres un pago.");
+        text = invoiceRequest[language];
       }
     }
     const sequence = messages.length;
@@ -458,6 +474,15 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     onOpenBudget(draftId);
   };
 
+  const invoiceCard = (run?.pending?.kind === "review" && run.pending.action.tool === "saveDriveInvoice")
+    || (run?.pending?.kind === "retry" && run.pending.savedInvoice);
+  const visibleMessages = messages.filter((message, index) => {
+    if (message.role !== "assistant" || message.actions?.length || message.proposal || message.image || message.view) return true;
+    const reviewNote = ["Revisá los datos antes de guardar.", "Review the details before saving."].includes(message.text);
+    return !(reviewNote && (invoiceCard || run?.completed.some(action => action.tool === "saveDriveInvoice"))
+      && (index === messages.length - 1 || message.citations?.every(c => c.kind === "budget")));
+  });
+
   return (
     <>
       <button className="assistant-launcher" onClick={() => setOpen(true)} aria-label={tr(language, "Open project assistant", "Abrir asistente del proyecto")}>
@@ -489,12 +514,12 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
             <p>{mode === "demo" ? tr(language, "Explore prepared answers from Casa Mirador’s fictional budget, dimensions, kitchen and notes. Choose an example to see the real assistant interface.", "Explora respuestas preparadas del presupuesto, medidas, cocina y notas ficticias de Casa Mirador. Elige un ejemplo para conocer la interfaz real del asistente.") : tr(language, "Ask about your project, record a payment, attach a receipt, or create a reminder.", "Preguntá sobre el proyecto, registrá un pago, adjuntá un comprobante o creá un recordatorio.")}</p>
             <div>{suggestions.map((suggestion) => <button key={suggestion} onClick={() => void send(suggestion)}>{suggestion}</button>)}</div>
           </div>}
-          {messages.map((message) => <article className={`assistant-message ${message.role}`} key={message.id}>
+          {visibleMessages.map((message) => <article className={`assistant-message ${message.role}`} key={message.id}>
             <span>{message.role === "assistant" ? "✦" : tr(language, "You", "Tú")}</span>
             <div>
               {message.text ? (message.role === "assistant"
                 ? <AssistantAnswer text={formatAssistantActionFeedback(message.text, language)} />
-                : <p>{message.text}</p>) : message.role === "assistant" && stage && <p className="assistant-progress">
+                : <p>{displayRequest(message.text, language)}</p>) : message.role === "assistant" && stage && <p className="assistant-progress">
                 <span className="assistant-progress-spinner" aria-hidden="true" />
                 {tr(language, ...stageLabels[stage])}
               </p>}
@@ -520,8 +545,8 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
           {run && <AssistantRunCard run={run} language={language} busy={busy}
             lastAnswer={messages.at(-1)?.role === "assistant" ? messages.at(-1)?.text : undefined}
             onRespond={(action, input) => void respond(action, input)} />}
-          {run?.active && run.invoiceAttachment && canReviewInvoice && <p className="assistant-progress">
-            {tr(language, "To correct an item or add a detail row under an existing budget item, type it in the chat.", "Podés corregir el producto o pedir una línea de detalle bajo una partida existente desde el chat.")}
+          {run?.active && run.invoiceAttachment && canReviewInvoice && run.pending?.kind === "review" && <p className="invoice-hint">
+            {tr(language, "Type a correction in the chat to change the proposal.", "Podés corregir la propuesta en el chat.")}
           </p>}
           {attachment && !busy && <>
             {attachment.saveRequest && canReviewInvoice && <article className="assistant-message user"><p>{attachment.saveRequest}</p></article>}
