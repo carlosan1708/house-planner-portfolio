@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { BUDGET_LINES, CONFIG, EXPENSE_DOCUMENTS, projectConfigDoc, projectScopedId, DEFAULT_FOLDER_ACCESS, DEFAULT_MEMBER_PERMISSIONS, type MemberRecord } from "@/lib/project";
+import { BUDGET_LINES, CONFIG, MEMBERSHIPS, membershipId, EXPENSE_DOCUMENTS, projectConfigDoc, projectScopedId, DEFAULT_FOLDER_ACCESS, DEFAULT_MEMBER_PERMISSIONS, type MemberRecord } from "@/lib/project";
 
 const fake = vi.hoisted(() => {
   const docs = new Map<string, Record<string, unknown>>();
@@ -70,7 +70,17 @@ vi.mock("@/lib/expense-reminders-api", () => ({ createExpenseReminder: fake.crea
 
 vi.mock("@/lib/expense-purchases-api", () => ({ createExpensePurchase: fake.purchase }));
 vi.mock("@/lib/expense-payments-api", () => ({ createExpensePayment: fake.payment, updateExpensePayment: fake.attach }));
-vi.mock("@/lib/expense-ledger", () => ({ readPaymentLedgerState: async () => ({ paymentsModelVersion: 2 }) }));
+vi.mock("@/lib/expense-ledger", () => ({
+  readPaymentLedgerState: async () => ({ paymentsModelVersion: 2 }),
+  paymentLedgerMutation: () => ({ validate: async () => {}, write: (tx: FirebaseFirestore.Transaction) =>
+    tx.update(fake.ref(CONFIG + "/" + projectConfigDoc("project")) as never, { paymentProjectionPending: true }) }),
+}));
+vi.mock("@/lib/activity", () => ({
+  commitActivity: async (_actor: MemberRecord, _input: unknown, write: (tx: FirebaseFirestore.Transaction) => void, validate: (tx: FirebaseFirestore.Transaction) => Promise<void>) => {
+    const { firestore } = await import("@/lib/firebase-admin");
+    await firestore.runTransaction(async tx => { await validate(tx); write(tx); });
+  },
+}));
 vi.mock("@/lib/assistant-image-model", async (importOriginal) => ({
   readPageAnswer: (await importOriginal<typeof import("@/lib/assistant-image-model")>()).readPageAnswer,
   imageFeatureEnabled: () => true,
@@ -90,6 +100,7 @@ vi.mock("@/lib/assistant-plan-sources", () => ({
 import { runAssistantTurn } from "@/lib/assistant-service";
 import { requestsInvoiceReview } from "@/lib/assistant";
 import { consolidatedLineName } from "@/lib/assistant-invoice-sheet";
+import { applyExpensePaymentsToBudget } from "@/lib/expense-records";
 import { toolRoundGuard } from "@/lib/assistant-limits";
 import { conversationRef, readRun, runView, startRun, type Run } from "@/lib/assistant-run-store";
 import { directlyRequestedDate, proposeAgentAction, requestedConfirmation, requestRunInput, respondToRun, visibleRun } from "@/lib/assistant-run";
@@ -313,6 +324,8 @@ describe("invoice approval in the linked spreadsheet", () => {
     ["Consolidá las líneas en una sola llamada Gastos Varios", "Gastos Varios"],
     ["Agrupá todo en una única línea con el nombre de «Materiales»", "Materiales"],
     ["Uní todas las líneas en una sola", "Gastos Varios"],
+    ["quiero una sola linea llamada gastos varios, aun dentro de esa partida", "Gastos Varios"],
+    ["Quiero una sola línea llamada Gastos Varios, cambiá la partida", null],
     ["Combine all lines into one line named Supplies", "Supplies"],
     ["No consolidés las líneas en una sola", null],
     ["Consolidá todo en una sola llamada Varios y cambiá el total a 900", null],
@@ -612,6 +625,93 @@ describe("invoice approval in the linked spreadsheet", () => {
     ] }]);
     expect(fake.receipt).toHaveBeenCalledTimes(1);
     expect(fake.payment).not.toHaveBeenCalled();
+  });
+
+  const adminPath = MEMBERSHIPS + "/" + membershipId(admin.projectId, admin.uid);
+  const enableLedger = () => {
+    fake.docs.get(CONFIG + "/" + projectConfigDoc("project"))!.paymentsModelVersion = 2;
+    fake.docs.set(adminPath, { ...admin });
+  };
+  const payments = () => [...fake.docs].filter(([path]) => path.startsWith("housePlannerExpensePayments/")).map(([, data]) => data);
+  const confirmPayment = (run: Run, paymentDate = "2025-04-16", action: "approve" | "retry" = "approve") => respondToRun(admin, thread, {
+    id: run.id, revision: run.revision, action, confirmedPaid: true, receiptConfirmation: runView(run)?.receiptConfirmation, paymentDate,
+  });
+  it("links a settled payment to the receipt after grouping lines and updates the application's Paid total only once", async () => {
+    enableLedger();
+    expectedLines = ["a"];
+    const { run } = await proposeAgentAction(admin, thread, await start(), "saveDriveInvoice", {
+      ...args, allocations: args.allocations.map(part => ({ ...part, budgetLineId: "a" })),
+    }, []);
+    expect(run.action?.invoice?.paymentDate).toBe(date);
+    await expect(approve(run)).rejects.toThrow("invoice_payment_date_required");
+    await expect(confirmPayment(run, "2025-02-30")).rejects.toThrow("invoice_payment_date_required");
+    const revised = await respondToRun(admin, thread, { id: run.id, revision: run.revision, action: "reviseInvoice", lineName: "Gastos Varios" });
+    expect(revised.action?.invoice?.changes[0].details).toEqual(["↳ Factura · F-15 · Gastos Varios · CRC 20.22"]);
+    expect(fake.generate).not.toHaveBeenCalled();
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(payments()).toEqual([]);
+    await expect(confirmPayment(run)).rejects.toThrow("run_changed");
+    const done = await confirmPayment(revised);
+    expect(done.completed[0]?.invoicePayment).toMatchObject({ amount: 20.22, reference: "F-15", parts: [{ line: "Gastos Varios" }] });
+    await expect(confirmPayment(revised)).rejects.toThrow("run_changed");
+    expect(payments()).toEqual([expect.objectContaining({ projectId: "project", documentIds: ["doc1"], paymentDate: "2025-04-16",
+      paymentKind: "settlement", budgetLineId: "a", amount: 20.22, currency: "CRC", reference: "F-15" })]);
+    expect(applyExpensePaymentsToBudget([{ id: "a", objective: 100, quote: 100, paid: 0 }], payments(), { paymentsModelVersion: 2 })[0].paid).toBe(20.22);
+    expect(fake.docs.get(CONFIG + "/" + projectConfigDoc("project"))?.paymentProjectionPending).toBe(true);
+    expect(fake.grid.mock.calls.filter(([r]) => r.method === "POST")).toHaveLength(1);
+  });
+  it("respects an explicit request to skip payments even when the project uses the unified ledger", async () => {
+    enableLedger();
+    const run = await startRun(thread, admin, "Actualizá la hoja y creá el comprobante. No registres un pago.", "es", ["file"], true);
+    const review = (await proposeAgentAction(admin, thread, run, "saveDriveInvoice", args, [])).run;
+    expect(review.action?.invoice?.paymentDate).toBeUndefined();
+    await expect(confirmPayment(review)).rejects.toThrow("invoice_review_required");
+    expect((await approve(review)).completed[0]).not.toHaveProperty("invoicePayment");
+    expect(payments()).toEqual([]);
+  });
+  it("does not commit a payment when membership is revoked during Drive verification", async () => {
+    enableLedger();
+    const run = await propose();
+    const implementation = fake.grid.getMockImplementation()!;
+    fake.grid.mockImplementation(async request => {
+      const result = await implementation(request);
+      if (request.method === "POST") fake.docs.delete(adminPath);
+      return result;
+    });
+    const stopped = await confirmPayment(run);
+    expect(stopped.pending).toMatchObject({ kind: "retry", driveIssue: "payment" });
+    expect(payments()).toEqual([]);
+    expect(fake.docs.get(CONFIG + "/" + projectConfigDoc("project"))?.paymentProjectionPending).toBeUndefined();
+  });
+  it("blocks an existing payment before receipt creation or a Drive write", async () => {
+    enableLedger();
+    const run = await propose();
+    fake.docs.set("housePlannerExpensePayments/existing", { projectId: "project", reference: args.reference, amount: args.amount });
+    const stopped = await confirmPayment(run);
+    expect(stopped.pending?.question).toContain("duplicado");
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(fake.grid.mock.calls.filter(([r]) => r.method === "POST")).toHaveLength(0);
+  });
+  it("rechecks payments inside finalization and can finish a split without repeating Drive or the receipt", async () => {
+    enableLedger();
+    const run = await propose();
+    const implementation = fake.grid.getMockImplementation()!;
+    fake.grid.mockImplementation(async request => {
+      const value = await implementation(request);
+      if (request.method === "POST") fake.docs.set("housePlannerExpensePayments/concurrent", { projectId: "project", reference: args.reference });
+      return value;
+    });
+    const partial = await confirmPayment(run);
+    expect(runView(partial)?.pending).toMatchObject({ kind: "retry", driveIssue: "payment", savedInvoice: { reference: "F-15" } });
+    expect(payments()).toHaveLength(1);
+    await expect(confirmPayment(partial, "2025-04-17", "retry")).rejects.toThrow("invoice_payment_date_required");
+    fake.docs.delete("housePlannerExpensePayments/concurrent");
+    const complete = await confirmPayment(partial, "2025-04-16", "retry");
+    expect(complete.completed[0].invoicePayment?.parts).toHaveLength(2);
+    expect(payments().map(p => p.amount)).toEqual([10.11, 10.11]);
+    expect(payments().every(p => p.documentId === "doc1")).toBe(true);
+    expect(fake.grid.mock.calls.filter(([r]) => r.method === "POST")).toHaveLength(1);
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
   });
 
   it("does not silently merge different parents or let an editor change the proposal", async () => {

@@ -331,7 +331,8 @@ export async function prepareAction(actor: MemberRecord, run: Run, tool: AgentAc
     if (!invoiceAdmin(actor)) throw new RunConflict("budget_admin_access_required");
     if (!conversation || !run.uploads.includes(String(fields.uploadId))) throw new RunConflict("upload_unavailable");
     if (String(fields.vendor).length > 160 || String(fields.reference).length > 160) throw new RunConflict("invalid_action_fields");
-    const { name, invoice } = await prepareInvoice(actor, conversation, fields, args.allocations, readUpload, run.language);
+    const skipPayment = /\b(?:no (?:registres?|registrar|agregues?) (?:otro |un |el )?pago|sin (?:registrar )?(?:el |un )?pago|do not record a payment|without (?:a )?payment)\b/i.test(run.goal);
+    const { name, invoice } = await prepareInvoice(actor, conversation, fields, args.allocations, readUpload, run.language, !skipPayment);
     labels.uploadId = name;
     for (const part of invoice.changes) {
       const line = await target(actor, BUDGET_LINES, projectScopedId(actor.projectId, part.budgetLineId));
@@ -422,7 +423,16 @@ export async function applyAgentAction(actor: MemberRecord, conversation: Fireba
   const { tool, fields } = run.action;
   if (tool === "sendReminderConfirmation") return sendConfirmation(actor, conversation, run, String(fields.reminderId));
   const previous = await operationRef(conversation, run.operationId).get();
-  const result = (id: string): AgentOutcome => ({ tool, id, href: appPath(actor, "expenses", { expenseTab: expenseTabFor[tool], expenseRecord: id }) });
+  const invoice = run.action.invoice;
+  const result = (id: string): AgentOutcome => ({
+    tool, id, href: appPath(actor, "expenses", { expenseTab: expenseTabFor[tool], expenseRecord: id }),
+    ...(tool === "saveDriveInvoice" && invoice?.paymentDate ? { invoicePayment: {
+      reference: String(fields.reference), vendor: String(fields.vendor), paymentDate: invoice.paymentDate,
+      amount: Number(fields.amount), currency: String(fields.currency),
+      parts: invoice.changes.map(part => ({ label: part.label, amount: part.amount,
+        line: part.details.length === 1 ? part.details[0].slice(("↳ Factura · " + fields.reference + " · ").length).replace(/ · (CRC|USD) \d+\.\d{2}$/, "") : "" })),
+    } } : {}),
+  });
   if (tool === "saveDriveInvoice" && !invoiceAdmin(actor)) throw new RunConflict("budget_admin_access_required");
   if (previous.exists) return result(String(previous.data()?.id));
   if (tool === "saveDriveInvoice") return result(await applyInvoice(actor, conversation, run, readUpload));

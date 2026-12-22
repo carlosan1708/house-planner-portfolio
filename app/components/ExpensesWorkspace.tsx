@@ -308,6 +308,12 @@ export default function ExpensesWorkspace({ mode, language, isOwner, projectId, 
     });
     setPaid(nextPaid); setPurchaseData(nextPurchases); setDocumentData({ ...nextDocuments, documents }); setPaymentData(nextPayments);
   };
+  useEffect(() => {
+    if (mode !== "real" || inventoryOnly || paymentContext) return;
+    const refreshPayment = () => { void refresh().catch(() => setError(tx(language, "Refresh to see saved payments.", "Actualizá para ver los pagos guardados."))); };
+    window.addEventListener("houseplanner-budget-updated", refreshPayment);
+    return () => window.removeEventListener("houseplanner-budget-updated", refreshPayment);
+  });
   useEffect(() => { if (!inventoryView && !paymentContext && new URLSearchParams(window.location.search).get("expenseTab") === "pending") return; const timer = window.setTimeout(() => { void refresh().catch((reason) => setError(reason instanceof Error ? reason.message : "Gastos no disponibles")); }, 0); return () => window.clearTimeout(timer); }, [mode, inventoryView, inventoryOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const embeddedLineId = paymentContext?.budgetLineId || "";

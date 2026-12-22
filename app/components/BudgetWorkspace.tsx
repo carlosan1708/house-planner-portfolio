@@ -385,6 +385,7 @@ export default function BudgetWorkspace({ mode, language, canEdit, canReplace, i
   useEffect(() => {
     if (mode !== "real" || editor) return;
     const refreshCommittedChange = () => {
+      setPaymentHistoryRevision(value => value + 1);
       void refreshBudget().catch((reason) => setError(reason instanceof Error ? reason.message : "Budget unavailable"));
     };
     window.addEventListener("houseplanner-budget-updated", refreshCommittedChange);

@@ -29,12 +29,13 @@ const invoiceDetail = (reference: string, description: string, currency: string,
 export function consolidatedLineName(answer: string, language: "es" | "en") {
   const text = answer.normalize("NFC").replace(/\s+/g, " ").trim().replace(/[.!?]+$/, "")
     .replace(/^(?:por favor|porfa|please)[, ]+/i, "")
-    .replace(/[,; ]+(?:(?:la |esa )?partida (?:est[aá] bien|es correcta|est[aá] correcta)|sin cambiar la partida|en la misma partida|keep the same budget item|por favor|please)$/i, "");
+    .replace(/[,; ]+(?:(?:la |esa )?partida (?:est[aá] bien|es correcta|est[aá] correcta)|sin cambiar la partida|(?:a[uú]n |siempre )?(?:dentro de|en) (?:esa|la misma|esta) partida|keep the same budget item|por favor|please)$/i, "");
   const request = text.replace(/^(?:me gustar[ií]a que|quiero que|pod[eé]s|puedes|please|can you) /i, "");
   const passive = /^(?:todas )?las l[ií]neas (?:sean |queden )?(?:consolidadas|agrupadas|unidas) en /i;
   const imperative = /^(?:consolid[aá]r?|agrup[aá]r?|un[ií]r?|junt[aá]r?|resum[ií])(?:las|lo| (?:todas las l[ií]neas|las l[ií]neas|todos los detalles|todo|todas))? en /i;
+  const direct = /^(?:quiero|necesito|dej[aá](?:lo|las)?|pon[eé](?:lo|las)?|I want) (?:todo en )?/i;
   const english = /^(?:consolidate|combine|merge|group) (?:all (?:the )?lines|everything|the lines|them) (?:in|into) /i;
-  const verb = [passive, imperative, english].find(pattern => pattern.test(request));
+  const verb = [passive, imperative, english, direct].find(pattern => pattern.test(request));
   if (!verb) return null;
   const target = request.replace(verb, "");
   const single = /^(?:una (?:[uú]nica|sola)(?: l[ií]nea)?|una l[ií]nea|(?:one|a single) line)(?=$|[, :])/i;
@@ -44,7 +45,7 @@ export function consolidatedLineName(answer: string, language: "es" | "en") {
   const match = /^(?:,? *(?:llamad[ao]|con (?:el )?nombre(?: de)?|que se llame|de|called|named|under) *:? +|: *)["“«']?([^,;.!?"”»']{1,100})["”»']?$/i.exec(tail);
   const name = match?.[1].trim();
   if (!name || /(?:\d|[=₡$]|\b(?:y|and|pero|partida|total|pago|pagad[ao]|monto|instead|payment)\b)/i.test(name)) return null;
-  return name;
+  return /^gastos varios$/i.test(name) ? "Gastos Varios" : name;
 }
 
 export function consolidateReview(review: InvoiceReview, name: string, fields: Record<string, unknown>): InvoiceReview {

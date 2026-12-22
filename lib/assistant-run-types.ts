@@ -8,17 +8,24 @@ export type InvoiceChange = {
 };
 export type InvoiceReview = {
   fileId: string; version: string; analysisId: string; fingerprint: string; changes: InvoiceChange[];
+  paymentDate?: string;
   replaces?: { id: string; operationId: string };
 };
 export type AgentAction = { invoice?: InvoiceReview; tool: ActionTool; fields: AgentFields; labels: Record<string, string> };
-export type RunFields = { answer?: string; confirmedPaid?: boolean; receiptConfirmation?: string; fields?: AgentFields };
+export type RunFields = { answer?: string; lineName?: string; paymentDate?: string; confirmedPaid?: boolean; receiptConfirmation?: string; fields?: AgentFields };
 export const needsReceiptConfirmation = (action: AgentAction | null) =>
   action?.tool === "saveDriveInvoice" || (action?.tool === "attachReceipt" && !action.fields.receiptId);
-export type AgentOutcome = { tool: ActionTool; id: string; href?: string; status?: "sent" | "uncertain" };
+export type AgentOutcome = {
+  tool: ActionTool; id: string; href?: string; status?: "sent" | "uncertain";
+  invoicePayment?: {
+    reference: string; vendor: string; paymentDate: string; currency: string; amount: number;
+    parts: { label: string; amount: number; line: string }[];
+  };
+};
 export type AgentPending =
   | { kind: "review"; action: AgentAction; question: string }
   | { kind: "input"; question: string; options: { id: string; label: string; suggested?: boolean }[] }
-  | { kind: "retry"; question: string; receiptAction?: AgentAction; savedInvoice?: { vendor: string; reference: string; documentDate: string; amount: number; currency: string; parents: string[] }; driveIssue?: "changed" | "readonly" }
+  | { kind: "retry"; question: string; receiptAction?: AgentAction; savedInvoice?: { vendor: string; reference: string; documentDate: string; amount: number; currency: string; parents: string[] }; driveIssue?: "changed" | "readonly" | "payment" }
   | { kind: "unavailable"; question: string }
   | { kind: "continue"; question: string };
 export type ImageProgress = { stage: "reading" | "analyzing" | "generating" | "saving"; current?: number; total?: number };
@@ -56,6 +63,14 @@ const confirmationFeedback = {
   invoice_preview_unavailable: {
     en: "I couldn't prepare the invoice preview. Nothing was saved. You can resume the review.",
     es: "No pude preparar la vista previa de la factura. No guardé cambios. Podés retomar la revisión.",
+  },
+  invoice_payment_pending: {
+    es: "Drive y el comprobante están guardados. Falta verificar el pago en la aplicación.",
+    en: "Drive and the receipt are saved. The payment in the app still needs verification.",
+  },
+  invoice_payment_duplicate: {
+    es: "Encontré un posible pago duplicado. Revisá Pagos antes de continuar.",
+    en: "I found a possible duplicate payment. Check Payments before continuing.",
   },
   invoice_receipt_saved_sheet_unverified: {
     en: "Receipt saved. Drive is unverified. Retry to check the same operation. If the sheet changed, reconcile it manually before adding anything.",

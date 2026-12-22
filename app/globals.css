@@ -439,6 +439,15 @@ html,body{background:var(--paper);color:var(--ink)}.sidebar{background:linear-gr
 .assistant-invoice small { font-size:12px; font-weight:600; color:#546a60; }
 .assistant-invoice section { display:grid; gap:3px; }
 .assistant-invoice section strong { margin-bottom:7px; }
+.invoice-edit { background:#edf5ef; color:#174833; border:1px solid #bcd4c4; border-radius:9px; padding:8px 12px; min-height:46px; margin:0 0 7px; font-size:14px; font-weight:650; cursor:pointer; }
+.invoice-edit-form { background:#f5f8f5; border-radius:12px; padding:10px; margin-bottom:8px; grid-template-columns:minmax(0,1fr); }
+.invoice-edit-form .invoice-edit { margin:4px 0 0; background:#214f3d; color:white; }
+.invoice-date { padding-inline:16px; display:flex; align-items:center; justify-content:space-between; gap:4px 12px; flex-wrap:wrap; }
+.assistant-run .invoice-date input { width:auto; max-width:100%; min-width:0; }
+.assistant-action-results:has(.invoice-success) { margin:0; padding:0; }
+.invoice-success { list-style:none; display:grid; gap:6px; background:#edf5ef; padding:14px; border-radius:12px; color:#204e3e; overflow-wrap:anywhere; }
+.invoice-success strong { font-size:16px; }
+.invoice-success a { display:flex; align-items:center; min-height:44px; font-weight:650; }
 .invoice-line,.invoice-balance { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:3px 12px; }
 .invoice-line span { flex:1 1 110px; }
 .invoice-line b { color:#205b42; }
@@ -464,6 +473,7 @@ html,body{background:var(--paper);color:var(--ink)}.sidebar{background:linear-gr
 .assistant-error { margin:0 14px 8px; padding:8px 10px; border-radius:8px; background:#fff0ed; color:#813934; font-size:13px; overflow-wrap:anywhere; }
 .assistant-composer { flex:none; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:4px 8px; padding:10px 14px calc(9px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:#fff; }
 .assistant-composer textarea { width:100%; min-height:54px; max-height:112px; resize:vertical; border:1px solid #d5e0d7; border-radius:11px; background:#f8faf7; padding:9px 11px; color:inherit; font:inherit; font-size:16px; line-height:1.35; }
+.assistant-composer:not(:has(> button)) textarea { grid-column:1/-1; }
 .assistant-composer textarea:focus { outline:2px solid #6b9d83; outline-offset:1px; }
 .assistant-composer > button { width:44px; height:44px; border:0; border-radius:10px; background:#214f3d; color:#fff; font-size:22px; cursor:pointer; }
 .assistant-panel button:disabled { opacity:.5; cursor:default; }

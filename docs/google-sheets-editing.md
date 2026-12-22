@@ -4,7 +4,7 @@ Cada proyecto tiene un solo archivo de Google Sheets dentro de una carpeta `Hous
 
 ## Registrar una factura desde el asistente
 
-Un administrador con una hoja vinculada y un análisis ya aplicado puede adjuntar una factura en PDF, JPEG, PNG o WebP de hasta 8 MB. Al elegir el archivo, el asistente pregunta qué querés hacer. Podés escribir o tocar **Guardala**. Te preguntará si querés actualizar el Excel de Drive y crear un comprobante. Hasta ese momento el archivo se queda en tu dispositivo.
+Un administrador con una hoja vinculada y un análisis ya aplicado puede adjuntar una factura en PDF, JPEG, PNG o WebP de hasta 8 MB. Al elegir el archivo, el asistente pregunta qué querés hacer. Podés escribir o tocar **Guardala**. Te preguntará si querés actualizar el Excel de Drive, registrar el pago y vincular el comprobante. Hasta ese momento el archivo se queda en tu dispositivo.
 
 Respondé **Sí** o tocá **Sí, ver cambios** para enviar la factura y pedir una propuesta de reparto entre partidas existentes. **No, volver** conserva el adjunto para otra consulta. **Quitar** lo descarta. También podés pedir un resumen o escribir una instrucción específica. Ningún mensaje del chat aprueba el gasto.
 
@@ -12,11 +12,13 @@ Podés pedir «Registrá esta factura» o «Agregá una línea de materiales var
 
 1. Revisá el número de factura, la fecha, el proveedor, el total, la partida, las líneas nuevas y el cambio en Gasto. Si la partida está clara y el detalle es incierto, la línea se llama **Varios** y conserva los datos legibles del producto. Si hay varias partidas posibles, el asistente puede pedir una aclaración. En **Ver detalles** encontrás el archivo y las celdas. Las partidas descartadas durante la búsqueda quedan fuera de la tarjeta. Responder en el chat no autoriza la escritura.
 2. Si el producto o la propuesta son incorrectos, escribí la corrección en el chat mientras esté pendiente la revisión. Por ejemplo, «Son clavos. Creá una línea de materiales varios». El asistente vuelve a preparar la vista previa con el mismo adjunto e invalida la aprobación anterior.
-3. Si la factura está pagada por completo y todavía no se sumó a la hoja, marcá la casilla de confirmación. Marcarla solo habilita el botón. Para autorizar las dos acciones, pulsá **Crear comprobante y actualizar Drive**. La aplicación registra la aprobación del administrador en el historial con la factura, la fecha y la hora. Luego intenta guardar el original en Gastos → Comprobantes y sumar los importes a las celdas de **Gasto**. Verificá el resultado de ambos pasos.
+3. Si la factura está pagada por completo y el gasto todavía no figura en Pagos ni en Drive, revisá **Fecha de pago**. Se propone la fecha de factura y podés cambiarla. Marcá la casilla y pulsá **Confirmar pago**. La aprobación del administrador autoriza guardar el comprobante, verificar el gasto en Drive y registrar el pago vinculado en House Planner. La tarjeta final identifica el monto y la partida y permite abrir el comprobante.
 
 El chat conserva el nombre del adjunto. Cuando encuentra un comprobante anterior, distingue si coincide el archivo o el proveedor y el número. **Ver comprobante existente** abre el registro para consultarlo. Una coincidencia por sí sola no demuestra que Drive se haya actualizado. Las conversaciones anteriores a este registro de aprobaciones conservan sus mensajes originales sin atribuirles aprobaciones retroactivas.
 
-El registro de pagos y la publicación del presupuesto se revisan por separado.
+En proyectos con el registro unificado de pagos, cada partida recibe un pago por su importe y todos se vinculan al mismo comprobante. El total de **Pagado** y el historial de pagos se actualizan al guardar. No se publica el plan ni se requiere importar el gasto otra vez. Las propuestas antiguas, los proyectos con registro anterior y las solicitudes expresas sin pago conservan el botón **Crear comprobante y actualizar Drive**, que no registra un pago.
+
+Si Drive ya está actualizado y falta confirmar el pago, revisá Pagos y usá **Verificar y completar** en la misma conversación. La app vuelve a comprobar el comprobante y la marca de la operación en Sheets antes de completar el pago. No vuelvas a adjuntar la factura.
 
 Las líneas de detalle se insertan como texto bajo su partida con el prefijo «↳ Factura ·», la referencia, la descripción y el importe. El importe numérico se suma una sola vez en la partida. El análisis posterior omite estas filas de texto. No se crean partidas nuevas. Si el nombre, el capítulo y la clasificación no identifican una única partida publicada en esa pestaña, se bloquea la operación.
 
@@ -28,7 +30,7 @@ Si la vista previa se detiene porque la API de Google Sheets está desactivada, 
 
 Una vez restablecido el acceso, tocá **Retomar acciones** en la conversación pendiente. Se vuelve a preparar la vista previa con el mismo adjunto mientras siga disponible. La escritura sigue requiriendo la aprobación del administrador del proyecto.
 
-Si la IA falla, omite la lectura del archivo o propone una partida que no encontró, el chat no puede confirmar la operación. **Retomar acciones** conserva el adjunto. La confirmación final del guardado proviene de la verificación de Drive y del comprobante.
+Si la IA falla, omite la lectura del archivo o propone una partida que no encontró, el chat no puede confirmar la operación. **Retomar acciones** conserva el adjunto. La confirmación de pago exige verificar Drive y completar el registro vinculado al comprobante.
 
 La aplicación comprueba el permiso de edición de la hoja al preparar la propuesta y antes de crear el comprobante. Si falta, retomá la revisión cuando la cuenta de la aplicación tenga acceso de edición.
 
@@ -36,7 +38,7 @@ Si el comprobante se guardó y Drive quedó sin confirmar, revisá el estado y m
 
 ### Agrupar líneas sin cambiar la partida
 
-Con la propuesta abierta, podés escribir «Consolidá todas las líneas en una sola llamada Gastos Varios». Si hay una sola partida, el asistente conserva la factura, la partida y el importe final con impuestos y descuentos incluidos. Sustituye el desglose por una sola línea en la propuesta, sin volver a leer la factura con IA. Si hay varias partidas, indicá cuál usar. La nueva propuesta requiere una nueva confirmación del administrador.
+Con la propuesta abierta, podés elegir **Agrupar en una línea**, editar el nombre y pulsar **Actualizar propuesta**. También podés escribir «Consolidá todas las líneas en una sola llamada Gastos Varios». Si hay una sola partida, el asistente conserva la factura, la partida y el importe final con impuestos y descuentos incluidos. Sustituye el desglose por una sola línea en la propuesta, sin volver a leer la factura con IA. Si hay varias partidas, indicá cuál usar. La nueva propuesta requiere una nueva confirmación del administrador.
 
 Si una corrección tarda, podés seguir escribiendo o elegir **Dejar de esperar**. El chat consulta el estado de la propuesta sin reenviar la solicitud. Esta opción no cancela una solicitud que ya llegó al servidor. Si el asistente repite acciones o agota los límites de la revisión, se detiene hasta que decidas cómo seguir.
 

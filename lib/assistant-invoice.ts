@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { FieldValue } from "firebase-admin/firestore";
+import { checkInvoicePayments, settleInvoice } from "./assistant-invoice-payment";
 import { createExpenseDocument } from "./expense-documents-api";
 import { firestore } from "./firebase-admin";
 import { googleBudgetRef } from "./google-budget";
@@ -110,7 +111,7 @@ async function sheetContext(actor: MemberRecord, fields: AgentFields, review?: I
     driveBudgetView(actor.projectId),
   ]);
   if (!view.analyzedAt || view.sourceUnavailable) throw new SourceChanged("invoice_budget_unavailable");
-  return { ...source, client, items: view.items };
+  return { ...source, client, items: view.items, ledger: config.data()?.paymentsModelVersion === 2 };
 }
 
 function claims(projectId: string, fields: AgentFields, fingerprint: string) {
@@ -147,7 +148,7 @@ function sameDeletedInvoice(doc: FirebaseFirestore.DocumentData | undefined, pro
     && doc.amount === fields.amount && doc.currency === fields.currency && doc.documentDate === fields.documentDate;
 }
 
-export async function prepareInvoice(actor: MemberRecord, conversation: Conversation, fields: AgentFields, raw: unknown, readUpload: ReadUpload, language: Run["language"]) {
+export async function prepareInvoice(actor: MemberRecord, conversation: Conversation, fields: AgentFields, raw: unknown, readUpload: ReadUpload, language: Run["language"], includePayment = false) {
   if (!invoiceAdmin(actor)) throw new RunConflict("budget_admin_access_required");
   const parts = invoiceAllocations(raw, fields.amount, String(fields.reference), String(fields.currency), language);
   const upload = await readUpload(conversation, String(fields.uploadId));
@@ -183,7 +184,7 @@ export async function prepareInvoice(actor: MemberRecord, conversation: Conversa
       throw new InvoiceMatch("unconfirmed", invoiceLabel(fields, language));
     throw new InvoiceMatch(fileClaim.exists ? "file" : "reference", invoiceLabel(match.data(), language), match.id);
   }
-  const { client, fileId, analysisId, items } = await sheetContext(actor, fields);
+  const { client, fileId, analysisId, items, ledger } = await sheetContext(actor, fields);
   if (previous && previous.fileId !== fileId) throw new InvoiceMatch("deleted", invoiceLabel(fields, language));
   const check = previous && replaces ? { ...previous, operationId: replaces.operationId, reference: String(fields.reference) } : undefined;
   const { version, changes, canEdit } = await readInvoiceSheet(client, fileId, items, parts, String(fields.currency), check).catch(error => {
@@ -192,7 +193,7 @@ export async function prepareInvoice(actor: MemberRecord, conversation: Conversa
     return sheetReadFailure(error);
   });
   if (!canEdit) throw new ToolFailure("invoice_edit_required", false);
-  return { name: upload.name, invoice: { fileId, analysisId, version, changes, fingerprint, ...(replaces ? { replaces } : {}) } };
+  return { name: upload.name, invoice: { fileId, analysisId, version, changes, fingerprint, ...(ledger && includePayment ? { paymentDate: String(fields.documentDate) } : {}), ...(replaces ? { replaces } : {}) } };
 }
 
 function receiptForm(fields: AgentFields, review: InvoiceReview, upload: Upload) {
@@ -215,6 +216,7 @@ export async function applyInvoice(actor: MemberRecord, conversation: Conversati
   const claim = businessWrite(actor, conversation, run, op);
   const receiptOp = operationRef(conversation, op + "-receipt");
   const receiptClaim = businessWrite(actor, conversation, run, receiptOp.id);
+  let sheetVerified = false;
   let receiptId = (await receiptOp.get()).data()?.id as string | undefined;
   try {
     const { client, items, fileId } = await sheetContext(actor, fields, review);
@@ -225,6 +227,7 @@ export async function applyInvoice(actor: MemberRecord, conversation: Conversati
       data.changes.every((c, i) => c.sheetId === review.changes[i].sheetId && c.column === review.changes[i].column && c.before === review.changes[i].after);
     const current = await read();
     if (!verified(current)) {
+      if (review.paymentDate) await checkInvoicePayments(actor.projectId, fields, review, receiptId);
       if (!current.canEdit) throw new ToolFailure("invoice_edit_required", false);
       if (current.version !== review.version || current.changes.some((c, i) => {
         const old = review.changes[i];
@@ -299,16 +302,26 @@ export async function applyInvoice(actor: MemberRecord, conversation: Conversati
     }
     if (!receiptId) throw new SourceChanged("receipt_missing");
     const id = receiptId;
-    await firestore.runTransaction(async tx => {
+    sheetVerified = true;
+    const file = claims(actor.projectId, fields, review.fingerprint)[0];
+    const verify = async (tx: FirebaseFirestore.Transaction) => {
       await claim.validate(tx);
-      const file = claims(actor.projectId, fields, review.fingerprint)[0];
       const reserved = (await tx.get(file)).data();
       if (reserved?.operationId !== op || reserved.id !== id) throw new SourceChanged("receipt_changed");
+      const doc = (await tx.get(firestore.collection(EXPENSE_DOCUMENTS).doc(id))).data();
+      if (!doc || doc.deletedAt || doc.status === "void" || doc.projectId !== actor.projectId || identity(doc) !== identity(fields) ||
+          doc.amount !== fields.amount || doc.currency !== fields.currency) throw new SourceChanged("receipt_changed");
+      validateLink((await tx.get(configRef(actor.projectId))).data(), (await tx.get(googleBudgetRef(actor.projectId))).data(), review);
+    };
+    const complete = (tx: FirebaseFirestore.Transaction) => {
       tx.update(file, { applied: true });
       claim.record(tx, id);
-    });
+    };
+    if (review.paymentDate) await settleInvoice(actor, id, fields, review, verify, complete);
+    else await firestore.runTransaction(async tx => { await verify(tx); complete(tx); });
     return id;
   } catch (error) {
+    if (sheetVerified && review.paymentDate) throw new ToolFailure("invoice_payment_pending", true);
     if (receiptId || (await receiptOp.get()).exists) {
       if (error instanceof ToolFailure && error.code === "invoice_edit_required")
         throw new ToolFailure("invoice_receipt_saved_sheet_readonly", true);

@@ -85,7 +85,7 @@ export function runView(run: Run | null): AgentRunView | null {
     ...((pending?.kind === "review" || pending?.kind === "retry") && needsReceiptConfirmation(run.action)
       ? { receiptConfirmation: receiptConfirmation(run) } : {}),
     ...(canReviseInvoice(run) ? { invoiceAttachment: true } : {}),
-    ...(run.invoiceReview && run.status === "planning" && !pending ? { invoicePlanning: true } : {}),
+    ...(run.invoiceReview && run.status === "planning" && !pending && !run.completed.length ? { invoicePlanning: true } : {}),
     ...(run.image ? { imageWorkflow: true, ...(run.status === "executing" && !pending ? { imageProgress: run.image.progress ?? { stage: "reading" } } : {}) } : {}) };
 }
 

@@ -223,6 +223,31 @@ test("keeps known Sheets budget metrics visible when some planned amounts are mi
   await expect(metric("Gasto dentro del objetivo").locator("strong")).toHaveText(crc(19000));
 });
 
+test("updates the open Drive budget and expanded payments when a chat payment is committed", async ({ page }) => {
+  await fixtures(page, { paymentsModelVersion: 2 });
+  let paid = 0;
+  await page.route("**/api/budget", route => route.fulfill({ json: {
+    ...budget, editingAllowed: false, driveBudgetMode: true, paymentsModelVersion: 2, spent: paid, lines: [{ ...line, paid }],
+    driveBudget: { fileUrl: "https://docs.google.com/spreadsheets/d/synthetic-budget/edit", analyzedAt: stamp, items: {} },
+  } }));
+  await page.route("**/api/budget/analysis", route => route.fulfill({ json: { review: null } }));
+  await page.route("**/api/expenses/payments", route => route.fulfill({ json: {
+    paymentsModelVersion: 2, payments: paid ? [{ ...floorPayment, amount: paid }] : [],
+  } }));
+  await page.goto(address + "/projects/house/budget/chapter/Pisos");
+  const row = page.locator(".drive-budget-line").filter({ hasText: line.item });
+  const total = row.locator(".budget-sheet-value").last().locator("strong");
+  await expect(total).toHaveText(crc(0));
+  await row.getByRole("button", { name: "Pagos de " + line.item }).click();
+  await expect(row).not.toContainText(floorPayment.payee);
+  paid = 105.25;
+  await page.evaluate(() => window.dispatchEvent(new Event("houseplanner-budget-updated")));
+  await expect(total).toContainText("105,25");
+  await expect(row).toContainText(floorPayment.payee);
+  await expect(row).toContainText(invoice.title);
+  await expect(page).toHaveURL(/budget\/chapter\/Pisos$/);
+});
+
 test("keeps category amounts and spreadsheet items readable in narrow portrait and landscape", async ({ page }, testInfo) => {
   await fixtures(page, { paymentHistory: true, paymentsModelVersion: 2 });
   const chapter = "Impermeabilización y acabados exteriores del dormitorio y terraza principal";
