@@ -7,6 +7,7 @@ import { workspacePathWithLanguage } from "@/lib/workspace-navigation";
 
 type Props = {
   run: AgentRunView;
+  lastAnswer?: string;
   language: "en" | "es";
   busy: boolean;
   onRespond: (action: "answer" | "approve" | "retry" | "continue" | "cancel" | "save", input?: { answer?: string; confirmedPaid?: boolean; fields?: AgentFields }) => void;
@@ -50,7 +51,7 @@ export function AssistantActionResults({ actions, language }: { actions: AgentOu
   </ul>;
 }
 
-function PendingAction({ pending, language, busy, onRespond }: Props & { pending: AgentPending }) {
+function PendingAction({ pending, language, busy, onRespond, lastAnswer }: Props & { pending: AgentPending }) {
   const t = (en: string, es: string) => language === "es" ? es : en;
   const invoiceConsent = useId();
   const [answer, setAnswer] = useState("");
@@ -102,7 +103,7 @@ function PendingAction({ pending, language, busy, onRespond }: Props & { pending
     </>;
   }
   if (pending.kind === "input") return <>
-    <p>{pending.question}</p>
+    {pending.question !== lastAnswer && <p>{pending.question}</p>}
     {pending.options.length ? <div className="assistant-run-options">{pending.options.map((option) => <button type="button" className="assistant-open-draft" key={option.id} disabled={busy} onClick={() => onRespond("answer", { answer: option.id })}>{option.label}{option.suggested && ` · ${t("Last used", "Último usado")}`}</button>)}</div>
       : <form onSubmit={(event) => { event.preventDefault(); onRespond("answer", { answer }); }}>
         <input aria-label={t("Answer the pending question", "Responder la pregunta pendiente")} value={answer} onChange={(event) => setAnswer(event.target.value)} maxLength={1000} />

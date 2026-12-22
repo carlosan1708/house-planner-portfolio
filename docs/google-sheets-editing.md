@@ -8,8 +8,11 @@ Un administrador con una hoja vinculada y un análisis ya aplicado puede adjunta
 
 Respondé **Sí** o tocá **Sí, ver cambios** para enviar la factura y pedir una propuesta de reparto entre partidas existentes. **No, volver** conserva el adjunto para otra consulta. **Quitar** lo descarta. También podés pedir un resumen o escribir una instrucción específica. Ningún mensaje del chat aprueba el gasto.
 
+Podés pedir «Registrá esta factura» o «Agregá una línea de materiales varios para los clavos» sin nombrar Drive. El asistente busca partidas por el producto y su uso. Que el proveedor coincida con el de otra compra no basta para elegirla. Un producto nuevo puede ir bajo una partida general adecuada, como consumibles. Si falta un dato o hay varias partidas igualmente válidas, el asistente puede pedir una aclaración.
+
 1. Revisá el reparto sugerido, los detalles de la factura, la pestaña, las celdas y cada importe anterior y nuevo. El asistente puede pedir un dato faltante o aclarar una partida ambigua. Responder en el chat no autoriza la escritura.
-2. Si la factura está pagada por completo y todavía no se sumó a la hoja, pulsá **Actualizar Drive y crear comprobante**. Esta única aprobación del administrador guarda el original en Gastos → Comprobantes y suma los importes a las celdas de **Gasto**. Si algo está mal, cancelá y enviá la factura con la aclaración.
+2. Si el producto o la propuesta son incorrectos, escribí la corrección en el chat mientras esté pendiente la revisión. Por ejemplo, «Son clavos. Creá una línea de materiales varios». El asistente vuelve a preparar la vista previa con el mismo adjunto e invalida la aprobación anterior.
+3. Si la factura está pagada por completo y todavía no se sumó a la hoja, pulsá **Actualizar Drive y crear comprobante**. Esta única aprobación del administrador guarda el original en Gastos → Comprobantes y suma los importes a las celdas de **Gasto**.
 
 El registro de pagos y la publicación del presupuesto se revisan por separado.
 

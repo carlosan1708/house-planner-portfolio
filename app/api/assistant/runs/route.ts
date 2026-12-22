@@ -12,7 +12,7 @@ export async function POST(request: Request) {
   if (!actor?.projectMembershipVerified || actor.anonymousLink) return NextResponse.json({ error: "project_access_required" }, { status: 403 });
   const input = await request.json().catch(() => null) as (RunResponse & { conversationId: string; projectId?: string }) | null;
   if (!input || !agentId(input.conversationId) || !agentId(input.id) || !Number.isSafeInteger(input.revision) ||
-    !["answer", "approve", "retry", "continue", "cancel", "save"].includes(input.action) ||
+    !["answer", "reviseInvoice", "approve", "retry", "continue", "cancel", "save"].includes(input.action) ||
     (input.answer !== undefined && typeof input.answer !== "string") ||
     (input.fields !== undefined && (!input.fields || typeof input.fields !== "object" || Array.isArray(input.fields)))) {
     return NextResponse.json({ error: "invalid_run_request" }, { status: 400 });
@@ -31,7 +31,7 @@ export async function POST(request: Request) {
     if (shouldPlan) {
       const planning = run.status === "planning" ? run : await respondToRun(actor, thread, { id: run.id, revision: run.revision, action: "continue" });
       try {
-        const result = await runAssistantTurn(actor, { conversationId: thread.id, message: planning.goal, language: planning.language, resume: planning, ...(input.action === "answer" && planning.answer ? { resumeResponse: planning.answer } : {}) });
+        const result = await runAssistantTurn(actor, { conversationId: thread.id, message: planning.goal, language: planning.language, resume: planning, ...((input.action === "answer" || input.action === "reviseInvoice") && planning.answer ? { resumeResponse: planning.answer } : {}) });
         view = result.view || null;
       } catch {
         await checkpoint(thread, actor, planning, { status: "ready", pending: { kind: "continue", question: "" } }).catch(() => undefined);
