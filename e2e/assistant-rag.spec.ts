@@ -369,13 +369,15 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }) =>
   await expect(page.getByText(/Presupuesto!G12/)).toBeVisible();
   await expect(page.getByText(/Dos piezas/)).toBeVisible();
   const confirm = page.getByRole("button", { name: "Actualizar Drive y crear comprobante" });
-  await expect(confirm).toBeDisabled();
+  await expect(confirm).toBeEnabled();
+  await expect(confirm).toHaveAccessibleDescription(/Al aprobar, confirmás que la factura está pagada por completo/);
+  await expect(page.locator(".assistant-invoice input")).toHaveCount(0);
   for (const size of [{ width: 320, height: 690 }, { width: 844, height: 390 }]) {
     await page.setViewportSize(size);
     expect(await page.locator(".assistant-invoice").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   }
   await page.setViewportSize({ width: 390, height: 720 });
-  await page.getByRole("checkbox", { name: /Confirmo que la factura/ }).check();
+  await expect(page.locator(".assistant-invoice button")).toHaveCount(1);
   expect(requests).toEqual([]);
   await confirm.click();
   await expect(page.getByText(/Comprobante guardado. Falta verificar Drive/)).toBeVisible();

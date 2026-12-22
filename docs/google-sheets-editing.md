@@ -6,9 +6,10 @@ Cada proyecto tiene un solo archivo de Google Sheets dentro de una carpeta `Hous
 
 Un administrador con una hoja vinculada y un análisis ya aplicado puede adjuntar una factura en PDF, JPEG, PNG o WebP de hasta 8 MB. Con el mensaje vacío, **Revisar para Drive** pide al asistente identificar el proveedor, el número, la fecha y el importe de la factura y proponer su reparto entre partidas existentes. También se puede escribir el pedido con el adjunto.
 
-1. Verificá los datos, el reparto, la pestaña, las celdas y cada importe anterior y nuevo. Si algo está mal, cancelá y enviá la factura con la aclaración.
-2. Confirmá únicamente si la factura está pagada por completo y el importe todavía no se ha sumado a la hoja.
-3. **Actualizar Drive y crear comprobante** guarda el original en Gastos → Comprobantes y suma los importes a las celdas de **Gasto**. El registro de pagos y la publicación del presupuesto se revisan por separado.
+1. Revisá el reparto sugerido, los detalles de la factura, la pestaña, las celdas y cada importe anterior y nuevo. El asistente puede pedir un dato faltante o aclarar una partida ambigua. Responder en el chat no autoriza la escritura.
+2. Si la factura está pagada por completo y todavía no se sumó a la hoja, pulsá **Actualizar Drive y crear comprobante**. Esta única aprobación del administrador guarda el original en Gastos → Comprobantes y suma los importes a las celdas de **Gasto**. Si algo está mal, cancelá y enviá la factura con la aclaración.
+
+El registro de pagos y la publicación del presupuesto se revisan por separado.
 
 Las líneas de detalle se insertan como texto bajo su partida con el prefijo «↳ Factura ·», la referencia, la descripción y el importe. El importe numérico se suma una sola vez en la partida. El análisis posterior omite estas filas de texto. No se crean partidas nuevas. Si el nombre, el capítulo y la clasificación no identifican una única partida publicada en esa pestaña, se bloquea la operación.
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { formatAssistantActionFeedback, type ActionTool, type AgentFields, type AgentOutcome, type AgentPending, type AgentRunView } from "@/lib/assistant-run-types";
 
 import { workspacePathWithLanguage } from "@/lib/workspace-navigation";
@@ -52,7 +52,7 @@ export function AssistantActionResults({ actions, language }: { actions: AgentOu
 
 function PendingAction({ pending, language, busy, onRespond }: Props & { pending: AgentPending }) {
   const t = (en: string, es: string) => language === "es" ? es : en;
-  const [confirmedPaid, setConfirmedPaid] = useState(false);
+  const invoiceConsent = useId();
   const [answer, setAnswer] = useState("");
   const [edits, setEdits] = useState<AgentFields>({});
   if (pending.kind === "review") {
@@ -74,10 +74,8 @@ function PendingAction({ pending, language, busy, onRespond }: Props & { pending
           {part.details?.map((detail, i) => <span key={i}>{detail}</span>)}
         </div>)}
         <p>{t("Saves the attached invoice in Receipts. No payment or budget import will be made.", "Se guardará la factura en Comprobantes. No se registrará un pago ni se importará el presupuesto.")}</p>
-        <label><input type="checkbox" checked={confirmedPaid} disabled={busy} onChange={event => setConfirmedPaid(event.target.checked)} />
-          {t("I confirm this invoice is paid in full and not yet included in these amounts.", "Confirmo que la factura está pagada por completo y aún no se incluyó en estos importes.")}
-        </label>
-        <button type="button" className="assistant-confirm" disabled={busy || !confirmedPaid} onClick={() => onRespond("approve", { confirmedPaid: true })}>
+        <p id={invoiceConsent}><strong>{t("By approving, you confirm the invoice is paid in full and has not been included in these amounts.", "Al aprobar, confirmás que la factura está pagada por completo y que estos gastos aún no la incluyen.")}</strong></p>
+        <button type="button" className="assistant-confirm" aria-describedby={invoiceConsent} disabled={busy} onClick={() => onRespond("approve", { confirmedPaid: true })}>
           {t("Update Drive and save receipt", "Actualizar Drive y crear comprobante")}
         </button>
       </div>;
