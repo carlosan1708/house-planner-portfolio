@@ -531,6 +531,8 @@ for (const scenario of ["stop waiting", "lost reply", "stalled planner"] as cons
     await chat.press("Enter");
     await expect(page.getByText("Actualizando la propuesta…")).toBeVisible();
     await expect(chat).toBeEditable();
+    await expect(chat).toHaveValue("");
+    await expect(page.getByText(answer, { exact: true })).toBeVisible();
     await expect.poll(() => requests.length).toBe(1);
     if (scenario === "stop waiting") {
       await chat.fill("Preservá este texto");
@@ -605,6 +607,86 @@ test("keeps an earlier invoice identifiable in history and shows an existing rec
   expect(page.url()).not.toContain("/expenses");
 });
 
+test("paid invoice shows editable grouping, one explicit approval, refreshed budget and a linked receipt", async ({ page }, testInfo) => {
+  const fields = { vendor: "Ferretería de prueba", reference: "A-1234", documentDate: "2025-04-15", currency: "CRC", amount: 105.25 };
+  const label = "Construcción · Formaleta / madera / consumibles";
+  const review = (revision: number, details: string[]) => ({
+    id: "r", revision, active: true, invoiceAttachment: true, receiptConfirmation: "invoice:" + revision, completed: [],
+    pending: { kind: "review", question: "", action: { tool: "saveDriveInvoice", fields, labels: { uploadId: "prueba.pdf" },
+      invoice: { paymentDate: fields.documentDate, changes: [{ label, budgetLineId: "a", amount: 105.25, before: 0, after: 105.25,
+        tab: "Presupuesto", address: "G17", details: details.map(detail => "↳ Factura · A-1234 · " + detail) }] } } },
+  });
+  const original = review(4, ["Clavos galvanizados · CRC 55.00", "Madera · CRC 50.25"]);
+  const grouped = review(5, ["Gastos Varios · CRC 105.25"]);
+  const completed = { id: "r", revision: 8, active: false, pending: null, completed: [{ tool: "saveDriveInvoice", id: "doc",
+    href: "/?project=alpha&section=expenses&expenseTab=documents&expenseRecord=doc",
+    invoicePayment: { ...fields, paymentDate: "2025-04-16", parts: [{ label, line: "Gastos Varios", amount: 105.25 }] } }] };
+  const requests: unknown[] = [];
+  await page.setViewportSize({ width: 390, height: 790 });
+  await page.route("**/api/assistant/documents**", route => route.fulfill({ json: { status: "ready" } }));
+  await page.route("**/api/assistant/conversations**", route => route.fulfill({ json: { conversations: [] } }));
+  await page.route("**/api/assistant/chat", route => {
+    expect(route.request().postData()).not.toContain("No registres un pago");
+    return route.fulfill({ contentType: "text/event-stream", body: sse("conversation", { id: "thread" }) + sse("run", { run: original }) + sse("done", {}) });
+  });
+  await page.route("**/api/assistant/runs", route => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) return route.fulfill({ status: 503 });
+    return route.fulfill({ json: { conversation: { id: "thread", messages: [], run: requests.length === 2 ? grouped : completed } } });
+  });
+  await page.goto(url + "/?visual=1");
+  await page.evaluate(() => window.addEventListener("houseplanner-budget-updated", () => {
+    document.body.dataset.updated = String(Number(document.body.dataset.updated || 0) + 1);
+  }));
+  await page.getByRole("button", { name: "Abrir asistente del proyecto" }).click();
+  await page.locator('input[type="file"]').setInputFiles({ name: "prueba.pdf", mimeType: "application/pdf", buffer: Buffer.from("demo") });
+  await page.getByRole("button", { name: "Guardala" }).click();
+  await page.getByRole("button", { name: "Sí, ver cambios" }).click();
+  const group = page.getByRole("button", { name: "Agrupar en una línea" });
+  const confirm = page.getByRole("button", { name: /Confirmar pago/ });
+  await expect(confirm).toBeDisabled();
+  for (const size of [{ width: 320, height: 640 }, { width: 844, height: 390 }, { width: 390, height: 790 }]) {
+    await page.setViewportSize(size);
+    await expect(group).toBeVisible();
+    expect(await group.evaluate(node => node.clientHeight)).toBeGreaterThanOrEqual(44);
+    expect(await page.locator(".assistant-messages").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  }
+  await page.locator(".invoice-card").screenshot({ path: testInfo.outputPath("paid-preview.png"), animations: "disabled" });
+  await page.getByLabel("Fecha de pago").fill("2025-04-14");
+  await group.click();
+  const name = page.getByLabel("Nombre de la línea");
+  await expect(name).toHaveValue("Gastos Varios");
+  await expect(confirm).toHaveCount(0);
+  await name.fill("Materiales varios");
+  await page.getByRole("button", { name: "Actualizar propuesta" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(name).toHaveValue("Materiales varios");
+  await name.fill("Gastos Varios");
+  await name.press("Enter");
+  await expect(page.locator(".invoice-line")).toHaveCount(1);
+  await expect(page.locator(".invoice-line")).toContainText("Gastos Varios");
+  await expect(confirm).toBeDisabled();
+  await page.getByRole("checkbox").check();
+  await expect(page.getByLabel("Fecha de pago")).toHaveValue("2025-04-14");
+  await page.getByLabel("Fecha de pago").fill("2025-04-16");
+  await expect(confirm).toBeDisabled();
+  await page.getByRole("checkbox").check();
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
+  await expect(page.locator(".invoice-success")).toContainText("Pago registrado");
+  await expect(page.getByRole("button", { name: "Sí, ver cambios" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Quitar" })).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.locator(".invoice-success")).toContainText("Gastos Varios");
+  await expect(page.locator(".invoice-success")).toContainText("105,25");
+  await expect(page.getByRole("link", { name: "Ver comprobante" })).toHaveAttribute("href", /expenseRecord=doc/);
+  await expect(page.locator("body")).toHaveAttribute("data-updated", "1");
+  await page.locator(".assistant-panel").screenshot({ path: testInfo.outputPath("paid-result.png"), animations: "disabled" });
+  expect(requests).toEqual([expect.objectContaining({ action: "reviseInvoice", lineName: "Materiales varios" }),
+    expect.objectContaining({ action: "reviseInvoice", lineName: "Gastos Varios" }),
+    expect.objectContaining({ action: "approve", revision: 5, receiptConfirmation: "invoice:5", confirmedPaid: true, paymentDate: "2025-04-16" })]);
+});
+
 test("reviews an invoice for Drive before saving on mobile", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 690 });
   const requests: unknown[] = [];
@@ -643,7 +725,7 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }, te
   await expect(page.getByText("¿Qué querés que haga con esta factura?")).toBeVisible();
   await page.getByRole("textbox").fill("guardala");
   await page.getByRole("textbox").press("Enter");
-  await expect(page.getByText("¿Querés que actualice el Excel de Drive y cree un comprobante con esta factura?")).toBeVisible();
+  await expect(page.getByText("¿Querés que actualice el Excel de Drive, registre el pago y vincule el comprobante?")).toBeVisible();
   for (const size of [{ width: 320, height: 690 }, { width: 844, height: 390 }]) {
     await page.setViewportSize(size);
     const choice = page.getByRole("button", { name: "Sí, ver cambios" });
@@ -686,7 +768,7 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }, te
     expect(await confirm.evaluate(node => node.clientHeight)).toBeGreaterThanOrEqual(44);
   }
   await page.setViewportSize({ width: 390, height: 720 });
-  await expect(page.locator(".assistant-invoice button")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Editar nombre de línea" })).toBeVisible();
   await page.locator(".invoice-card").screenshot({ path: testInfo.outputPath("invoice-review.png"), animations: "disabled" });
   await paid.check();
   expect(requests).toEqual([]);

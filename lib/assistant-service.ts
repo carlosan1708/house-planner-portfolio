@@ -320,7 +320,9 @@ export async function runAssistantTurn(
   for (let round = 0; round < maxRounds && !paused; round += 1) {
     onStage?.("answering");
     if (invoiceDone) {
-      response = { text: language === "es" ? "Verifiqué el gasto en Drive y guardé el comprobante. No se registró otro pago ni se publicó el presupuesto." : "Verified spending in Drive and saved the receipt. No payment was added or budget published." };
+      response = { text: invoiceDone.invoicePayment
+        ? (language === "es" ? "Registré el pago en House Planner, vinculé el comprobante y verifiqué el gasto en Drive." : "Payment recorded in House Planner, receipt linked and spending verified in Drive.")
+        : (language === "es" ? "Verifiqué el gasto en Drive y guardé el comprobante. No registré un pago en House Planner." : "Verified spending in Drive and saved the receipt. No payment was added to House Planner.") };
       break;
     }
     if (invoiceRequest && !invoiceUpload) {

@@ -13,6 +13,8 @@ export async function POST(request: Request) {
   const input = await request.json().catch(() => null) as (RunResponse & { conversationId: string; projectId?: string }) | null;
   if (!input || !agentId(input.conversationId) || !agentId(input.id) || !Number.isSafeInteger(input.revision) ||
     !["answer", "reviseInvoice", "approve", "retry", "continue", "cancel", "save"].includes(input.action) ||
+    (input.lineName !== undefined && (input.action !== "reviseInvoice" || typeof input.lineName !== "string" || input.answer !== undefined)) ||
+    (input.paymentDate !== undefined && (!["approve", "retry"].includes(input.action) || typeof input.paymentDate !== "string")) ||
     (input.answer !== undefined && typeof input.answer !== "string") ||
     (input.receiptConfirmation !== undefined && !agentId(input.receiptConfirmation)) ||
     (input.confirmedPaid !== undefined && typeof input.confirmedPaid !== "boolean") ||

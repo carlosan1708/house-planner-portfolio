@@ -29,17 +29,23 @@ type Props = {
 
 const tr = (language: Language, en: string, es: string) => language === "es" ? es : en;
 const invoiceRequest = {
+  es: "Revisá esta factura para actualizar Gasto en el Excel de Drive y crear un comprobante vinculado al pago en House Planner.",
+  en: "Review this invoice to update spending in the linked Drive sheet and create a receipt linked to the payment in House Planner.",
+};
+const previousInvoiceRequest = {
   es: "Revisá esta factura para actualizar Gasto en el Excel de Drive y crear un comprobante con el archivo adjunto. No registres un pago.",
   en: "Review this invoice to update spending in the linked Drive sheet and create a receipt with the attached file. Do not record a payment.",
 };
 
 function displayRequest(text: string, language: Language) {
   // Also recognize the generated request in older conversations, which append the filename.
-  const generated = Object.values(invoiceRequest).find(prompt =>
+  const generated = [...Object.values(invoiceRequest), ...Object.values(previousInvoiceRequest)].find(prompt =>
     text === prompt || (text.startsWith(prompt + " [") && text.endsWith("]")));
   if (!generated) return text;
   const filename = text.slice(generated.length + 2, -1);
-  return <>{tr(language, "Review invoice for Drive and Receipts", "Revisar factura para Drive y Comprobantes")}
+  return <>{Object.values(invoiceRequest).includes(generated)
+    ? tr(language, "Review payment, receipt and Drive update", "Revisar pago, comprobante y gasto en Drive")
+    : tr(language, "Review invoice for Drive and Receipts", "Revisar factura para Drive y Comprobantes")}
     {filename && <small className="assistant-invoice-file">{filename}</small>}
   </>;
 }
@@ -135,6 +141,8 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
   const composer = useRef<HTMLTextAreaElement>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sentCorrection, setSentCorrection] = useState("");
+  const [savingInvoice, setSavingInvoice] = useState(false);
   const [revisionRequest, setRevisionRequest] = useState<AbortController | null>(null);
   const [stage, setStage] = useState<AssistantStage | null>(null);
   const [error, setError] = useState("");
@@ -218,8 +226,8 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     const list = messageList.current;
     if (!list) return;
     const card = list.querySelector(".invoice-card");
-    if (!busy && !attachment && card && card.clientHeight > list.clientHeight) {
-      card.scrollIntoView({ block: "start", behavior: "smooth" });
+    if (!busy && !attachment && card && card.clientHeight + 52 > list.clientHeight) {
+      list.scrollTo({ top: list.scrollTop + card.getBoundingClientRect().top - list.getBoundingClientRect().top - 10 });
     } else list.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
   }, [messages, busy, attachment, open, run?.revision]);
 
@@ -272,7 +280,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
 
   const send = async (textValue?: string) => {
     let text = (textValue ?? draft).trim();
-    if (!text || busy) return;
+    if (!text || busy || monitorInvoice) return;
     const correction = !attachment && canReviewInvoice && run?.invoiceAttachment && requestsInvoiceReview(text);
     const freeAnswer = run?.pending?.kind === "input" && !run.pending.options.length;
     if (!attachment && canReviewInvoice && run?.invoiceAttachment && (correction || run.pending?.kind === "review" || freeAnswer)) {
@@ -393,7 +401,14 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
           }
           if (eventName === "done") complete = true;
           if (eventName === "citation") streamState.current = { ...streamState.current, citations: [...streamState.current.citations.filter((item) => item.id !== data.id), data as AssistantCitation] };
-          if (eventName === "run") setRun(data.run as AgentRunView | null);
+          if (eventName === "run") {
+            const nextRun = data.run as AgentRunView | null;
+            setRun(nextRun);
+            if (nextRun?.invoiceAttachment && nextRun.pending) {
+              receivedAnswer = true;
+              setAttachment(null);
+            }
+          }
           if (eventName === "actions" && Array.isArray(data.actions)) streamState.current = { ...streamState.current, actions: data.actions as AgentOutcome[] };
           if (eventName === "view" && typeof data.href === "string") streamState.current = { ...streamState.current, view: data as AgentView };
           if (eventName === "proposal") streamState.current = { ...streamState.current, proposal: proposalFrom(data) };
@@ -427,6 +442,16 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
 
   const respond = async (action: "answer" | "reviseInvoice" | "approve" | "retry" | "continue" | "cancel" | "save", input?: RunFields) => {
     if (!run || !conversationId || busy) return;
+    const saving = (action === "approve" || action === "retry") && Boolean(input?.receiptConfirmation);
+    const submitted = action === "reviseInvoice" && input?.answer && draft.trim() === input.answer ? input.answer : "";
+    if (submitted) { setDraft(""); setSentCorrection(submitted); }
+    setSavingInvoice(saving);
+    const notifyPayment = (next?: AgentRunView | null) => {
+      if (next?.id === run.id && next.completed.some(item => (item.invoicePayment || item.tool === "recordPayment") &&
+        !run.completed.some(previous => previous.id === item.id && previous.tool === item.tool))) {
+        window.dispatchEvent(new Event("houseplanner-budget-updated"));
+      }
+    };
     const lifetime = requests.current!.signal;
     const revision = action === "reviseInvoice" || (action === "answer" && run.invoiceAttachment)
       ? new AbortController() : null;
@@ -436,7 +461,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     setBusy(true);
     setError("");
     const clearSubmittedText = () => {
-      if (input?.answer) setDraft(current => current.trim() === input.answer ? "" : current);
+      if (!submitted && input?.answer) setDraft(current => current.trim() === input.answer ? "" : current);
     };
     try {
       const response = await fetch("/api/assistant/runs", {
@@ -451,11 +476,14 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
       clearSubmittedText();
       setMessages(data.conversation.messages);
       setRun(data.conversation.run || null);
+      notifyPayment(data.conversation.run);
       applyView(data.view);
     } catch (failure) {
       if (lifetime.aborted) return;
-      if (revision) {
+      if (revision || saving) {
+        const restore = () => { if (submitted) setDraft(current => current || submitted); };
         if (failure instanceof Error && failure.message === "invoice_choose_parent") {
+          restore();
           setError(tr(language, "There are several budget items. Tell me which one to use.", "Hay varias partidas. Indicá en cuál querés agrupar las líneas."));
           return;
         }
@@ -470,11 +498,21 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
             if (conversation?.id === conversationId && next?.id === run.id && next.revision > run.revision) {
               setMessages(conversation.messages);
               setRun(next);
+              notifyPayment(next);
+              if (saving && !next.pending && next.active && !next.completed.length) {
+                setError(tr(language, "Save not yet verified. Reopen this conversation to check before submitting again.",
+                  "Guardado sin confirmar. Volvé a abrir la conversación para verificarlo antes de enviar otra vez."));
+              }
               if (conversation.messages.some(message => message.role === "user" && message.text === input?.answer)) clearSubmittedText();
               return;
             }
           }
         } catch { /* Preserve the draft if the history request also fails. */ }
+        if (saving) {
+          setError(tr(language, "Save not verified. Check Payments and Drive before trying again.", "No pude verificar el guardado. Revisá Pagos y Drive antes de volver a intentarlo."));
+          return;
+        }
+        restore();
         setError(tr(language, "I couldn't verify the correction. Your text is still here. Check the proposal before approving.",
           "No pude verificar la corrección. Conservé tu texto. Revisá la propuesta antes de aprobar."));
         return;
@@ -494,6 +532,8 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
       setError(tr(language, "This action could not continue. Reopen the conversation to see its latest state.", "No se pudo continuar. Volvé a abrir la conversación para ver su estado."));
     } finally {
       window.clearTimeout(timer);
+      setSavingInvoice(false);
+      setSentCorrection("");
       setRevisionRequest(null);
       setBusy(false);
     }
@@ -545,6 +585,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     || (run?.pending?.kind === "retry" && run.pending.savedInvoice);
   const visibleMessages = messages.filter((message, index) => {
     if (message.role !== "assistant" || message.actions?.length || message.proposal || message.image || message.view) return true;
+    if (!message.text && invoiceCard && !stage) return false;
     const reviewNote = ["Revisá los datos antes de guardar.", "Review the details before saving."].includes(message.text);
     return !(reviewNote && (invoiceCard || run?.completed.some(action => action.tool === "saveDriveInvoice"))
       && (index === messages.length - 1 || message.citations?.every(c => c.kind === "budget")));
@@ -578,7 +619,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
           </div>)}
         </div>}
         <div className="assistant-messages" ref={messageList} aria-live="polite">
-          {messages.length === 0 && !attachment && <div className="assistant-empty">
+          {messages.length === 0 && !attachment && !run && <div className="assistant-empty">
             <span>✦</span>
             <h2>{tr(language, "What would you like to check?", "¿Qué quieres revisar?")}</h2>
             <p>{mode === "demo" ? tr(language, "Explore prepared answers from Casa Mirador’s fictional budget, dimensions, kitchen and notes. Choose an example to see the real assistant interface.", "Explora respuestas preparadas del presupuesto, medidas, cocina y notas ficticias de Casa Mirador. Elige un ejemplo para conocer la interfaz real del asistente.") : tr(language, "Ask about your project, record a payment, attach a receipt, or create a reminder.", "Preguntá sobre el proyecto, registrá un pago, adjuntá un comprobante o creá un recordatorio.")}</p>
@@ -615,9 +656,11 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
             {run?.imageProgress?.total ? ` ${run.imageProgress.current ?? 0}/${run.imageProgress.total}` : ""}
           </p>}
           {run && <AssistantRunCard run={run} language={language} busy={busy}
+            canReviseInvoice={canReviewInvoice && run.invoiceAttachment} hasDraft={Boolean(draft.trim())}
             lastAnswer={messages.at(-1)?.role === "assistant" ? messages.at(-1)?.text : undefined}
             onRespond={(action, input) => void respond(action, input)} />}
-          {run?.active && run.invoiceAttachment && canReviewInvoice && run.pending?.kind === "review" && <p className="invoice-hint">
+          {sentCorrection && <article className="assistant-message user"><div><p>{sentCorrection}</p></div></article>}
+          {!busy && !draft.trim() && run?.active && run.invoiceAttachment && canReviewInvoice && run.pending?.kind === "review" && <p className="invoice-hint">
             {tr(language, "Type a correction in the chat to change the proposal.", "Podés corregir la propuesta en el chat.")}
           </p>}
           {attachment && !busy && <>
@@ -626,7 +669,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
               <span aria-hidden="true">✦</span>
               <div className="assistant-file-question">
                 {attachment.saveRequest && canReviewInvoice ? <>
-                  <p>{tr(language, "Do you want me to update the Excel sheet in Drive and create a receipt for this invoice?", "¿Querés que actualice el Excel de Drive y cree un comprobante con esta factura?")}</p>
+                  <p>{tr(language, "Review the payment, receipt and Drive update together?", "¿Querés que actualice el Excel de Drive, registre el pago y vincule el comprobante?")}</p>
                   <small>{tr(language, "You’ll review the changes before saving.", "Primero te voy a mostrar los cambios para que los revisés.")}</small>
                   {!draft.trim() && <div>
                     <button onClick={() => void send(tr(language, "Yes", "Sí"))}>{tr(language, "Yes, review changes", "Sí, ver cambios")}</button>
@@ -643,6 +686,8 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
             </article>
           </>}
         </div>
+        {savingInvoice && <div className="assistant-revising" role="status"><span className="assistant-progress"><span className="assistant-progress-spinner" aria-hidden="true" />
+          {tr(language, "Saving and verifying…", "Guardando y verificando…")}</span></div>}
         {(revisionRequest || monitorInvoice) && <div className="assistant-revising">
           <span className="assistant-progress" role="status"><span className="assistant-progress-spinner" aria-hidden="true" />
             {tr(language, "Updating the proposal…", "Actualizando la propuesta…")}
@@ -653,9 +698,9 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
         </div>}
         {error && <div className="assistant-error" role="alert">{error}</div>}
         <form className="assistant-composer" onSubmit={(event: FormEvent) => { event.preventDefault(); void send(); }}>
-          <textarea ref={composer} aria-label={tr(language, "Question for the project assistant", "Pregunta para el asistente del proyecto")} value={draft} disabled={busy && !revisionRequest} rows={2} maxLength={8000} onKeyDown={onComposerKeyDown} onChange={(event) => setDraft(event.target.value)} placeholder={attachment ? tr(language, "Type your reply…", "Escribí tu respuesta…") : tr(language, "Ask about the budget, documents, or notes…", "Pregunta sobre el presupuesto, documentos o notas…")} />
-          <button disabled={busy || !draft.trim()} aria-label={tr(language, "Send message", "Enviar mensaje")}>↑</button>
-          {mode === "real" && canExpenses && role !== "viewer" && <div className="assistant-attachment">
+          <textarea ref={composer} aria-label={tr(language, "Question for the project assistant", "Pregunta para el asistente del proyecto")} value={draft} disabled={busy && !revisionRequest} rows={2} maxLength={8000} onKeyDown={onComposerKeyDown} onChange={(event) => setDraft(event.target.value)} placeholder={revisionRequest || monitorInvoice ? tr(language, "Draft the next correction…", "Escribí tu próxima corrección…") : invoiceCard ? tr(language, "What should change?", "¿Qué querés cambiar de la propuesta?") : attachment ? tr(language, "Type your reply…", "Escribí tu respuesta…") : tr(language, "Ask about the budget, documents, or notes…", "Pregunta sobre el presupuesto, documentos o notas…")} />
+          {!revisionRequest && !monitorInvoice && <button disabled={busy || !draft.trim()} aria-label={tr(language, "Send message", "Enviar mensaje")}>↑</button>}
+          {mode === "real" && canExpenses && role !== "viewer" && !run?.active && <div className="assistant-attachment">
             {attachment ? <><span>{attachment.file.name}</span>
               <button type="button" disabled={busy} onClick={() => { setAttachment(null); setError(""); composer.current?.focus(); }}>{tr(language, "Remove", "Quitar")}</button></>
               : <><button className="assistant-attach-button" type="button" disabled={busy || run?.active} onClick={() => uploadInput.current?.click()}>
@@ -671,7 +716,9 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
                 setAttachment({ file });
               }} /></>}
           </div>}
-          <small>{mode === "demo" ? tr(language, "Scripted demo · no live AI, web search or budget changes. Values are fictional.", "Demo preparada · sin IA en vivo, búsqueda web ni cambios de presupuesto. Datos ficticios.") : !canBudget && !canDocuments && !canNotes ? tr(language, "Your current access does not include budget, documents, or notes.", "Tu acceso actual no incluye presupuesto, documentos ni notas.") : tr(language, "Check sources and review changes.", "Verificá las fuentes y revisá los cambios.")}</small>
+          <small>{revisionRequest || monitorInvoice ? tr(language, "You can send your next message when this update ends.", "Podés enviar el próximo mensaje al terminar esta actualización.") :
+            invoiceCard ? (draft.trim() ? tr(language, "Send or clear your correction before approving.", "Enviá o borrá la corrección antes de confirmar.") :
+              tr(language, "Only the confirmation button saves changes.", "Solo se guarda al confirmar en la tarjeta.")) : mode === "demo" ? tr(language, "Scripted demo · no live AI, web search or budget changes. Values are fictional.", "Demo preparada · sin IA en vivo, búsqueda web ni cambios de presupuesto. Datos ficticios.") : !canBudget && !canDocuments && !canNotes ? tr(language, "Your current access does not include budget, documents, or notes.", "Tu acceso actual no incluye presupuesto, documentos ni notas.") : tr(language, "Check sources and review changes.", "Verificá las fuentes y revisá los cambios.")}</small>
         </form>
       </aside>
     </>
