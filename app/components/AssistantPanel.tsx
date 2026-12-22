@@ -3,7 +3,7 @@
 import { FormEvent, KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { AssistantCitation, AssistantMessage, AssistantProposal, AssistantStage } from "@/lib/assistant";
 import { requestsInvoiceReview } from "@/lib/assistant";
-import { AGENT_FILE_LIMIT, AGENT_FILE_TYPES, formatAssistantActionFeedback, type AgentFields, type AgentOutcome, type AgentRunView, type AgentView, type ImageProgress } from "@/lib/assistant-run-types";
+import { AGENT_FILE_LIMIT, AGENT_FILE_TYPES, formatAssistantActionFeedback, type RunFields, type AgentOutcome, type AgentRunView, type AgentView, type ImageProgress } from "@/lib/assistant-run-types";
 import { workspacePathWithLanguage } from "@/lib/workspace-navigation";
 import { AssistantAnswer, AssistantSources } from "./AssistantAnswer";
 import AssistantRunCard, { AssistantActionResults } from "./AssistantRunCard";
@@ -409,7 +409,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     }
   };
 
-  const respond = async (action: "answer" | "reviseInvoice" | "approve" | "retry" | "continue" | "cancel" | "save", input?: { answer?: string; confirmedPaid?: boolean; fields?: AgentFields }) => {
+  const respond = async (action: "answer" | "reviseInvoice" | "approve" | "retry" | "continue" | "cancel" | "save", input?: RunFields) => {
     if (!run || !conversationId || busy) return;
     setBusy(true);
     setError("");

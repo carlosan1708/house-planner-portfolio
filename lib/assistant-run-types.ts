@@ -10,14 +10,18 @@ export type InvoiceReview = {
   fileId: string; version: string; analysisId: string; fingerprint: string; changes: InvoiceChange[];
 };
 export type AgentAction = { invoice?: InvoiceReview; tool: ActionTool; fields: AgentFields; labels: Record<string, string> };
+export type RunFields = { answer?: string; confirmedPaid?: boolean; receiptConfirmation?: string; fields?: AgentFields };
+export const needsReceiptConfirmation = (action: AgentAction | null) =>
+  action?.tool === "saveDriveInvoice" || (action?.tool === "attachReceipt" && !action.fields.receiptId);
 export type AgentOutcome = { tool: ActionTool; id: string; href?: string; status?: "sent" | "uncertain" };
 export type AgentPending =
   | { kind: "review"; action: AgentAction; question: string }
   | { kind: "input"; question: string; options: { id: string; label: string; suggested?: boolean }[] }
-  | { kind: "retry"; question: string; savedInvoice?: { vendor: string; reference: string; documentDate: string; amount: number; currency: string; parents: string[] }; driveIssue?: "changed" | "readonly" }
+  | { kind: "retry"; question: string; receiptAction?: AgentAction; savedInvoice?: { vendor: string; reference: string; documentDate: string; amount: number; currency: string; parents: string[] }; driveIssue?: "changed" | "readonly" }
+  | { kind: "unavailable"; question: string }
   | { kind: "continue"; question: string };
 export type ImageProgress = { stage: "reading" | "analyzing" | "generating" | "saving"; current?: number; total?: number };
-export type AgentRunView = { id: string; revision: number; pending: AgentPending | null; completed: AgentOutcome[]; active: boolean; invoiceAttachment?: boolean; imageWorkflow?: boolean; imageProgress?: ImageProgress };
+export type AgentRunView = { id: string; revision: number; pending: AgentPending | null; completed: AgentOutcome[]; active: boolean; receiptConfirmation?: string; invoiceAttachment?: boolean; imageWorkflow?: boolean; imageProgress?: ImageProgress };
 export type AgentView = { href: string; label: string; existingReceipt?: boolean };
 export const AGENT_FILE_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp"] as const;
 export const AGENT_FILE_LIMIT = 8 * 1024 * 1024;

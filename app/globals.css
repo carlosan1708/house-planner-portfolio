@@ -421,6 +421,10 @@ html,body{background:var(--paper);color:var(--ink)}.sidebar{background:linear-gr
 .assistant-run > p { padding:0; margin:7px 0; }
 .assistant-run form,.assistant-run form label,.assistant-run-options { display:grid; gap:6px; }
 .assistant-run label { font-weight:650; }
+.assistant-run .receipt-consent { display:flex; align-items:center; gap:10px; min-height:44px; font-size:13px; line-height:1.4; color:#234839; cursor:pointer; }
+.assistant-invoice .receipt-consent { padding:4px 16px; }
+.assistant-run .receipt-consent input { flex:0 0 20px; width:20px; height:20px; min-height:20px; accent-color:#204e3e; cursor:pointer; }
+.assistant-run .assistant-confirm:disabled { color:#485b52; background:#e3ebe6; opacity:1; cursor:not-allowed; }
 .assistant-run :is(input,select) { width:100%; min-height:44px; border:1px solid #d5e0d7; border-radius:8px; padding:6px 8px; font-size:16px; background:#fff; color:inherit; }
 .assistant-run :is(.assistant-confirm,.assistant-open-draft) { width:100%; margin:4px 0; }
 .assistant-run-value { overflow-wrap:anywhere; }

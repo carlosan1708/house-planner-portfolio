@@ -14,6 +14,8 @@ export async function POST(request: Request) {
   if (!input || !agentId(input.conversationId) || !agentId(input.id) || !Number.isSafeInteger(input.revision) ||
     !["answer", "reviseInvoice", "approve", "retry", "continue", "cancel", "save"].includes(input.action) ||
     (input.answer !== undefined && typeof input.answer !== "string") ||
+    (input.receiptConfirmation !== undefined && !agentId(input.receiptConfirmation)) ||
+    (input.confirmedPaid !== undefined && typeof input.confirmedPaid !== "boolean") ||
     (input.fields !== undefined && (!input.fields || typeof input.fields !== "object" || Array.isArray(input.fields)))) {
     return NextResponse.json({ error: "invalid_run_request" }, { status: 400 });
   }

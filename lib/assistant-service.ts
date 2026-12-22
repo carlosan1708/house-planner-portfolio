@@ -517,7 +517,7 @@ export async function runAssistantTurn(
     ...(invoiceTitle ? { invoiceTitle } : {}), ...(userMessageId ? { replyTo: userMessageId } : {}), citations: [...citations.values()], documentDependencies: [...dependencies.values()], proposal, ...(view ? { view } : {}), ...(actions.length ? { actions } : {}), requiresInventory, ...(requiresExpenses ? { requiresExpenses: true } : {}), ...(requiresBudget ? { requiresBudget: true } : {}) }, actor);
   await completedUsageAction(actor, "assistant.message", "overview", assistantMessageId);
   const state = run || existing;
-  return { conversationId: conversationRef.id, userMessageId, assistantMessageId, language, text, citations: [...citations.values()], proposal, actions, ...(allowAppTools ? { run: state?.image ? await visibleImageRun(actor, state) : runView(await visibleRun(actor, state)), view } : {}) };
+  return { conversationId: conversationRef.id, userMessageId, assistantMessageId, language, text, citations: [...citations.values()], proposal, actions, ...(allowAppTools ? { run: state?.image ? await visibleImageRun(actor, state) : runView(await visibleRun(actor, state, conversationRef)), view } : {}) };
 }
 
 export async function listAssistantConversations(actor: MemberRecord) {
@@ -551,7 +551,7 @@ export async function getAssistantConversation(actor: MemberRecord, id: string) 
   return {
     id: ref.id,
     title: String(snapshot.data()?.title || "Conversation"),
-    run: state?.image ? await visibleImageRun(actor, state) : runView(await visibleRun(actor, state)),
+    run: state?.image ? await visibleImageRun(actor, state) : runView(await visibleRun(actor, state, ref)),
     messages: (await permittedMessages(messages.docs, actor)).map((document) => {
       const data = document.data();
       const image = data.assistantImage as StoredAssistantImage | undefined;

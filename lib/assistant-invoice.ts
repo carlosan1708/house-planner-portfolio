@@ -34,13 +34,16 @@ export function invoiceLabel(fields: FirebaseFirestore.DocumentData, language: R
 }
 
 export class InvoiceMatch extends RunConflict {
-  constructor(readonly kind: "file" | "reference" | "unconfirmed", readonly label: string, readonly receiptId?: string) {
+  constructor(readonly kind: "file" | "reference" | "deleted" | "unconfirmed", readonly label: string, readonly receiptId?: string) {
     super("invoice_already_recorded_check_receipts_and_sheet");
   }
 
   feedback(language: Run["language"], receiptAvailable: boolean) {
     const spanish = language === "es";
     const label = this.label ? "\n\n" + this.label : "";
+    if (this.kind === "deleted") return (spanish
+      ? "El comprobante anterior de este archivo fue eliminado. Para evitar duplicar el gasto, esta revisión no creó otro comprobante ni modificó Drive."
+      : "The previous receipt for this file was deleted. To avoid counting the expense twice, this review did not create a receipt or update Drive.") + label;
     if (!receiptAvailable || this.kind === "unconfirmed") {
       return (spanish
         ? "Hay una posible coincidencia. No pude confirmar que exista un comprobante activo. Esta revisión no guardó nada."
@@ -125,6 +128,11 @@ export async function prepareInvoice(actor: MemberRecord, conversation: Conversa
   const active = existing.docs.filter(doc => !doc.data().deletedAt && doc.data().status !== "void");
   const byNumber = active.filter(doc => identity(doc.data()) === identity(fields));
   const fileClaim = reserved[0];
+  if (fileClaim.exists && !byNumber.length) {
+    const deleted = existing.docs.find(doc => doc.id === fileClaim.data()?.id && doc.data().deletedAt);
+    if (deleted && reserved.every(s => !s.exists || s.data()?.id === deleted.id))
+      throw new InvoiceMatch("deleted", invoiceLabel(fields, language));
+  }
   if (reserved.some(s => s.exists) || byNumber.length) {
     const match = fileClaim.exists ? active.find(doc => doc.id === fileClaim.data()?.id)
       : byNumber.length === 1 ? byNumber[0] : undefined;
