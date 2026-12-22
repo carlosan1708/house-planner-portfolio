@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { formatAssistantActionFeedback, type ActionTool, type AgentFields, type AgentOutcome, type AgentPending, type AgentRunView } from "@/lib/assistant-run-types";
 
 import { workspacePathWithLanguage } from "@/lib/workspace-navigation";
@@ -9,17 +9,19 @@ type Props = {
   run: AgentRunView;
   language: "en" | "es";
   busy: boolean;
-  onRespond: (action: "answer" | "approve" | "retry" | "continue" | "cancel" | "save", input?: { answer?: string; fields?: AgentFields }) => void;
+  onRespond: (action: "answer" | "approve" | "retry" | "continue" | "cancel" | "save", input?: { answer?: string; confirmedPaid?: boolean; fields?: AgentFields }) => void;
 };
 const titles: Record<ActionTool, [string, string]> = {
   createPurchase: ["Purchase", "Compra"],
   recordPayment: ["Payment", "Pago"],
+  saveDriveInvoice: ["Drive spending and receipt", "Gasto en Drive y comprobante"],
   attachReceipt: ["Receipt attachment", "Vínculo del comprobante"],
   createReminder: ["In-app reminder", "Recordatorio en la aplicación"],
   sendReminderConfirmation: ["Confirmation email", "Correo de confirmación"],
 };
 const labels: Record<string, [string, string]> = {
   title: ["Title", "Título"], amount: ["Amount", "Monto"], currency: ["Currency", "Moneda"], expectedCurrency: ["Currency", "Moneda"],
+  documentDate: ["Invoice date", "Fecha de factura"],
   purchaseDate: ["Purchase date", "Fecha de compra"], paymentDate: ["Payment date", "Fecha de pago"], dueDate: ["Due date", "Fecha prevista"],
   vendor: ["Supplier", "Proveedor"], payee: ["Payee", "Beneficiario"], reference: ["Reference", "Referencia"], description: ["Description", "Descripción"],
   paymentKind: ["Payment type", "Tipo de pago"], budgetLineId: ["Budget line", "Partida"], purchaseId: ["Purchase", "Compra"],
@@ -50,10 +52,34 @@ export function AssistantActionResults({ actions, language }: { actions: AgentOu
 
 function PendingAction({ pending, language, busy, onRespond }: Props & { pending: AgentPending }) {
   const t = (en: string, es: string) => language === "es" ? es : en;
+  const invoiceConsent = useId();
   const [answer, setAnswer] = useState("");
   const [edits, setEdits] = useState<AgentFields>({});
   if (pending.kind === "review") {
     const { action } = pending;
+    if (action.tool === "saveDriveInvoice" && action.invoice) {
+      const format = new Intl.NumberFormat(language === "es" ? "es-CR" : "en-US", {
+        style: "currency", currency: String(action.fields.currency), minimumFractionDigits: 2,
+      });
+      return <div className="assistant-invoice">
+        <strong>{t(...titles.saveDriveInvoice)}</strong>
+        <p>{action.labels.uploadId}</p>
+        <p>{action.fields.vendor} · {action.fields.reference} · {action.fields.documentDate}</p>
+        <b>{t("Invoice total", "Total de factura")} · {format.format(Number(action.fields.amount))}</b>
+        {action.invoice.changes.map(part => <div key={part.budgetLineId}>
+          <b>{part.label}</b>
+          <span>{part.tab}!{part.address} · +{format.format(part.amount)}</span>
+          <span>{format.format(part.before)} → <b>{format.format(part.after)}</b></span>
+          {part.details?.length > 0 && <small>{t("New detail rows", "Nuevas líneas de detalle")} · {part.details.length}</small>}
+          {part.details?.map((detail, i) => <span key={i}>{detail}</span>)}
+        </div>)}
+        <p>{t("Saves the attached invoice in Receipts. No payment or budget import will be made.", "Se guardará la factura en Comprobantes. No se registrará un pago ni se importará el presupuesto.")}</p>
+        <p id={invoiceConsent}><strong>{t("By approving, you confirm the invoice is paid in full and has not been included in these amounts.", "Al aprobar, confirmás que la factura está pagada por completo y que estos gastos aún no la incluyen.")}</strong></p>
+        <button type="button" className="assistant-confirm" aria-describedby={invoiceConsent} disabled={busy} onClick={() => onRespond("approve", { confirmedPaid: true })}>
+          {t("Update Drive and save receipt", "Actualizar Drive y crear comprobante")}
+        </button>
+      </div>;
+    }
     return <>
       <strong>{t(...titles[action.tool])}</strong>
       {pending.question && <p>{pending.question}</p>}

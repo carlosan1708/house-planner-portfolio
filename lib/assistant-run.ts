@@ -3,6 +3,7 @@ import type { AssistantCitation } from "./assistant";
 import { assistantSourceToken, readableAssistantSources } from "./rag-search";
 import type { MemberRecord } from "./project";
 import { formatAssistantActionFeedback, type AgentAction, type AgentFields } from "./assistant-run-types";
+import { invoiceAdmin } from "./assistant-invoice";
 import { actionFields, applyAgentAction, duplicateFinancialRecords, expenseEditor, liveAgent, prepareAction, ToolFailure } from "./assistant-app-tools";
 import { agentId, changeRun, checkpoint, checkRun, claimExecution, claimPlanning, readRun, RunConflict, SourceChanged, type Run } from "./assistant-run-store";
 
@@ -50,6 +51,7 @@ function actionKey(action: AgentAction) {
 
 export async function visibleRun(actor: MemberRecord, run: Run | null) {
   if (!run || !expenseEditor(actor) || !actor.projectMembershipVerified || actor.anonymousLink) return null;
+  if (run.action?.tool === "saveDriveInvoice" && !invoiceAdmin(actor)) return null;
   if (await validSources(actor, run.sources)) return run;
   return { ...run, pending: { kind: "continue" as const, question: run.language === "es" ? "Una fuente cambió. Retomá la consulta con las fuentes actuales." : "A source changed. Resume to check the current sources." }, completed: [] };
 }
@@ -59,7 +61,7 @@ export async function proposeAgentAction(actor: MemberRecord, conversation: Conv
   const merged = new Map([...run.sources, ...sources].map((citation) => [assistantSourceToken(citation), citation]));
   const dependencies = [...merged.values()].slice(0, 100);
   if (!await validSources(live, dependencies)) throw new SourceChanged("source_changed");
-  const { action, targets } = await prepareAction(live, run, tool, args);
+  const { action, targets } = await prepareAction(live, run, tool, args, conversation);
   const repeated = run.completed.find((item) => item.key === actionKey(action) ||
     (tool === "sendReminderConfirmation" && item.tool === tool && item.id === action.fields.reminderId));
   if (repeated) return { run, outcome: repeated };
@@ -125,7 +127,7 @@ async function executeRunAction(actor: MemberRecord, conversation: Conversation,
   }
 }
 
-export type RunResponse = { id: string; revision: number; action: "answer" | "approve" | "retry" | "continue" | "cancel" | "save"; answer?: string; fields?: AgentFields };
+export type RunResponse = { id: string; revision: number; action: "answer" | "approve" | "retry" | "continue" | "cancel" | "save"; answer?: string; confirmedPaid?: boolean; fields?: AgentFields };
 
 export async function respondToRun(actor: MemberRecord, conversation: Conversation, input: RunResponse) {
   const live = await liveAgent(actor);
@@ -136,6 +138,7 @@ export async function respondToRun(actor: MemberRecord, conversation: Conversati
     const expired = state.leaseUntil < Date.now();
     if (input.action === "cancel") return { ...state, status: "complete", pending: null, action: null, operationId: null, sources: [], targets: [], answer: null };
     if (!expenseEditor(live)) throw new RunConflict("expenses_editor_access_required");
+    if (state.action?.tool === "saveDriveInvoice" && !invoiceAdmin(live)) throw new RunConflict("budget_admin_access_required");
     if (sourceChanged) {
       if (input.action !== "continue") throw new RunConflict("source_changed");
       return { ...claimPlanning(state), sources: [], answer: null, action: null, operationId: null, targets: [] };
@@ -148,6 +151,10 @@ export async function respondToRun(actor: MemberRecord, conversation: Conversati
     }
     if ((input.action === "approve" || input.action === "save") && state.status === "review" && state.action) {
       const changed = input.fields || {};
+      if (state.action.tool === "saveDriveInvoice") {
+        if (input.action !== "approve" || input.confirmedPaid !== true || Object.keys(changed).length) throw new RunConflict("invoice_review_required");
+        return claimExecution(state);
+      }
       for (const field of Object.keys(changed)) {
         if (!Object.hasOwn(state.action.fields, field) || field.endsWith("Id") || field === "expectedCurrency" || field === "currency") {
           throw new RunConflict("invalid_review_fields");

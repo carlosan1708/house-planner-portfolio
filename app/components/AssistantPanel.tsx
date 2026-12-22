@@ -332,7 +332,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     }
   };
 
-  const respond = async (action: "answer" | "approve" | "retry" | "continue" | "cancel" | "save", input?: { answer?: string; fields?: AgentFields }) => {
+  const respond = async (action: "answer" | "approve" | "retry" | "continue" | "cancel" | "save", input?: { answer?: string; confirmedPaid?: boolean; fields?: AgentFields }) => {
     if (!run || !conversationId || busy) return;
     setBusy(true);
     setError("");
@@ -474,7 +474,8 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
           <textarea aria-label={tr(language, "Question for the project assistant", "Pregunta para el asistente del proyecto")} value={draft} disabled={busy} rows={2} maxLength={8000} onKeyDown={onComposerKeyDown} onChange={(event) => setDraft(event.target.value)} placeholder={tr(language, "Ask about the budget, documents, or notes…", "Pregunta sobre el presupuesto, documentos o notas…")} />
           <button disabled={busy || !draft.trim()} aria-label={tr(language, "Send message", "Enviar mensaje")}>↑</button>
           {mode === "real" && canExpenses && role !== "viewer" && <div className="assistant-attachment">
-            {attachment ? <><span>{attachment.name}</span><button type="button" disabled={busy} onClick={() => setAttachment(null)}>{tr(language, "Remove", "Quitar")}</button></>
+            {attachment ? <><span>{attachment.name}</span>
+              {role === "admin" && canBudget && !draft.trim() && <button type="button" className="assistant-invoice-start" disabled={busy} onClick={() => void send(tr(language, "Review this invoice, update spending in the linked Drive sheet and create a receipt with the attached file. Do not record a payment.", "Revisá esta factura, actualizá Gasto en la hoja de Drive vinculada y creá un comprobante con el archivo adjunto. No registres un pago."))}>{tr(language, "Review for Drive", "Revisar para Drive")}</button>}<button type="button" disabled={busy} onClick={() => setAttachment(null)}>{tr(language, "Remove", "Quitar")}</button></>
               : <><button className="assistant-attach-button" type="button" disabled={busy || run?.active} onClick={() => uploadInput.current?.click()}>
                 <span aria-hidden="true">+</span> {tr(language, "Attach invoice or receipt", "Adjuntar factura o comprobante")}
               </button><input ref={uploadInput} hidden type="file" accept={AGENT_FILE_TYPES.join(",")} disabled={busy || run?.active} onChange={(event) => {

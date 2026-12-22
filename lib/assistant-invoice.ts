@@ -1,0 +1,172 @@
+import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { FieldValue } from "firebase-admin/firestore";
+import { createExpenseDocument } from "./expense-documents-api";
+import { firestore } from "./firebase-admin";
+import { googleBudgetRef } from "./google-budget";
+import { connectedGoogle, googleFileState, serviceGoogle } from "./google-sheets";
+import { driveBudgetView } from "./drive-budget-store";
+import { CONFIG, EXPENSE_DOCUMENTS, projectConfigDoc, type MemberRecord } from "./project";
+import { projectCurrency } from "./currency";
+import { businessWrite, operationRef, RunConflict, SourceChanged, ToolFailure, type Run } from "./assistant-run-store";
+import type { AgentFields, InvoiceReview } from "./assistant-run-types";
+import { invoiceAllocations, invoiceMarker, readInvoiceSheet, writeInvoiceSheet } from "./assistant-invoice-sheet";
+
+type Conversation = FirebaseFirestore.DocumentReference;
+type Upload = { bytes: Buffer; name: string; contentType: string };
+type ReadUpload = (conversation: Conversation, id: string) => Promise<Upload>;
+const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+const folded = (value: unknown) => String(value || "").normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+const identity = (fields: FirebaseFirestore.DocumentData) => hash(JSON.stringify([folded(fields.vendor), folded(fields.reference)]));
+const configRef = (projectId: string) => firestore.collection(CONFIG).doc(projectConfigDoc(projectId));
+
+export function invoiceAdmin(actor: MemberRecord) {
+  return actor.status === "approved" && actor.role === "admin" && actor.projectMembershipVerified &&
+    !actor.anonymousLink && !actor.accessLinkId;
+}
+
+function validateLink(config: FirebaseFirestore.DocumentData | undefined, link: FirebaseFirestore.DocumentData | undefined, review?: InvoiceReview) {
+  const applied = config?.driveBudgetApplied;
+  if (!config?.driveBudgetMode || !link?.fileId || !/^[\w-]+$/.test(link.fileId) || applied?.fileId !== link.fileId ||
+      !applied.id || (review && (link.fileId !== review.fileId || applied.id !== review.analysisId)))
+    throw new SourceChanged("invoice_apply_linked_budget_first");
+  if (Math.max(Number(link.leaseExpires || 0), Number(link.analysisLeaseUntil || 0)) > Date.now())
+    throw new ToolFailure("invoice_sheet_busy", true);
+  return { fileId: String(link.fileId), analysisId: String(applied.id) };
+}
+
+async function sheetContext(actor: MemberRecord, fields: AgentFields, review?: InvoiceReview) {
+  if (!invoiceAdmin(actor)) throw new RunConflict("budget_admin_access_required");
+  if (fields.currency !== projectCurrency(actor.projectCurrency)) throw new RunConflict("invoice_project_currency_required");
+  const [config, link] = await Promise.all([configRef(actor.projectId).get(), googleBudgetRef(actor.projectId).get()]);
+  const data = link.data();
+  const source = validateLink(config.data(), data, review);
+  const [client, view] = await Promise.all([
+    data!.authMode === "service_account" ? serviceGoogle() : connectedGoogle(actor.projectId, String(data!.ownerUid)),
+    driveBudgetView(actor.projectId),
+  ]);
+  if (!view.analyzedAt || view.sourceUnavailable) throw new SourceChanged("invoice_budget_unavailable");
+  return { ...source, client, items: view.items };
+}
+
+function claims(projectId: string, fields: AgentFields, fingerprint: string) {
+  const refs = googleBudgetRef(projectId).collection("invoiceClaims");
+  return [refs.doc("file-" + fingerprint), refs.doc("invoice-" + identity(fields))];
+}
+
+export async function prepareInvoice(actor: MemberRecord, conversation: Conversation, fields: AgentFields, raw: unknown, readUpload: ReadUpload) {
+  if (!invoiceAdmin(actor)) throw new RunConflict("budget_admin_access_required");
+  const parts = invoiceAllocations(raw, fields.amount, String(fields.reference), String(fields.currency));
+  const upload = await readUpload(conversation, String(fields.uploadId));
+  const fingerprint = hash(upload.bytes);
+  const [existing, ...reserved] = await Promise.all([
+    firestore.collection(EXPENSE_DOCUMENTS).where("projectId", "==", actor.projectId).get(),
+    ...claims(actor.projectId, fields, fingerprint).map(ref => ref.get()),
+  ] as const);
+  if (reserved.some(s => s.exists) || existing.docs.some(doc => !doc.data().deletedAt && identity(doc.data()) === identity(fields)))
+    throw new RunConflict("invoice_already_recorded_check_receipts_and_sheet");
+  const { client, fileId, analysisId, items } = await sheetContext(actor, fields);
+  const { version, changes } = await readInvoiceSheet(client, fileId, items, parts, String(fields.currency));
+  return { name: upload.name, invoice: { fileId, analysisId, version, changes, fingerprint } };
+}
+
+function receiptForm(fields: AgentFields, review: InvoiceReview, upload: Upload) {
+  const form = new FormData();
+  form.set("title", [fields.vendor, fields.reference].join(" · "));
+  form.set("documentType", "invoice");
+  for (const key of ["vendor", "reference", "amount", "currency", "documentDate"]) form.set(key, String(fields[key]));
+  for (const part of review.changes) form.append("budgetLineIds", part.budgetLineId);
+  form.set("notes", review.changes.map(p => p.label + " · " + p.tab + "!" + p.address + " · " + fields.currency + " " + p.amount.toFixed(2)).join("\n"));
+  form.set("file", new File([new Uint8Array(upload.bytes)], upload.name, { type: upload.contentType }));
+  return new Request("http://house-planner.internal", { method: "POST", body: form });
+}
+
+export async function applyInvoice(actor: MemberRecord, conversation: Conversation, run: Run, readUpload: ReadUpload) {
+  const review = run.action?.invoice;
+  if (!invoiceAdmin(actor) || !review || !run.operationId || !run.action) throw new RunConflict("budget_admin_access_required");
+  const fields = run.action.fields;
+  if (!run.uploads.includes(String(fields.uploadId))) throw new RunConflict("upload_unavailable");
+  const op = run.operationId;
+  const claim = businessWrite(actor, conversation, run, op);
+  const receiptOp = operationRef(conversation, op + "-receipt");
+  const receiptClaim = businessWrite(actor, conversation, run, receiptOp.id);
+  let receiptId = (await receiptOp.get()).data()?.id as string | undefined;
+  try {
+    const { client, items, fileId } = await sheetContext(actor, fields, review);
+    const read = () => readInvoiceSheet(client, fileId, items, review.changes, String(fields.currency));
+    const marker = invoiceMarker(review, op);
+    const verified = (data: Awaited<ReturnType<typeof read>>) =>
+      data.detailsVerified && data.markers.some(m => m.metadataId === marker.metadataId && m.metadataKey === marker.metadataKey && m.metadataValue === op) &&
+      data.changes.every((c, i) => c.sheetId === review.changes[i].sheetId && c.column === review.changes[i].column && c.before === review.changes[i].after);
+    const current = await read();
+    if (!verified(current)) {
+      if (current.version !== review.version || current.changes.some((c, i) => {
+        const old = review.changes[i];
+        return c.nameColumn !== old.nameColumn || c.before !== old.before || c.sheetId !== old.sheetId || c.address !== old.address || c.label !== old.label;
+      })) throw new SourceChanged("sheet_changed");
+      if (!receiptId) {
+        const upload = await readUpload(conversation, String(fields.uploadId));
+        if (hash(upload.bytes) !== review.fingerprint) throw new SourceChanged("upload_changed");
+        const refs = claims(actor.projectId, fields, review.fingerprint);
+        const result = await createExpenseDocument(actor, receiptForm(fields, review, upload), {
+          validate: async tx => {
+            await receiptClaim.validate(tx);
+            const [config, link, ...prior] = await Promise.all([
+              tx.get(configRef(actor.projectId)), tx.get(googleBudgetRef(actor.projectId)), ...refs.map(ref => tx.get(ref)),
+            ]);
+            validateLink(config.data(), link.data(), review);
+            if (prior.some(s => s.exists)) throw new ToolFailure("invoice_duplicate", false);
+          },
+          record: (tx, id) => {
+            receiptClaim.record(tx, id);
+            for (const ref of refs) tx.create(ref, { id, operationId: op, createdAt: FieldValue.serverTimestamp() });
+          },
+        });
+        if (!result.ok) throw new ToolFailure("invoice_receipt_failed", true);
+        receiptId = (await result.json()).id;
+      }
+      const receipt = firestore.collection(EXPENSE_DOCUMENTS).doc(receiptId!);
+      await firestore.runTransaction(async tx => {
+        await claim.validate(tx);
+        const [doc, config, link] = await Promise.all([tx.get(receipt), tx.get(configRef(actor.projectId)), tx.get(googleBudgetRef(actor.projectId))]);
+        validateLink(config.data(), link.data(), review);
+        const data = doc.data();
+        if (!data || data.deletedAt || data.projectId !== actor.projectId || identity(data) !== identity(fields) ||
+            data.amount !== fields.amount || data.currency !== fields.currency) throw new SourceChanged("receipt_changed");
+      });
+      if ((await googleFileState(client, fileId)).version !== review.version) throw new SourceChanged("sheet_changed");
+      // A lost batch response is inconclusive. Only the operation marker and the
+      // exact amounts and detail rows on a stable revision can prove success.
+      const acknowledged = await writeInvoiceSheet(client, review, op).then(() => true, () => false);
+      let confirmed = false;
+      let reason = "invoice_not_verified";
+      for (const wait of [0, 300, 900]) {
+        if (wait) await delay(wait);
+        try {
+          confirmed = verified(await read());
+          if (confirmed) break;
+          reason = "invoice_not_verified";
+        } catch (error) {
+          reason = error instanceof SourceChanged ? error.message : "read_failed";
+          if (error instanceof RunConflict) break;
+        }
+      }
+      if (!confirmed) {
+        console.warn("invoice_verification_failed", { acknowledged, reason });
+        throw new SourceChanged("invoice_not_verified");
+      }
+    }
+    if (!receiptId) throw new SourceChanged("receipt_missing");
+    const id = receiptId;
+    await firestore.runTransaction(async tx => {
+      await claim.validate(tx);
+      claim.record(tx, id);
+    });
+    return id;
+  } catch (error) {
+    if (receiptId || (await receiptOp.get()).exists) throw new ToolFailure("invoice_receipt_saved_sheet_unverified", true);
+    if (error instanceof SourceChanged || error instanceof RunConflict) throw new ToolFailure("invoice_changed", false);
+    if (error instanceof ToolFailure) throw error;
+    throw new ToolFailure("invoice_check_drive", true);
+  }
+}

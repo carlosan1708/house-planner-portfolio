@@ -2,6 +2,25 @@
 
 Cada proyecto tiene un solo archivo de Google Sheets dentro de una carpeta `House Planner · <proyecto>` en el Drive del propietario. Todas las categorías se consultan como vistas del mismo presupuesto en la aplicación. No se crean archivos por categoría o borrador.
 
+## Registrar una factura desde el asistente
+
+Un administrador con una hoja vinculada y un análisis ya aplicado puede adjuntar una factura en PDF, JPEG, PNG o WebP de hasta 8 MB. Con el mensaje vacío, **Revisar para Drive** pide al asistente identificar el proveedor, el número, la fecha y el importe de la factura y proponer su reparto entre partidas existentes. También se puede escribir el pedido con el adjunto.
+
+1. Revisá el reparto sugerido, los detalles de la factura, la pestaña, las celdas y cada importe anterior y nuevo. El asistente puede pedir un dato faltante o aclarar una partida ambigua. Responder en el chat no autoriza la escritura.
+2. Si la factura está pagada por completo y todavía no se sumó a la hoja, pulsá **Actualizar Drive y crear comprobante**. Esta única aprobación del administrador guarda el original en Gastos → Comprobantes y suma los importes a las celdas de **Gasto**. Si algo está mal, cancelá y enviá la factura con la aclaración.
+
+El registro de pagos y la publicación del presupuesto se revisan por separado.
+
+Las líneas de detalle se insertan como texto bajo su partida con el prefijo «↳ Factura ·», la referencia, la descripción y el importe. El importe numérico se suma una sola vez en la partida. El análisis posterior omite estas filas de texto. No se crean partidas nuevas. Si el nombre, el capítulo y la clasificación no identifican una única partida publicada en esa pestaña, se bloquea la operación.
+
+La operación admite hasta 100 líneas de factura repartidas entre 25 partidas de la misma moneda. Requiere los encabezados **Partida**, **Fuera de objetivo** y **Gasto (CRC)** o **Gasto (USD)** entre las columnas A y AZ. Solo admite celdas de gasto vacías o numéricas sin fórmula. Si se cambió la estructura, volvé a analizar y revisar el presupuesto antes de reintentar.
+
+El proyecto de Google debe tener habilitadas las API de Drive y Google Sheets y permiso de edición del archivo. El servidor verifica la revisión de Drive antes de escribir. Evitá editar esas celdas a la vez desde otra sesión. El lote de Sheets actualiza los valores de gasto, inserta el detalle de abajo hacia arriba y añade un identificador técnico de la operación. Se vuelven a leer los importes, el detalle y el identificador para comprobar el resultado.
+
+Si la IA falla, omite la lectura del archivo o propone una partida que no encontró, el chat no puede confirmar la operación. **Retomar acciones** conserva el adjunto. La confirmación final del guardado proviene de la verificación de Drive y del comprobante.
+
+Si el comprobante se guardó y Drive no se pudo verificar, usá **Reintentar acción** en la misma conversación. El reintento reutiliza el comprobante. Si la hoja cambió y no se puede comprobar la operación, cotejá el comprobante y las celdas antes de corregir la hoja. Cancelar una acción pendiente conserva los cambios ya guardados.
+
 ## Edición en Drive y análisis manual
 
 En un proyecto con una hoja vinculada, un administrador puede activar este modo con **Analizar con IA**. A partir de ese momento, el plan se edita en Google Sheets. House Planner muestra el último presupuesto aplicado con los pagos vigentes. El botón **Analizar con IA** lee la hoja y genera una propuesta. **Confirmar y aplicar presupuesto** es el paso que publica los cambios.

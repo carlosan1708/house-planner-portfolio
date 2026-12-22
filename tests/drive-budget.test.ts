@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
-import { driveBudgetReviewSnapshot, projectDriveBudgetWorkbook, proposeDriveBudgetMatches, readDriveBudgetSource, reconcileDriveBudget, validateDriveBudgetInterpretation, type DriveBudgetReview } from "@/lib/drive-budget";
+import { readStructuredDriveBudget, driveBudgetReviewSnapshot, projectDriveBudgetWorkbook, proposeDriveBudgetMatches, readDriveBudgetSource, reconcileDriveBudget, validateDriveBudgetInterpretation, type DriveBudgetReview } from "@/lib/drive-budget";
 import { readBudgetLines, writeWorkbook, loadWorkbook } from "@/lib/workbook";
 
 function sample() {
@@ -83,4 +83,22 @@ describe("Drive budget interpretation", () => {
     expect(() => reconcileDriveBudget(review, ["known-0", "known-0"])).toThrow("una sola fila");
     expect(() => reconcileDriveBudget(review, ["otro-proyecto", null])).toThrow("una sola fila");
   });
+});
+
+it("imports parents exactly once after invoice rows move later items and totals", async () => {
+  const book = new ExcelJS.Workbook();
+  const plan = book.addWorksheet("Presupuesto");
+  plan.getRow(5).values = ["", "Partida", "Fuera de objetivo", "Capítulo", "Objetivo (CRC)", "Cotización (CRC)", "Gasto (CRC)"];
+  plan.getRow(6).values = ["", "Item A", "No", "Obra", 50, 15, 12.12];
+  plan.getCell("B7").value = "↳ Factura · F-01 · 2 tubos × 5 · CRC 10.00";
+  plan.getCell("B8").value = "↳ Factura · F-01 · Tornillos · CRC 0.11";
+  plan.getRow(9).values = ["", "Item B", "Sí", "Obra", 20, 14, 10.11];
+  plan.getCell("B10").value = "↳ Factura · F-01 · Cables · CRC 10.11";
+  plan.getCell("B11").value = "Total dentro del objetivo";
+  plan.getCell("G11").value = { formula: 'SUMIFS(G6:G10,C6:C10,"No")', result: 12.12 };
+  const reloaded = await loadWorkbook(await writeWorkbook(book));
+  const { rows } = readDriveBudgetSource(reloaded);
+  const parents = readStructuredDriveBudget(rows, "CRC");
+  expect(parents?.map(({ name, sourceSpent }) => [name, sourceSpent])).toEqual([["Item A", 12.12], ["Item B", 10.11]]);
+  expect(reloaded.getWorksheet("Presupuesto")?.getCell("G11").formula).toBe('SUMIFS(G6:G10,C6:C10,"No")');
 });
