@@ -4,7 +4,9 @@ Cada proyecto tiene un solo archivo de Google Sheets dentro de una carpeta `Hous
 
 ## Registrar una factura desde el asistente
 
-Un administrador con una hoja vinculada y un análisis ya aplicado puede adjuntar una factura en PDF, JPEG, PNG o WebP de hasta 8 MB. Con el mensaje vacío, **Revisar para Drive** pide al asistente identificar el proveedor, el número, la fecha y el importe de la factura y proponer su reparto entre partidas existentes. También se puede escribir el pedido con el adjunto.
+Un administrador con una hoja vinculada y un análisis ya aplicado puede adjuntar una factura en PDF, JPEG, PNG o WebP de hasta 8 MB. Al elegir el archivo, el asistente pregunta qué querés hacer. Podés escribir o tocar **Guardala**. Te preguntará si querés actualizar el Excel de Drive y crear un comprobante. Hasta ese momento el archivo se queda en tu dispositivo.
+
+Respondé **Sí** o tocá **Sí, ver cambios** para enviar la factura y pedir una propuesta de reparto entre partidas existentes. **No, volver** conserva el adjunto para otra consulta. **Quitar** lo descarta. También podés pedir un resumen o escribir una instrucción específica. Ningún mensaje del chat aprueba el gasto.
 
 1. Revisá el reparto sugerido, los detalles de la factura, la pestaña, las celdas y cada importe anterior y nuevo. El asistente puede pedir un dato faltante o aclarar una partida ambigua. Responder en el chat no autoriza la escritura.
 2. Si la factura está pagada por completo y todavía no se sumó a la hoja, pulsá **Actualizar Drive y crear comprobante**. Esta única aprobación del administrador guarda el original en Gastos → Comprobantes y suma los importes a las celdas de **Gasto**. Si algo está mal, cancelá y enviá la factura con la aclaración.

@@ -28,6 +28,19 @@ type Props = {
 
 const tr = (language: Language, en: string, es: string) => language === "es" ? es : en;
 
+// Only short, unambiguous replies belong to the local attachment dialogue.
+// Keep questions and specific instructions intact for the assistant.
+function attachmentReply(text: string) {
+  const reply = text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
+    .replace(/[¡!¿?.,]/g, " ").trim().replace(/\s+/g, " ")
+    .replace(/^(por favor|porfa|please) /, "").replace(/ (por favor|porfa|please)$/, "");
+  if (/^guarda(?:r|me)?(?:la|lo| (?:esta |la )?factura)?$/.test(reply) ||
+      /^save(?: it| (?:the |this )?invoice)?$/.test(reply)) return "save";
+  if (/^(si|si dale|dale|de acuerdo|ambos|ambas|las dos|yes|yes do it|both|ok)$/.test(reply)) return "yes";
+  if (/^(no|no gracias|mejor no|volver|no thanks|back)$/.test(reply)) return "back";
+  if (/^(cancelar?|quitar?|cancel|remove)$/.test(reply)) return "cancel";
+}
+
 const stageLabels = {
   thinking: ["Starting your request…", "Iniciando la consulta…"],
   answering: ["Preparing an answer…", "Preparando la respuesta…"],
@@ -94,7 +107,9 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [run, setRun] = useState<AgentRunView | null>(null);
-  const [attachment, setAttachment] = useState<File | null>(null);
+  const [attachment, setAttachment] = useState<{ file: File; saveRequest?: string } | null>(null);
+  const canReviewInvoice = role === "admin" && canBudget && canExpenses;
+  const composer = useRef<HTMLTextAreaElement>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState<AssistantStage | null>(null);
@@ -167,7 +182,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
 
   useEffect(() => {
     messageList.current?.scrollTo({ top: messageList.current.scrollHeight, behavior: "smooth" });
-  }, [messages, busy]);
+  }, [messages, busy, attachment, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -215,10 +230,28 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
   };
 
   const send = async (textValue?: string) => {
-    const text = (textValue ?? draft).trim();
+    let text = (textValue ?? draft).trim();
     if (!text || busy) return;
     setDraft("");
     setError("");
+    if (attachment) {
+      const reply = attachmentReply(text);
+      if (reply === "cancel" || reply === "back" || reply === "save") {
+        if (reply === "cancel") setAttachment(null);
+        else if (reply === "back") setAttachment({ file: attachment.file });
+        else if (canReviewInvoice) setAttachment({ file: attachment.file, saveRequest: text });
+        else setError(tr(language, "Only a project administrator can update the spreadsheet and create a receipt together.", "Solo un administrador del proyecto puede actualizar el Excel y crear el comprobante en una misma operación."));
+        if (textValue === undefined) composer.current?.focus();
+        return;
+      }
+      if (reply === "yes") {
+        if (!attachment.saveRequest || !canReviewInvoice) {
+          setError(tr(language, "Choose what you want to do with this invoice.", "Elegí qué querés hacer con esta factura."));
+          return;
+        }
+        text = tr(language, "Review this invoice to update spending in the linked Drive sheet and create a receipt with the attached file. Do not record a payment.", "Revisá esta factura para actualizar Gasto en el Excel de Drive y crear un comprobante con el archivo adjunto. No registres un pago.");
+      }
+    }
     const sequence = messages.length;
     const userMessage: AssistantMessage = { id: `${localPrefix}-user-${sequence}`, role: "user", text, createdAt: "" };
     const assistantId = `${localPrefix}-assistant-${sequence + 1}`;
@@ -257,7 +290,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
       let headers: HeadersInit | undefined;
       if (attachment) {
         const form = new FormData();
-        form.set("attachment", attachment);
+        form.set("attachment", attachment.file);
         form.set("message", text);
         form.set("language", language);
         if (projectId) form.set("projectId", projectId);
@@ -322,7 +355,8 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
         setAttachment(null);
         return;
       }
-      setMessages((current) => current.filter((message) => message.id !== assistantId));
+      setMessages((current) => current.filter((message) => message.id !== assistantId && (!attachment || message.id !== userMessage.id)));
+      if (attachment && !textValue && !attachment.saveRequest) setDraft(draft);
       setError(cause instanceof Error && cause.message === "gemini_not_configured"
         ? tr(language, "The assistant has not been configured by the administrator.", "El administrador aún no ha configurado el asistente.")
         : tr(language, "The assistant could not complete that request. Try again.", "El asistente no pudo completar la solicitud. Inténtalo de nuevo."));
@@ -433,7 +467,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
           </div>)}
         </div>}
         <div className="assistant-messages" ref={messageList} aria-live="polite">
-          {messages.length === 0 && <div className="assistant-empty">
+          {messages.length === 0 && !attachment && <div className="assistant-empty">
             <span>✦</span>
             <h2>{tr(language, "What would you like to check?", "¿Qué quieres revisar?")}</h2>
             <p>{mode === "demo" ? tr(language, "Explore prepared answers from Casa Mirador’s fictional budget, dimensions, kitchen and notes. Choose an example to see the real assistant interface.", "Explora respuestas preparadas del presupuesto, medidas, cocina y notas ficticias de Casa Mirador. Elige un ejemplo para conocer la interfaz real del asistente.") : tr(language, "Ask about your project, record a payment, attach a receipt, or create a reminder.", "Preguntá sobre el proyecto, registrá un pago, adjuntá un comprobante o creá un recordatorio.")}</p>
@@ -468,14 +502,36 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
             {run?.imageProgress?.total ? ` ${run.imageProgress.current ?? 0}/${run.imageProgress.total}` : ""}
           </p>}
           {run && <AssistantRunCard run={run} language={language} busy={busy} onRespond={(action, input) => void respond(action, input)} />}
+          {attachment && !busy && <>
+            {attachment.saveRequest && canReviewInvoice && <article className="assistant-message user"><p>{attachment.saveRequest}</p></article>}
+            <article className="assistant-message assistant">
+              <span aria-hidden="true">✦</span>
+              <div className="assistant-file-question">
+                {attachment.saveRequest && canReviewInvoice ? <>
+                  <p>{tr(language, "Do you want me to update the Excel sheet in Drive and create a receipt for this invoice?", "¿Querés que actualice el Excel de Drive y cree un comprobante con esta factura?")}</p>
+                  <small>{tr(language, "You’ll review the changes before saving.", "Primero te voy a mostrar los cambios para que los revisés.")}</small>
+                  {!draft.trim() && <div>
+                    <button onClick={() => void send(tr(language, "Yes", "Sí"))}>{tr(language, "Yes, review changes", "Sí, ver cambios")}</button>
+                    <button onClick={() => void send("No")}>{tr(language, "No, go back", "No, volver")}</button>
+                  </div>}
+                </> : <>
+                  <p>{tr(language, "What would you like me to do with this invoice?", "¿Qué querés que haga con esta factura?")}</p>
+                  {!draft.trim() && <div>
+                    {canReviewInvoice && <button onClick={() => void send(tr(language, "Save it", "Guardala"))}>{tr(language, "Save it", "Guardala")}</button>}
+                    <button onClick={() => void send(tr(language, "Summarize this invoice without saving it.", "Resumí esta factura sin guardarla."))}>{tr(language, "Summarize it", "Resumila")}</button>
+                  </div>}
+                </>}
+              </div>
+            </article>
+          </>}
         </div>
         {error && <div className="assistant-error" role="alert">{error}</div>}
         <form className="assistant-composer" onSubmit={(event: FormEvent) => { event.preventDefault(); void send(); }}>
-          <textarea aria-label={tr(language, "Question for the project assistant", "Pregunta para el asistente del proyecto")} value={draft} disabled={busy} rows={2} maxLength={8000} onKeyDown={onComposerKeyDown} onChange={(event) => setDraft(event.target.value)} placeholder={tr(language, "Ask about the budget, documents, or notes…", "Pregunta sobre el presupuesto, documentos o notas…")} />
+          <textarea ref={composer} aria-label={tr(language, "Question for the project assistant", "Pregunta para el asistente del proyecto")} value={draft} disabled={busy} rows={2} maxLength={8000} onKeyDown={onComposerKeyDown} onChange={(event) => setDraft(event.target.value)} placeholder={attachment ? tr(language, "Type your reply…", "Escribí tu respuesta…") : tr(language, "Ask about the budget, documents, or notes…", "Pregunta sobre el presupuesto, documentos o notas…")} />
           <button disabled={busy || !draft.trim()} aria-label={tr(language, "Send message", "Enviar mensaje")}>↑</button>
           {mode === "real" && canExpenses && role !== "viewer" && <div className="assistant-attachment">
-            {attachment ? <><span>{attachment.name}</span>
-              {role === "admin" && canBudget && !draft.trim() && <button type="button" className="assistant-invoice-start" disabled={busy} onClick={() => void send(tr(language, "Review this invoice, update spending in the linked Drive sheet and create a receipt with the attached file. Do not record a payment.", "Revisá esta factura, actualizá Gasto en la hoja de Drive vinculada y creá un comprobante con el archivo adjunto. No registres un pago."))}>{tr(language, "Review for Drive", "Revisar para Drive")}</button>}<button type="button" disabled={busy} onClick={() => setAttachment(null)}>{tr(language, "Remove", "Quitar")}</button></>
+            {attachment ? <><span>{attachment.file.name}</span>
+              <button type="button" disabled={busy} onClick={() => { setAttachment(null); setError(""); composer.current?.focus(); }}>{tr(language, "Remove", "Quitar")}</button></>
               : <><button className="assistant-attach-button" type="button" disabled={busy || run?.active} onClick={() => uploadInput.current?.click()}>
                 <span aria-hidden="true">+</span> {tr(language, "Attach invoice or receipt", "Adjuntar factura o comprobante")}
               </button><input ref={uploadInput} hidden type="file" accept={AGENT_FILE_TYPES.join(",")} disabled={busy || run?.active} onChange={(event) => {
@@ -486,7 +542,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
                   return;
                 }
                 setError("");
-                setAttachment(file);
+                setAttachment({ file });
               }} /></>}
           </div>}
           <small>{mode === "demo" ? tr(language, "Scripted demo · no live AI, web search or budget changes. Values are fictional.", "Demo preparada · sin IA en vivo, búsqueda web ni cambios de presupuesto. Datos ficticios.") : !canBudget && !canDocuments && !canNotes ? tr(language, "Your current access does not include budget, documents, or notes.", "Tu acceso actual no incluye presupuesto, documentos ni notas.") : tr(language, "Check sources and review changes.", "Verificá las fuentes y revisá los cambios.")}</small>
