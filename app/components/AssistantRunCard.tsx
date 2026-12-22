@@ -121,6 +121,10 @@ function PendingAction({ pending, run, language, busy, onRespond, lastAnswer }: 
           <small>{t("Invoice", "Factura")} #{reference} · {date}</small>
           <strong>{vendor}</strong><b>{format.format(Number(amount))}</b>
         </header>
+        {action.invoice.replaces && pending.kind === "review" && <p role="status">
+          <strong>{t("New review", "Nueva revisión")}</strong>{" · "}
+          {t("The previous receipt was deleted. No changes yet.", "El comprobante anterior se eliminó. Todavía no guardé cambios.")}
+        </p>}
         {action.invoice.changes.map(part => <section key={part.budgetLineId}>
           <small>{t("Budget item", "Partida")}</small>
           <strong>{part.label}</strong>

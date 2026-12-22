@@ -6,11 +6,11 @@ import { firestore } from "./firebase-admin";
 import { googleBudgetRef } from "./google-budget";
 import { connectedGoogle, googleFileState, serviceGoogle } from "./google-sheets";
 import { driveBudgetView } from "./drive-budget-store";
-import { CONFIG, EXPENSE_DOCUMENTS, projectConfigDoc, type MemberRecord } from "./project";
+import { AGENT_CONVERSATIONS, CONFIG, EXPENSE_DOCUMENTS, projectConfigDoc, type MemberRecord } from "./project";
 import { projectCurrency } from "./currency";
-import { businessWrite, operationRef, RunConflict, SourceChanged, ToolFailure, type Run } from "./assistant-run-store";
+import { agentId, businessWrite, operationRef, readRun, RunConflict, SourceChanged, ToolFailure, type Run } from "./assistant-run-store";
 import type { AgentFields, InvoiceReview } from "./assistant-run-types";
-import { invoiceAllocations, invoiceMarker, readInvoiceSheet, writeInvoiceSheet } from "./assistant-invoice-sheet";
+import { invoiceAllocations, invoiceMarker, readInvoiceSheet, writeInvoiceSheet, type PriorSpending } from "./assistant-invoice-sheet";
 
 type Conversation = FirebaseFirestore.DocumentReference;
 type Upload = { bytes: Buffer; name: string; contentType: string };
@@ -34,16 +34,19 @@ export function invoiceLabel(fields: FirebaseFirestore.DocumentData, language: R
 }
 
 export class InvoiceMatch extends RunConflict {
-  constructor(readonly kind: "file" | "reference" | "deleted" | "unconfirmed", readonly label: string, readonly receiptId?: string) {
+  constructor(readonly kind: "file" | "reference" | "deleted" | "applied" | "unconfirmed", readonly label: string, readonly receiptId?: string) {
     super("invoice_already_recorded_check_receipts_and_sheet");
   }
 
   feedback(language: Run["language"], receiptAvailable: boolean) {
     const spanish = language === "es";
     const label = this.label ? "\n\n" + this.label : "";
+    if (this.kind === "applied") return (spanish
+      ? "El comprobante anterior fue eliminado, pero encontré un registro del gasto en Drive. Revisá la hoja antes de volver a cargarlo. No guardé cambios."
+      : "The receipt was deleted, but I found a record of the expense in Drive. Check the sheet before entering it again. Nothing was saved.") + label;
     if (this.kind === "deleted") return (spanish
-      ? "El comprobante anterior de este archivo fue eliminado. Para evitar duplicar el gasto, esta revisión no creó otro comprobante ni modificó Drive."
-      : "The previous receipt for this file was deleted. To avoid counting the expense twice, this review did not create a receipt or update Drive.") + label;
+      ? "El comprobante anterior fue eliminado. No pude descartar que el gasto ya esté incluido. Revisá la partida en Drive. No guardé cambios."
+      : "The previous receipt was deleted. I couldn't rule out an existing expense. Check spending in Drive. Nothing was saved.") + label;
     if (!receiptAvailable || this.kind === "unconfirmed") {
       return (spanish
         ? "Hay una posible coincidencia. No pude confirmar que exista un comprobante activo. Esta revisión no guardó nada."
@@ -115,6 +118,35 @@ function claims(projectId: string, fields: AgentFields, fingerprint: string) {
   return [refs.doc("file-" + fingerprint), refs.doc("invoice-" + identity(fields))];
 }
 
+function spendingBefore(review: InvoiceReview): PriorSpending {
+  return { fileId: review.fileId, changes: review.changes.map(({ budgetLineId, sheetId, before, label }) =>
+    ({ budgetLineId, sheetId, before, label })) };
+}
+
+// Older claims have no sheet snapshot. Only an unfinished operation in this
+// administrator's own project history can establish the original baseline.
+async function legacySpending(actor: MemberRecord, prior: NonNullable<InvoiceReview["replaces"]>, fingerprint: string, createdAt?: FirebaseFirestore.Timestamp) {
+  const history = await firestore.collection(AGENT_CONVERSATIONS).where("projectId", "==", actor.projectId)
+    .where("createdByUid", "==", actor.uid).get();
+  const created = createdAt?.toMillis?.() ?? Infinity;
+  const recent = history.docs.filter(doc => !doc.data().deletedAt && (doc.data().createdAt?.toMillis?.() || 0) <= created)
+    .sort((a, b) => (b.data().updatedAt?.toMillis?.() || 0) - (a.data().updatedAt?.toMillis?.() || 0)).slice(0, 30);
+  const runs = await Promise.all(recent.map(doc => readRun(doc.ref)));
+  const index = runs.findIndex(run => run?.operationId === prior.operationId);
+  const run = runs[index];
+  if (run?.status !== "retry" || run.action?.tool !== "saveDriveInvoice" || run.action.invoice?.fingerprint !== fingerprint) return;
+  const thread = recent[index].ref;
+  const [receipt, completed] = await Promise.all([
+    operationRef(thread, prior.operationId + "-receipt").get(), operationRef(thread, prior.operationId).get(),
+  ]);
+  if (!completed.exists && receipt.data()?.id === prior.id) return spendingBefore(run.action.invoice);
+}
+
+function sameDeletedInvoice(doc: FirebaseFirestore.DocumentData | undefined, projectId: string, fields: AgentFields) {
+  return doc?.projectId === projectId && doc.deletedAt && identity(doc) === identity(fields)
+    && doc.amount === fields.amount && doc.currency === fields.currency && doc.documentDate === fields.documentDate;
+}
+
 export async function prepareInvoice(actor: MemberRecord, conversation: Conversation, fields: AgentFields, raw: unknown, readUpload: ReadUpload, language: Run["language"]) {
   if (!invoiceAdmin(actor)) throw new RunConflict("budget_admin_access_required");
   const parts = invoiceAllocations(raw, fields.amount, String(fields.reference), String(fields.currency), language);
@@ -128,12 +160,23 @@ export async function prepareInvoice(actor: MemberRecord, conversation: Conversa
   const active = existing.docs.filter(doc => !doc.data().deletedAt && doc.data().status !== "void");
   const byNumber = active.filter(doc => identity(doc.data()) === identity(fields));
   const fileClaim = reserved[0];
+  let replaces: InvoiceReview["replaces"];
+  let previous: PriorSpending | undefined;
   if (fileClaim.exists && !byNumber.length) {
-    const deleted = existing.docs.find(doc => doc.id === fileClaim.data()?.id && doc.data().deletedAt);
-    if (deleted && reserved.every(s => !s.exists || s.data()?.id === deleted.id))
-      throw new InvoiceMatch("deleted", invoiceLabel(fields, language));
+    const claim = fileClaim.data()!;
+    const deleted = existing.docs.find(doc => doc.id === claim.id && doc.data().deletedAt);
+    if (deleted) {
+      const label = invoiceLabel(fields, language);
+      if (claim.applied) throw new InvoiceMatch("applied", label);
+      if (!agentId(claim.operationId) || !sameDeletedInvoice(deleted.data(), actor.projectId, fields) ||
+          !reserved.every(s => s.data()?.id === deleted.id && s.data()?.operationId === claim.operationId))
+        throw new InvoiceMatch("deleted", label);
+      replaces = { id: deleted.id, operationId: claim.operationId };
+      previous = claim.spendingBefore ?? await legacySpending(actor, replaces, fingerprint, claim.createdAt);
+      if (!previous?.changes?.length) throw new InvoiceMatch("deleted", label);
+    }
   }
-  if (reserved.some(s => s.exists) || byNumber.length) {
+  if (!replaces && (reserved.some(s => s.exists) || byNumber.length)) {
     const match = fileClaim.exists ? active.find(doc => doc.id === fileClaim.data()?.id)
       : byNumber.length === 1 ? byNumber[0] : undefined;
     if (!match || reserved.some(s => s.exists && s.data()?.id !== match.id))
@@ -141,9 +184,15 @@ export async function prepareInvoice(actor: MemberRecord, conversation: Conversa
     throw new InvoiceMatch(fileClaim.exists ? "file" : "reference", invoiceLabel(match.data(), language), match.id);
   }
   const { client, fileId, analysisId, items } = await sheetContext(actor, fields);
-  const { version, changes, canEdit } = await readInvoiceSheet(client, fileId, items, parts, String(fields.currency)).catch(sheetReadFailure);
+  if (previous && previous.fileId !== fileId) throw new InvoiceMatch("deleted", invoiceLabel(fields, language));
+  const check = previous && replaces ? { ...previous, operationId: replaces.operationId, reference: String(fields.reference) } : undefined;
+  const { version, changes, canEdit } = await readInvoiceSheet(client, fileId, items, parts, String(fields.currency), check).catch(error => {
+    if (check && error instanceof SourceChanged && error.message.startsWith("invoice_prior_"))
+      throw new InvoiceMatch(error.message === "invoice_prior_expense" ? "applied" : "deleted", invoiceLabel(fields, language));
+    return sheetReadFailure(error);
+  });
   if (!canEdit) throw new ToolFailure("invoice_edit_required", false);
-  return { name: upload.name, invoice: { fileId, analysisId, version, changes, fingerprint } };
+  return { name: upload.name, invoice: { fileId, analysisId, version, changes, fingerprint, ...(replaces ? { replaces } : {}) } };
 }
 
 function receiptForm(fields: AgentFields, review: InvoiceReview, upload: Upload) {
@@ -192,11 +241,24 @@ export async function applyInvoice(actor: MemberRecord, conversation: Conversati
               tx.get(configRef(actor.projectId)), tx.get(googleBudgetRef(actor.projectId)), ...refs.map(ref => tx.get(ref)),
             ]);
             validateLink(config.data(), link.data(), review);
-            if (prior.some(s => s.exists)) throw new ToolFailure("invoice_duplicate", false);
+            const old = review.replaces;
+            if (old) {
+              const docs = await tx.get(firestore.collection(EXPENSE_DOCUMENTS).where("projectId", "==", actor.projectId));
+              const deleted = docs.docs.find(d => d.id === old.id);
+              if (!sameDeletedInvoice(deleted?.data(), actor.projectId, fields) ||
+                  prior.some(s => s.data()?.id !== old.id || s.data()?.operationId !== old.operationId || s.data()?.applied) ||
+                  docs.docs.some(d => !d.data().deletedAt && d.data().status !== "void" && identity(d.data()) === identity(fields)))
+                throw new ToolFailure("invoice_duplicate", false);
+            } else if (prior.some(s => s.exists)) throw new ToolFailure("invoice_duplicate", false);
           },
           record: (tx, id) => {
             receiptClaim.record(tx, id);
-            for (const ref of refs) tx.create(ref, { id, operationId: op, createdAt: FieldValue.serverTimestamp() });
+            for (const ref of refs) {
+              const data = { id, operationId: op, createdAt: FieldValue.serverTimestamp(),
+                ...(ref === refs[0] ? { spendingBefore: spendingBefore(review) } : {}) };
+              if (review.replaces) tx.set(ref, { ...data, replaces: review.replaces });
+              else tx.create(ref, data);
+            }
           },
         });
         if (!result.ok) throw new ToolFailure("invoice_receipt_failed", true);
@@ -239,6 +301,10 @@ export async function applyInvoice(actor: MemberRecord, conversation: Conversati
     const id = receiptId;
     await firestore.runTransaction(async tx => {
       await claim.validate(tx);
+      const file = claims(actor.projectId, fields, review.fingerprint)[0];
+      const reserved = (await tx.get(file)).data();
+      if (reserved?.operationId !== op || reserved.id !== id) throw new SourceChanged("receipt_changed");
+      tx.update(file, { applied: true });
       claim.record(tx, id);
     });
     return id;

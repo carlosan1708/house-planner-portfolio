@@ -532,7 +532,7 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }, te
   const action = {
     tool: "saveDriveInvoice", fields: { vendor: "Ferretería de prueba", reference: "F-1821", documentDate: "2026-02-01", amount: 37404, currency: "CRC" },
     labels: { uploadId: "factura-sintetica-con-nombre-muy-largo.pdf" },
-    invoice: { changes: [{ budgetLineId: "a", label: "Obra gris · Formaleta, madera y consumibles", tab: "Presupuesto", address: "G12", amount: 37404, before: 25000, after: 62404, details: ["↳ Factura · F-1821 · Varios · Clavos de acero · CRC 37404.00"] }] },
+    invoice: { replaces: { id: "deleted", operationId: "old" }, changes: [{ budgetLineId: "a", label: "Obra gris · Formaleta, madera y consumibles", tab: "Presupuesto", address: "G12", amount: 37404, before: 25000, after: 62404, details: ["↳ Factura · F-1821 · Varios · Clavos de acero · CRC 37404.00"] }] },
   };
   const question = "Revisá los datos antes de guardar.";
   const run = { id: "invoice", active: true, invoiceAttachment: true, revision: 1, receiptConfirmation: "receipt:1", completed: [], pending: { kind: "review", question, action } };
@@ -578,6 +578,7 @@ test("reviews an invoice for Drive before saving on mobile", async ({ page }, te
   await page.getByRole("textbox").press("Enter");
   await expect(page.getByText("Ferretería de prueba", { exact: true })).toBeVisible();
   await expect(page.getByText("Varios · Clavos de acero")).toBeVisible();
+  await expect(page.getByText(/El comprobante anterior se eliminó/)).toBeVisible();
   await expect(page.getByText(question)).toHaveCount(0);
   await expect(page.locator(".assistant-sources")).toHaveCount(0);
   await expect(page.getByText(/Presupuesto!G12/)).toBeHidden();

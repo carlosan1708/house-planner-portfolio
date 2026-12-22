@@ -8,6 +8,7 @@ export type InvoiceChange = {
 };
 export type InvoiceReview = {
   fileId: string; version: string; analysisId: string; fingerprint: string; changes: InvoiceChange[];
+  replaces?: { id: string; operationId: string };
 };
 export type AgentAction = { invoice?: InvoiceReview; tool: ActionTool; fields: AgentFields; labels: Record<string, string> };
 export type RunFields = { answer?: string; confirmedPaid?: boolean; receiptConfirmation?: string; fields?: AgentFields };

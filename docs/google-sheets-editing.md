@@ -34,6 +34,12 @@ La aplicación comprueba el permiso de edición de la hoja al preparar la propue
 
 Si el comprobante se guardó y Drive quedó sin confirmar, revisá el estado y marcá la casilla para autorizar un nuevo intento. **Verificar y completar en Drive** reutiliza el comprobante y comprueba la operación. Puede escribir el gasto cuando la versión de la hoja sigue siendo la aprobada. Cada autorización corresponde a una sola versión de la propuesta. Si la hoja cambió, cotejá el comprobante y las celdas antes de corregir la hoja. Cancelar los pasos pendientes conserva los cambios ya guardados. Si eliminaste el comprobante, se bloquea el reintento y se conserva la protección contra duplicados.
 
+### Volver a presentar una factura eliminada
+
+Si eliminaste el comprobante después de un intento fallido, adjuntá el mismo archivo en una conversación nueva. El asistente compara la factura con el registro eliminado y verifica la hoja original, el gasto anterior de las partidas, las líneas de detalle y la marca de la operación en Drive. Si los importes siguen iguales y no encuentra el gasto, muestra **Nueva revisión**. Solo la aprobación del administrador en esa tarjeta permite crear otro comprobante y actualizar Drive. La aprobación anterior no se reutiliza.
+
+Si la operación ya se aplicó o faltan datos para descartarla, revisá el gasto en la hoja. El asistente mantiene el bloqueo. Para facturas antiguas puede necesitar la conversación original del administrador con la operación pendiente.
+
 ## Edición en Drive y análisis manual
 
 En un proyecto con una hoja vinculada, un administrador puede activar este modo con **Analizar con IA**. A partir de ese momento, el plan se edita en Google Sheets. House Planner muestra el último presupuesto aplicado con los pagos vigentes. El botón **Analizar con IA** lee la hoja y genera una propuesta. **Confirmar y aplicar presupuesto** es el paso que publica los cambios.
