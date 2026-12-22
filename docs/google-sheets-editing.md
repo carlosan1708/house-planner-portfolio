@@ -2,6 +2,50 @@
 
 Cada proyecto tiene un solo archivo de Google Sheets dentro de una carpeta `House Planner · <proyecto>` en el Drive del propietario. Todas las categorías se consultan como vistas del mismo presupuesto en la aplicación. No se crean archivos por categoría o borrador.
 
+## Registrar una factura desde el asistente
+
+Un administrador con una hoja vinculada y un análisis ya aplicado puede adjuntar una factura en PDF, JPEG, PNG o WebP de hasta 8 MB. Al elegir el archivo, el asistente pregunta qué querés hacer. Podés escribir o tocar **Guardala**. Te preguntará si querés actualizar el Excel de Drive y crear un comprobante. Hasta ese momento el archivo se queda en tu dispositivo.
+
+Respondé **Sí** o tocá **Sí, ver cambios** para enviar la factura y pedir una propuesta de reparto entre partidas existentes. **No, volver** conserva el adjunto para otra consulta. **Quitar** lo descarta. También podés pedir un resumen o escribir una instrucción específica. Ningún mensaje del chat aprueba el gasto.
+
+Podés pedir «Registrá esta factura» o «Agregá una línea de materiales varios para los clavos» sin nombrar Drive. El asistente busca partidas por el producto y su uso. Que el proveedor coincida con el de otra compra no basta para elegirla. Un producto nuevo puede ir bajo una partida general adecuada, como consumibles. Si falta un dato o hay varias partidas igualmente válidas, el asistente puede pedir una aclaración.
+
+1. Revisá el número de factura, la fecha, el proveedor, el total, la partida, las líneas nuevas y el cambio en Gasto. Si la partida está clara y el detalle es incierto, la línea se llama **Varios** y conserva los datos legibles del producto. Si hay varias partidas posibles, el asistente puede pedir una aclaración. En **Ver detalles** encontrás el archivo y las celdas. Las partidas descartadas durante la búsqueda quedan fuera de la tarjeta. Responder en el chat no autoriza la escritura.
+2. Si el producto o la propuesta son incorrectos, escribí la corrección en el chat mientras esté pendiente la revisión. Por ejemplo, «Son clavos. Creá una línea de materiales varios». El asistente vuelve a preparar la vista previa con el mismo adjunto e invalida la aprobación anterior.
+3. Si la factura está pagada por completo y todavía no se sumó a la hoja, marcá la casilla de confirmación. Marcarla solo habilita el botón. Para autorizar las dos acciones, pulsá **Crear comprobante y actualizar Drive**. La aplicación registra la aprobación del administrador en el historial con la factura, la fecha y la hora. Luego intenta guardar el original en Gastos → Comprobantes y sumar los importes a las celdas de **Gasto**. Verificá el resultado de ambos pasos.
+
+El chat conserva el nombre del adjunto. Cuando encuentra un comprobante anterior, distingue si coincide el archivo o el proveedor y el número. **Ver comprobante existente** abre el registro para consultarlo. Una coincidencia por sí sola no demuestra que Drive se haya actualizado. Las conversaciones anteriores a este registro de aprobaciones conservan sus mensajes originales sin atribuirles aprobaciones retroactivas.
+
+El registro de pagos y la publicación del presupuesto se revisan por separado.
+
+Las líneas de detalle se insertan como texto bajo su partida con el prefijo «↳ Factura ·», la referencia, la descripción y el importe. El importe numérico se suma una sola vez en la partida. El análisis posterior omite estas filas de texto. No se crean partidas nuevas. Si el nombre, el capítulo y la clasificación no identifican una única partida publicada en esa pestaña, se bloquea la operación.
+
+La operación admite hasta 100 líneas de factura repartidas entre 25 partidas de la misma moneda. Requiere los encabezados **Partida**, **Fuera de objetivo** y **Gasto (CRC)** o **Gasto (USD)** entre las columnas A y AZ. Solo admite celdas de gasto vacías o numéricas sin fórmula. Si se cambió la estructura, volvé a analizar y revisar el presupuesto antes de reintentar.
+
+El proyecto de Google debe tener habilitadas las API de Drive y Google Sheets y permiso de edición del archivo. El servidor verifica la revisión de Drive antes de escribir. Evitá editar esas celdas a la vez desde otra sesión. El lote de Sheets actualiza los valores de gasto, inserta el detalle de abajo hacia arriba y añade un identificador técnico de la operación. Se vuelven a leer los importes, el detalle y el identificador para comprobar el resultado.
+
+Si la vista previa se detiene porque la API de Google Sheets está desactivada, el administrador de la aplicación debe comprobar `sheets.googleapis.com` en el proyecto de Google Cloud que usa la cuenta de Sheets de ese entorno. La lectura del archivo con `drive.googleapis.com` por sí sola no comprueba el acceso a las celdas. No hace falta volver a importar el presupuesto por ese aviso.
+
+Una vez restablecido el acceso, tocá **Retomar acciones** en la conversación pendiente. Se vuelve a preparar la vista previa con el mismo adjunto mientras siga disponible. La escritura sigue requiriendo la aprobación del administrador del proyecto.
+
+Si la IA falla, omite la lectura del archivo o propone una partida que no encontró, el chat no puede confirmar la operación. **Retomar acciones** conserva el adjunto. La confirmación final del guardado proviene de la verificación de Drive y del comprobante.
+
+La aplicación comprueba el permiso de edición de la hoja al preparar la propuesta y antes de crear el comprobante. Si falta, retomá la revisión cuando la cuenta de la aplicación tenga acceso de edición.
+
+Si el comprobante se guardó y Drive quedó sin confirmar, revisá el estado y marcá la casilla para autorizar un nuevo intento. **Verificar y completar en Drive** reutiliza el comprobante y comprueba la operación. Puede escribir el gasto cuando la versión de la hoja sigue siendo la aprobada. Cada autorización corresponde a una sola versión de la propuesta. Si la hoja cambió, cotejá el comprobante y las celdas antes de corregir la hoja. Cancelar los pasos pendientes conserva los cambios ya guardados. Si eliminaste el comprobante, se bloquea el reintento y se conserva la protección contra duplicados.
+
+### Agrupar líneas sin cambiar la partida
+
+Con la propuesta abierta, podés escribir «Consolidá todas las líneas en una sola llamada Gastos Varios». Si hay una sola partida, el asistente conserva la factura, la partida y el importe final con impuestos y descuentos incluidos. Sustituye el desglose por una sola línea en la propuesta, sin volver a leer la factura con IA. Si hay varias partidas, indicá cuál usar. La nueva propuesta requiere una nueva confirmación del administrador.
+
+Si una corrección tarda, podés seguir escribiendo o elegir **Dejar de esperar**. El chat consulta el estado de la propuesta sin reenviar la solicitud. Esta opción no cancela una solicitud que ya llegó al servidor. Si el asistente repite acciones o agota los límites de la revisión, se detiene hasta que decidas cómo seguir.
+
+### Volver a presentar una factura eliminada
+
+Si eliminaste el comprobante después de un intento fallido, adjuntá el mismo archivo en una conversación nueva. El asistente compara la factura con el registro eliminado y verifica la hoja original, el gasto anterior de las partidas, las líneas de detalle y la marca de la operación en Drive. Si los importes siguen iguales y no encuentra el gasto, muestra **Nueva revisión**. Solo la aprobación del administrador en esa tarjeta permite crear otro comprobante y actualizar Drive. La aprobación anterior no se reutiliza.
+
+Si la operación ya se aplicó o faltan datos para descartarla, revisá el gasto en la hoja. El asistente mantiene el bloqueo. Para facturas antiguas puede necesitar la conversación original del administrador con la operación pendiente.
+
 ## Edición en Drive y análisis manual
 
 En un proyecto con una hoja vinculada, un administrador puede activar este modo con **Analizar con IA**. A partir de ese momento, el plan se edita en Google Sheets. House Planner muestra el último presupuesto aplicado con los pagos vigentes. El botón **Analizar con IA** lee la hoja y genera una propuesta. **Confirmar y aplicar presupuesto** es el paso que publica los cambios.

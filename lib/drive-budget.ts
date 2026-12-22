@@ -40,6 +40,8 @@ export function readDriveBudgetSource(workbook: ExcelJS.Workbook) {
         const scalar = typeof value === "number" || typeof value === "boolean" ? value : clean(cell.text, 1000);
         if (scalar !== "") cells.push({ address: cell.address, value: scalar });
       });
+      // A detail row's amount is already included in its parent's Gasto.
+      if (cells.length === 1 && String(cells[0].value).startsWith("↳ Factura · ")) return;
       if (cells.length) rows.push({ key: `${sheet.id}:${row.number}`, tab: sheet.name, cells });
       if (rows.length > 3500) throw new Error("La hoja supera las 3500 filas con datos que se pueden analizar por solicitud.");
     });

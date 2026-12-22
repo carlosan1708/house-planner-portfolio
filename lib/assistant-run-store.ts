@@ -4,6 +4,7 @@ import { firestore } from "./firebase-admin";
 import { AGENT_CONVERSATIONS, type MemberRecord } from "./project";
 import type { AssistantCitation } from "./assistant";
 import type { AgentAction, AgentOutcome, AgentPending, AgentRunView, ImageProgress } from "./assistant-run-types";
+import { formatAssistantActionFeedback, needsReceiptConfirmation } from "./assistant-run-types";
 import type { AgentWrite } from "./agent-write";
 import type { PlanRef } from "./assistant-plan-sources";
 import type { SheetEvidence } from "./assistant-image-model";
@@ -24,6 +25,8 @@ export type Run = {
   answer: string | null;
   leaseUntil: number;
   lastTool: string | null;
+  invoiceReview?: boolean;
+  invoiceFollowup?: boolean;
   image?: { plan: PlanRef | null; choices: Record<string, string>; pageCount: number; evidence: SheetEvidence[]; progress?: ImageProgress } | null;
 };
 export type TargetVersion = { collection: string; id: string; version: string };
@@ -34,6 +37,10 @@ const lease = () => Date.now() + 300_000;
 export const recordVersion = (snapshot: FirebaseFirestore.DocumentSnapshot) =>
   snapshot.updateTime ? `${snapshot.updateTime.seconds}:${snapshot.updateTime.nanoseconds}` : "";
 
+export class ToolFailure extends Error {
+  constructor(readonly code: string, readonly retryable: boolean) { super(code); }
+}
+
 export class RunConflict extends Error {}
 export class SourceChanged extends Error {}
 
@@ -41,17 +48,44 @@ export function ownsConversation(data: FirebaseFirestore.DocumentData | undefine
   return !!data && !data.deletedAt && data.projectId === actor.projectId && data.createdByUid === actor.uid;
 }
 
+export function canReviseInvoice(run: Run) {
+  return !run.image && run.uploads.length === 1 && !run.completed.length && (
+    (run.status === "input" && run.pending?.kind === "input") ||
+    (run.status === "review" && run.action?.tool === "saveDriveInvoice") ||
+    (run.status === "complete" && run.invoiceFollowup === true)
+  );
+}
+
+export function receiptConfirmation(run: Run) {
+  return run.operationId && needsReceiptConfirmation(run.action) ? run.operationId + ":" + run.revision : undefined;
+}
+
 export function runView(run: Run | null): AgentRunView | null {
   if (!run) return null;
   let pending = run.pending;
-  if (run.leaseUntil < Date.now()) {
+  if (run.leaseUntil < Date.now() && pending?.kind !== "unavailable") {
     if (run.status === "planning") pending = { kind: "continue", question: "" };
     if (run.status === "executing") pending = { kind: "retry", question: run.image
       ? run.language === "es" ? "La generación se interrumpió. Podés reintentar con el mismo plano." : "Generation was interrupted. You can retry with the same plan."
       : "" };
   }
+  if (pending?.kind === "retry" && run.action && needsReceiptConfirmation(run.action)) {
+    pending = { ...pending, receiptAction: run.action };
+  }
+  // Existing runs store the localized failure text. Only show a saved receipt when confirmed.
+  if (pending?.kind === "retry" && run.action?.tool === "saveDriveInvoice" && run.action.invoice &&
+      (pending.driveIssue || pending.question === formatAssistantActionFeedback("invoice_receipt_saved_sheet_unverified", run.language))) {
+    const { vendor, reference, documentDate, amount, currency } = run.action.fields;
+    pending = { ...pending, savedInvoice: { vendor: String(vendor), amount: Number(amount), currency: String(currency),
+      reference: String(reference), documentDate: String(documentDate),
+      parents: run.action.invoice.changes.map(change => change.label) } };
+  }
   return { id: run.id, revision: run.revision, pending, completed: run.completed.map(({ key, ...outcome }) => { void key; return outcome; }),
     active: run.status !== "complete",
+    ...((pending?.kind === "review" || pending?.kind === "retry") && needsReceiptConfirmation(run.action)
+      ? { receiptConfirmation: receiptConfirmation(run) } : {}),
+    ...(canReviseInvoice(run) ? { invoiceAttachment: true } : {}),
+    ...(run.invoiceReview && run.status === "planning" && !pending ? { invoicePlanning: true } : {}),
     ...(run.image ? { imageWorkflow: true, ...(run.status === "executing" && !pending ? { imageProgress: run.image.progress ?? { stage: "reading" } } : {}) } : {}) };
 }
 
@@ -79,12 +113,12 @@ export function checkRun(current: Run | null, expected: { id: string; revision: 
   return current;
 }
 
-export async function startRun(conversation: FirebaseFirestore.DocumentReference, actor: MemberRecord, goal: string, language: Run["language"], uploads: string[]) {
+export async function startRun(conversation: FirebaseFirestore.DocumentReference, actor: MemberRecord, goal: string, language: Run["language"], uploads: string[], invoiceReview = false) {
   return changeRun(conversation, actor, (current) => {
     if (current && current.status !== "complete") throw new RunConflict("run_pending");
     return {
       id: randomUUID(), revision: 0, goal, language, status: "planning", pending: null, completed: [], action: null,
-      operationId: null, sources: [], uploads, targets: [], answer: null, leaseUntil: lease(), lastTool: null,
+      operationId: null, sources: [], uploads, targets: [], answer: null, leaseUntil: lease(), lastTool: null, invoiceReview,
     };
   });
 }

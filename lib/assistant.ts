@@ -37,6 +37,7 @@ export type AssistantProposal = {
   draftId?: string;
 };
 export type AssistantMessage = {
+  invoiceApproval?: boolean;
   replyTo?: string;
   id: string;
   role: "user" | "assistant";
@@ -72,6 +73,19 @@ function tokens(value: unknown) {
   return [...new Set(normalizeAssistantText(value).split(/\s+/).filter((token) => token.length > 1))];
 }
 
+// A request for an invoice detail is distinct from creating a budget item,
+// recording a payment or simply querying a document.
+export function requestsInvoiceReview(message: string) {
+  const text = normalizeAssistantText(message)
+    .replace(/\b(no registres (?:otro |un )?pago|do not record a payment)\b/g, "");
+  if (/\b(?:no|sin|never|without|do not|don t) (?:actualiz\w*|registr\w*|guard\w*|agreg\w*|crea\w*|tocar|modificar|updat\w*|sav\w*|change|create|add|record)\b/.test(text)) return false;
+  if (!/\b(?:(?:actualiza|registra|ingresa|anota|carga|suma|anadi|anade|guarda|agrega|crea)(?:r|me)?(?:la|lo|las|los)?|update|add|save|create|record)\b/.test(text)) return false;
+  if (/\b(?:registra\w*|anota\w*|crea\w*|agrega\w*|record|add|create) (?:solo |just )?(?:el |un |a |the )?(?:pago|compra|compromiso|recordatorio|reminder|purchase|payment)\b/.test(text)) return false;
+  if (/\b(drive|excel|sheets?|hoja|lineas?|renglones?|renglon|detail rows?|line items?|new line)\b/.test(text)) return true;
+  if (/\b(compromiso|recordatorio|reminder|purchase)\b/.test(text)) return false;
+  return /\b(factura|comprobante|invoice|receipt|registrala|ingresala|guardala|anotala|cargala)\b/.test(text);
+}
+
 export function detectAssistantLanguage(message: string, fallback: AssistantLanguage = "en"): AssistantLanguage {
   const normalized = ` ${normalizeAssistantText(message)} `;
   const spanish = [" el ", " la ", " los ", " las ", " presupuesto ", " documento ", " cambia ", " cambiar ", " cuanto ", " cual ", " donde ", " necesito ", " buscar ", " contrato ", " cotizacion "].filter((word) => normalized.includes(word)).length;
@@ -83,7 +97,7 @@ export function detectAssistantLanguage(message: string, fallback: AssistantLang
 export function searchBudgetLines(
   lines: BudgetLine[],
   query: string,
-  options: { amount?: number; chapter?: string; type?: string; supplier?: string; limit?: number } = {},
+  options: { amount?: number; chapter?: string; type?: string; supplier?: string; limit?: number; invoice?: boolean } = {},
 ): BudgetMatch[] {
   const queryTokens = tokens(query);
   const normalizedQuery = normalizeAssistantText(query);
@@ -100,6 +114,7 @@ export function searchBudgetLines(
     let score = 0;
     const matchedOn: string[] = [];
     for (const [name, value, weight] of fields) {
+      if (options.invoice && (name === "supplier" || name === "status" || name === "type")) continue;
       const normalized = normalizeAssistantText(value);
       if (!normalized) continue;
       const matched = queryTokens.filter((token) => normalized.includes(token)).length;
