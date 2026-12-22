@@ -3,6 +3,7 @@ export type ActionTool = typeof ACTION_TOOLS[number];
 export type AgentFields = Record<string, string | number | null>;
 export type InvoiceChange = {
   budgetLineId: string; label: string; tab: string; sheetId: number; row: number; column: number;
+  nameColumn: number; details: string[];
   address: string; before: number; amount: number; after: number;
 };
 export type InvoiceReview = {

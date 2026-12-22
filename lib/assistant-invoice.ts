@@ -55,7 +55,7 @@ function claims(projectId: string, fields: AgentFields, fingerprint: string) {
 
 export async function prepareInvoice(actor: MemberRecord, conversation: Conversation, fields: AgentFields, raw: unknown, readUpload: ReadUpload) {
   if (!invoiceAdmin(actor)) throw new RunConflict("budget_admin_access_required");
-  const parts = invoiceAllocations(raw, fields.amount);
+  const parts = invoiceAllocations(raw, fields.amount, String(fields.reference), String(fields.currency));
   const upload = await readUpload(conversation, String(fields.uploadId));
   const fingerprint = hash(upload.bytes);
   const [existing, ...reserved] = await Promise.all([
@@ -95,13 +95,13 @@ export async function applyInvoice(actor: MemberRecord, conversation: Conversati
     const read = () => readInvoiceSheet(client, fileId, items, review.changes, String(fields.currency));
     const marker = invoiceMarker(review, op);
     const verified = (data: Awaited<ReturnType<typeof read>>) =>
-      data.markers.some(m => m.metadataId === marker.metadataId && m.metadataKey === marker.metadataKey && m.metadataValue === op) &&
-      data.changes.every((c, i) => c.sheetId === review.changes[i].sheetId && c.address === review.changes[i].address && c.before === review.changes[i].after);
+      data.detailsVerified && data.markers.some(m => m.metadataId === marker.metadataId && m.metadataKey === marker.metadataKey && m.metadataValue === op) &&
+      data.changes.every((c, i) => c.sheetId === review.changes[i].sheetId && c.column === review.changes[i].column && c.before === review.changes[i].after);
     const current = await read();
     if (!verified(current)) {
       if (current.version !== review.version || current.changes.some((c, i) => {
         const old = review.changes[i];
-        return c.before !== old.before || c.sheetId !== old.sheetId || c.address !== old.address || c.label !== old.label;
+        return c.nameColumn !== old.nameColumn || c.before !== old.before || c.sheetId !== old.sheetId || c.address !== old.address || c.label !== old.label;
       })) throw new SourceChanged("sheet_changed");
       if (!receiptId) {
         const upload = await readUpload(conversation, String(fields.uploadId));

@@ -10,9 +10,13 @@ Un administrador con una hoja vinculada y un análisis ya aplicado puede adjunta
 2. Confirmá únicamente si la factura está pagada por completo y el importe todavía no se ha sumado a la hoja.
 3. **Actualizar Drive y crear comprobante** guarda el original en Gastos → Comprobantes y suma los importes a las celdas de **Gasto**. El registro de pagos y la publicación del presupuesto se revisan por separado.
 
-La operación admite hasta 25 partidas de la misma moneda. Requiere los encabezados **Partida**, **Fuera de objetivo** y **Gasto (CRC)** o **Gasto (USD)** entre las columnas A y AZ. Solo admite celdas de gasto vacías o numéricas sin fórmula. Si se cambió la estructura, volvé a analizar y revisar el presupuesto antes de reintentar.
+Las líneas de detalle se insertan como texto bajo su partida con el prefijo «↳ Factura ·», la referencia, la descripción y el importe. El importe numérico se suma una sola vez en la partida. El análisis posterior omite estas filas de texto. No se crean partidas nuevas. Si el nombre, el capítulo y la clasificación no identifican una única partida publicada en esa pestaña, se bloquea la operación.
 
-El proyecto de Google debe tener habilitadas las API de Drive y Google Sheets y permiso de edición del archivo. El servidor verifica la revisión de Drive antes de escribir. Evitá editar esas celdas a la vez desde otra sesión. El lote de Sheets solo actualiza los valores de gasto y añade un identificador técnico de la operación. Se vuelven a leer los importes y el identificador para comprobar el resultado.
+La operación admite hasta 100 líneas de factura repartidas entre 25 partidas de la misma moneda. Requiere los encabezados **Partida**, **Fuera de objetivo** y **Gasto (CRC)** o **Gasto (USD)** entre las columnas A y AZ. Solo admite celdas de gasto vacías o numéricas sin fórmula. Si se cambió la estructura, volvé a analizar y revisar el presupuesto antes de reintentar.
+
+El proyecto de Google debe tener habilitadas las API de Drive y Google Sheets y permiso de edición del archivo. El servidor verifica la revisión de Drive antes de escribir. Evitá editar esas celdas a la vez desde otra sesión. El lote de Sheets actualiza los valores de gasto, inserta el detalle de abajo hacia arriba y añade un identificador técnico de la operación. Se vuelven a leer los importes, el detalle y el identificador para comprobar el resultado.
+
+Si la IA falla, omite la lectura del archivo o propone una partida que no encontró, el chat no puede confirmar la operación. **Retomar acciones** conserva el adjunto. La confirmación final del guardado proviene de la verificación de Drive y del comprobante.
 
 Si el comprobante se guardó y Drive no se pudo verificar, usá **Reintentar acción** en la misma conversación. El reintento reutiliza el comprobante. Si la hoja cambió y no se puede comprobar la operación, cotejá el comprobante y las celdas antes de corregir la hoja. Cancelar una acción pendiente conserva los cambios ya guardados.
 

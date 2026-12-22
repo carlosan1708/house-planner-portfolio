@@ -70,6 +70,8 @@ function PendingAction({ pending, language, busy, onRespond }: Props & { pending
           <b>{part.label}</b>
           <span>{part.tab}!{part.address} · +{format.format(part.amount)}</span>
           <span>{format.format(part.before)} → <b>{format.format(part.after)}</b></span>
+          {part.details?.length > 0 && <small>{t("New detail rows", "Nuevas líneas de detalle")} · {part.details.length}</small>}
+          {part.details?.map((detail, i) => <span key={i}>{detail}</span>)}
         </div>)}
         <p>{t("Saves the attached invoice in Receipts. No payment or budget import will be made.", "Se guardará la factura en Comprobantes. No se registrará un pago ni se importará el presupuesto.")}</p>
         <label><input type="checkbox" checked={confirmedPaid} disabled={busy} onChange={event => setConfirmedPaid(event.target.checked)} />
