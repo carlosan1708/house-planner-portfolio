@@ -31,10 +31,12 @@ vi.mock("@/lib/firebase-admin", () => ({
   firestore: {
     collection: (name: string) => ({
       doc: (id: string) => fake.ref(`${name}/${id}`),
-      where: (field: string, _operator: string, value: string) => ({ get: async () => ({
-        docs: [...fake.docs].filter(([path, data]) => path.startsWith(`${name}/`) && data[field] === value)
-          .map(([path, data]) => ({ id: path.split("/").at(-1), data: () => data })),
-      }) }),
+      where: (field: string, _operator: string, value: string) => {
+        const rows = [...fake.docs].filter(([path, data]) => path.startsWith(`${name}/`) && data[field] === value)
+          .map(([path, data]) => ({ id: path.split("/").at(-1), ref: fake.ref(path), data: () => data }));
+        return { get: async () => ({ docs: rows }), where: (key: string, _op: string, uid: string) =>
+          ({ get: async () => ({ docs: rows.filter(row => row.data()[key] === uid) }) }) };
+      },
     }),
     runTransaction: async (callback: (tx: unknown) => Promise<unknown>) => {
       const writes: (() => void)[] = [];
@@ -372,13 +374,14 @@ describe("invoice approval in the linked spreadsheet", () => {
       expect(form.getAll("budgetLineIds")).toEqual(expectedLines);
       expect((form.get("file") as File).name).toBe("original.pdf");
       expect(form.get("documentType")).toBe("invoice");
+      const id = fake.docs.has(EXPENSE_DOCUMENTS + "/doc1") ? "doc2" : "doc1";
       const { firestore } = await import("@/lib/firebase-admin");
       await firestore.runTransaction(async tx => {
         await operation.validate(tx);
-        tx.create(firestore.collection(EXPENSE_DOCUMENTS).doc("doc1"), { ...args, vendor: form.get("vendor"), amount: Number(form.get("amount")), projectId: "project" });
-        operation.record(tx, "doc1");
+        tx.create(firestore.collection(EXPENSE_DOCUMENTS).doc(id), { ...args, vendor: form.get("vendor"), amount: Number(form.get("amount")), projectId: "project" });
+        operation.record(tx, id);
       });
-      return Response.json({ id: "doc1" });
+      return Response.json({ id });
     });
   });
 
@@ -387,13 +390,13 @@ describe("invoice approval in the linked spreadsheet", () => {
     file: new File(["synthetic invoice"], "original.pdf", { type: "application/pdf" }),
   });
   const call = (name: string, args: object = {}) => ({ functionCalls: [{ name, args, id: name }] });
-  function model(replies: Array<(uploadId: string) => object>, extracted = "F-15. Pagada completa CRC 20.22") {
+  function model(replies: Array<(uploadId: string) => object>, extracted = "F-15. Pagada completa CRC 20.22", conversation = thread) {
     fake.budget.mockResolvedValue({ lines: ["a", "b"].map(id => ({
       id, item: "Materiales " + id, chapter: "Obra", type: "", status: "", supplier: "", subcategory: "",
     })) });
     fake.generate.mockImplementation(async (task: string) => {
       if (task === "receipt") return { text: extracted };
-      const run = await readRun(thread);
+      const run = await readRun(conversation);
       return replies.shift()?.(run!.uploads[0]) || { text: "Todo guardado" };
     });
   }
@@ -881,6 +884,93 @@ describe("invoice approval in the linked spreadsheet", () => {
     expect(result.view?.href).toContain("expenseRecord=earlier");
     expect(fake.receipt).not.toHaveBeenCalled();
     expect(approvals()).toEqual([]);
+  });
+
+  async function deletedAfterDriveRefused(legacy = false) {
+    const review = await propose();
+    let reads = 0;
+    fake.version.mockImplementation(async () => ({ version, canEdit: ++reads < 3 }));
+    const failed = await approve(review);
+    expect(failed.status).toBe("retry");
+    const path = EXPENSE_DOCUMENTS + "/doc1";
+    fake.docs.set(path, { ...fake.docs.get(path), deletedAt: "today" });
+    const file = [...fake.docs.keys()].find(key => key.includes("/invoiceClaims/file-"))!;
+    if (legacy) delete fake.docs.get(file)!.spendingBefore;
+    version = "12"; // Granting write permission can change the Drive version.
+    fake.version.mockImplementation(async () => ({ version, canEdit: true }));
+    const fresh = conversationRef("fresh");
+    fake.docs.set(fresh.path, { projectId: admin.projectId, createdByUid: admin.uid });
+    fake.docs.set(fresh.path + "/uploads/file", { ...fake.docs.get(thread.path + "/uploads/file") });
+    const preview = async () => (await proposeAgentAction(admin, fresh,
+      await startRun(fresh, admin, "Revisá esta factura", "es", ["file"]), "saveDriveInvoice", args, [])).run;
+    return { preview, fresh, file, path, failed };
+  }
+
+  it("returns a pending review in a new chat when the same file is attached after a legacy failure", async () => {
+    const { fresh } = await deletedAfterDriveRefused(true);
+    model([() => call("findPayments"), () => call("findBudgetLines", { query: "Materiales" }),
+      uploadId => call("saveDriveInvoice", { ...args, uploadId })], undefined, fresh);
+    const result = await runAssistantTurn(admin, { conversationId: fresh.id, language: "es",
+      message: "Revisá esta factura para actualizar Gasto en el Excel de Drive y crear un comprobante con el archivo adjunto. No registres un pago.",
+      file: new File(["synthetic invoice"], "original.pdf", { type: "application/pdf" }) });
+    expect(result.run?.pending).toMatchObject({ kind: "review", action: { invoice: { replaces: { id: "doc1" } } } });
+    expect(result.run?.receiptConfirmation).toBeTruthy();
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
+    expect(fake.grid.mock.calls.every(([request]) => !request.method)).toBe(true);
+  });
+
+  it.each([true, false])("offers a new review after an unapplied deleted receipt, then only writes on fresh approval (legacy %s)", async legacy => {
+    const { preview, fresh, file, path, failed } = await deletedAfterDriveRefused(legacy);
+    const proposal = await preview();
+    expect(proposal.status).toBe("review");
+    expect(proposal.action?.invoice?.replaces).toEqual({ id: "doc1", operationId: failed.operationId });
+    const approval = { action: "approve" as const, id: proposal.id, revision: proposal.revision, confirmedPaid: true };
+    await expect(respondToRun(admin, fresh, { ...approval, receiptConfirmation: runView(failed)?.receiptConfirmation })).rejects.toThrow("invoice_review_required");
+    expect(fake.docs.get(file)?.id).toBe("doc1");
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
+    expect(fake.grid.mock.calls.every(([request]) => !request.method)).toBe(true);
+    const input = { ...approval, receiptConfirmation: runView(proposal)?.receiptConfirmation };
+    const done = await respondToRun(admin, fresh, input);
+    expect(done.completed[0]?.id).toBe("doc2");
+    expect(fake.docs.get(path)?.deletedAt).toBeTruthy();
+    expect(fake.docs.get(file)).toMatchObject({ id: "doc2", applied: true, replaces: { id: "doc1" } });
+    await expect(respondToRun(admin, fresh, input)).rejects.toThrow("run_changed");
+    await expect(approve(failed, "retry")).rejects.toThrow("receipt_changed");
+    expect(fake.grid.mock.calls.filter(([request]) => request.method === "POST")).toHaveLength(1);
+    expect(fake.payment).not.toHaveBeenCalled();
+  });
+
+  it.each(["changed spending", "marker", "detail", "another user", "another project", "different sheet", "completed"])("blocks unsafe replacement when evidence shows %s", async reason => {
+    const { preview, failed } = await deletedAfterDriveRefused(true);
+    if (reason === "changed spending") spent = { userEnteredValue: { numberValue: 12.12 } };
+    if (reason === "another user") fake.docs.set(thread.path, { projectId: admin.projectId, createdByUid: "other" });
+    if (reason === "another project") fake.docs.set(thread.path, { projectId: "other", createdByUid: admin.uid });
+    if (reason === "different sheet") failed.action!.invoice!.fileId = "old";
+    if (reason === "completed") fake.docs.set(thread.path + "/operations/" + failed.operationId, { id: "doc1" });
+    const read = fake.grid.getMockImplementation()!;
+    fake.grid.mockImplementation(async input => {
+      const response = await read(input);
+      if (reason === "marker") response.data.developerMetadata = [{ metadataKey: "hpInvoice", metadataValue: failed.operationId }];
+      if (reason === "detail") response.data.sheets[0].data[0].rowData.push({ values: [{ userEnteredValue: { stringValue: "↳ Factura · F-15 · Otro producto" } }] });
+      return response;
+    });
+    await expect(preview()).rejects.toThrow("invoice_already_recorded");
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
+    expect(fake.grid.mock.calls.every(([request]) => !request.method)).toBe(true);
+  });
+
+  it.each(["restored", "replaced", "cancelled", "changed sheet"])("keeps the old receipt and Drive untouched if the review becomes stale or is %s", async reason => {
+    const { preview, fresh, path, file } = await deletedAfterDriveRefused();
+    const proposal = await preview();
+    if (reason === "restored") fake.docs.set(path, { ...fake.docs.get(path), deletedAt: null });
+    if (reason === "replaced") fake.docs.set(file, { ...fake.docs.get(file), operationId: "new" });
+    if (reason === "changed sheet") version = "13";
+    const result = await respondToRun(admin, fresh, { action: reason === "cancelled" ? "cancel" : "approve",
+      id: proposal.id, revision: proposal.revision, confirmedPaid: true, receiptConfirmation: runView(proposal)?.receiptConfirmation });
+    expect(result.completed).toHaveLength(0);
+    expect(fake.docs.get(file)?.id).toBe("doc1");
+    expect(fake.docs.has(EXPENSE_DOCUMENTS + "/doc2")).toBe(false);
+    expect(fake.grid.mock.calls.every(([request]) => !request.method)).toBe(true);
   });
 
   it("reports a deleted receipt honestly and does not recreate it or write to Drive", async () => {

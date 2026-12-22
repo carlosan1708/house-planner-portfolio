@@ -100,8 +100,14 @@ export function invoiceChanges(grid: Grid, items: Record<string, DriveBudgetItem
 }
 
 const url = (fileId: string) => "https://sheets.googleapis.com/v4/spreadsheets/" + fileId;
-export async function readInvoiceSheet(client: OAuth2Client, fileId: string, items: Record<string, DriveBudgetItem>, parts: Allocation[], currency: string) {
+export type PriorSpending = {
+  fileId: string;
+  changes: Pick<InvoiceChange, "budgetLineId" | "sheetId" | "before" | "label">[];
+};
+
+export async function readInvoiceSheet(client: OAuth2Client, fileId: string, items: Record<string, DriveBudgetItem>, parts: Allocation[], currency: string, previous?: PriorSpending & { operationId: string; reference: string }) {
   const tabs = new Set(parts.map(part => sourceRow(items[part.budgetLineId]).tab));
+  for (const change of previous?.changes || []) tabs.add(sourceRow(items[change.budgetLineId]).tab);
   const params = new URLSearchParams({
     fields: "developerMetadata(metadataId,metadataKey,metadataValue),sheets(properties(title,sheetId,hidden),data(rowData(values(userEnteredValue,effectiveValue))))",
   });
@@ -110,6 +116,20 @@ export async function readInvoiceSheet(client: OAuth2Client, fileId: string, ite
   const { data } = await client.request<Grid>({ url: url(fileId) + "?" + params, timeout: 20000 });
   const { version, canEdit } = await googleFileState(client, fileId);
   if (!version || start.version !== version) throw new SourceChanged("sheet_changed");
+  // A deleted receipt is not evidence that its expense was removed. Check the
+  // original parents too, even if the new classification chose different ones.
+  if (previous) {
+    const prefix = normalize("↳ Factura · " + previous.reference + " ·");
+    const found = data.developerMetadata?.some(m => m.metadataKey === "hpInvoice" && m.metadataValue === previous.operationId)
+      || data.sheets.some(sheet => sheet.data.some(block => block.rowData?.some(row => row.values?.some(cell =>
+        normalize(cell.userEnteredValue?.stringValue || "").startsWith(prefix)))));
+    if (found) throw new SourceChanged("invoice_prior_expense");
+    const oldRows = invoiceChanges(data, items, previous.changes.map(c => ({ budgetLineId: c.budgetLineId, amount: 0, details: [] })), currency);
+    if (!oldRows.length || oldRows.some((row, index) => {
+      const old = previous.changes[index];
+      return old.sheetId !== row.sheetId || old.before !== row.before || old.label !== row.label;
+    })) throw new SourceChanged("invoice_prior_spending_changed");
+  }
   const changes = invoiceChanges(data, items, parts, currency);
   const detailsVerified = changes.every(part => {
     const rows = data.sheets.find(s => s.properties.sheetId === part.sheetId)!.data[0].rowData || [];
