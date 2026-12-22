@@ -473,6 +473,8 @@ html,body{background:var(--paper);color:var(--ink)}.sidebar{background:linear-gr
 .assistant-attachment button:hover { background:#edf4ee; }
 .assistant-attachment .assistant-attach-button span { font-size:17px; }
 .assistant-progress { display:flex; align-items:center; gap:8px; margin:0; }
+.assistant-revising { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0 8px; margin:0 14px 6px; font-size:13px; color:#355c4c; }
+.assistant-revising button { border:0; min-height:44px; background:none; color:#205b42; font-weight:650; text-decoration:underline; cursor:pointer; }
 .assistant-progress-spinner { width:14px; height:14px; border:2px solid #c4d8ca; border-top-color:#214f3d; border-radius:50%; animation:assistant-progress-spin 850ms linear infinite; }
 @keyframes assistant-progress-spin { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion:reduce) { .assistant-panel { transition:none; } .assistant-progress-spinner { animation:none; } }

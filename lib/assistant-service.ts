@@ -13,7 +13,8 @@ import type { MemberRecord } from "./project";
 import { AGENT_CONVERSATIONS, AGENT_PROPOSALS } from "./project";
 import { firestore } from "./firebase-admin";
 import { geminiConfigured } from "./gemini";
-import { generateForTask, routeModel } from "./model-router";
+import { routeModel } from "./model-router";
+import { assistantTurnMs, generateForAssistant, toolRoundGuard } from "./assistant-limits";
 import { imageFeatureEnabled, imageTool } from "./assistant-image-model";
 import { askForPlan, cleanAssistantImages, visibleImageRun, type StoredAssistantImage } from "./assistant-image-run";
 import { planMember, visibleGeneratedAesthetics } from "./assistant-plan-sources";
@@ -42,7 +43,7 @@ You CAN create new detail rows (líneas) in the spreadsheet. Only their parents 
 Infer the best parent by product purpose, description and chapter. A vendor match, quote amount or similar words alone never establish a product match. When an exact product is absent, use the closest suitable broader parent (e.g. construction consumables for fasteners). Use only retrieved parent IDs. Include the requested new line name and the actual product in description. Never require an existing row for that detail.
 When the parent is clear but a specific detail label is uncertain, default to detailKind "miscellaneous". Keep that same parent. Include only legible product facts in description, or leave it empty. The app adds Varios or Miscellaneous. Never ask for a label, invent a product or create a miscellaneous parent. Use "specific" for a clear detail or the user's explicit label.
 When the data is sufficient, immediately call saveDriveInvoice to display the only approval card. This tool creates a preview only. Never request confirmation in chat, including for allocations, full payment or saving. Only the administrator can approve on the card.
-Use one allocation per product with quantity, original unit of measure and unit price if shown. Repeat an existing budgetLineId as needed. Include taxes and discounts exactly once. Keep the exact reference and use YYYY-MM-DD. Never create budget items, record payments or claim success.
+By default use one allocation per product with quantity, original unit of measure and unit price if shown. If the user requests a single consolidated line, use one allocation for the final total under the specified existing parent, with detailKind "specific" and only the requested label as description. Include taxes and discounts exactly once. Keep the exact reference and use YYYY-MM-DD. Never create budget items, record payments or claim success.
 Use requestInput only for one genuinely missing fact, no suitable parent after searching, genuinely indistinguishable parents, or an ambiguous existing payment. Never submit a quote or a known unpaid or partly paid invoice for review. Do not infer payment from the total. The approval card asks about full payment, so do not ask again in chat.`;
   return `You are the House Planner project assistant. ${languageRule}
 Use tools for every project-specific budget, document, note, or inventory claim. Never invent amounts, budget rows, clauses, notes, products, or citations.
@@ -283,6 +284,9 @@ export async function runAssistantTurn(
   let response;
   let paused = false;
   const modelRoute = manualQa ? undefined : routeModel("assistant");
+  const deadline = Date.now() + assistantTurnMs;
+  const acceptRound = toolRoundGuard();
+  let stopped = false;
   const available = [...tools, ...(allowAppTools ? appToolDeclarations.filter(tool => tool.name !== "saveDriveInvoice" || invoiceRequest) : []), ...(allowImages ? [imageTool] : [])];
   // Fetch evidence before planning so the model does not spend a round asking to read its own attachment.
   if (invoiceRequest && !invoiceDone && run && !manualQa) {
@@ -292,7 +296,7 @@ export async function runAssistantTurn(
     requiresBudget = true;
     const uploadId = run.uploads[0];
     try {
-      const evidence = await readAppTool(live, conversationRef, run.uploads, "readPurchaseAttachment", { uploadId }, true);
+      const evidence = await readAppTool(live, conversationRef, run.uploads, "readPurchaseAttachment", { uploadId }, true, deadline);
       if (!("extracted" in evidence) || !evidence.extracted?.trim() || evidence.uploadId !== uploadId) throw new Error("invoice_empty");
       onStage?.("budget");
       const facts = evidence.extracted.startsWith("{") ? JSON.parse(evidence.extracted) : null;
@@ -308,10 +312,12 @@ export async function runAssistantTurn(
       contents.at(-1)!.parts!.push({ text: JSON.stringify({ invoiceEvidence: { ...evidence, budgetCandidates } }) });
       invoiceUpload = uploadId;
     } catch (error) {
+      if (error instanceof Error && error.message === "assistant_timeout") stopped = true;
       invoiceError = error instanceof Error && /^qa_ai_(run|monthly)_call_limit$/.test(error.message) ? "model_limit" : "invoice_evidence";
     }
   }
-  for (let round = 0; round < (allowAppTools ? 10 : 6) && !paused; round += 1) {
+  const maxRounds = allowAppTools ? 10 : 6;
+  for (let round = 0; round < maxRounds && !paused; round += 1) {
     onStage?.("answering");
     if (invoiceDone) {
       response = { text: language === "es" ? "Verifiqué el gasto en Drive y guardé el comprobante. No se registró otro pago ni se publicó el presupuesto." : "Verified spending in Drive and saved the receipt. No payment was added or budget published." };
@@ -324,7 +330,7 @@ export async function runAssistantTurn(
     const declarations = invoiceRequest
       ? [...available.filter(tool => ["findBudgetLines", "findPayments", "saveDriveInvoice"].includes(tool.name)), invoiceInputTool(knownFacts, matchingPayments)]
       : available;
-    response = manualQa ? await manualAppAgentResponse(contents) : await generateForTask("assistant", {
+    response = manualQa ? await manualAppAgentResponse(contents) : await generateForAssistant("assistant", {
       contents,
       config: {
         systemInstruction: assistantInstructions(language, allowAppTools, invoiceRequest) + (allowImages && !invoiceRequest ? "\nFor an explicit request to generate a project visualization, including interiors, exteriors, gardens or landscaping, call requestPlanImage so the user can choose a plan. For example, 'Generame una imagen de cómo se podría ver mi jardín' requests this tool. A request to analyze, describe or open a plan alone does not request an image." : ""),
@@ -334,17 +340,26 @@ export async function runAssistantTurn(
         temperature: 0.2,
         labels: { application: "house-planner" },
       },
-    }, modelRoute).catch(error => {
+    }, deadline, modelRoute).catch(error => {
+      if (error instanceof Error && error.message === "assistant_timeout") {
+        stopped = true;
+        return { text: "", functionCalls: [], candidates: [] };
+      }
       if (!invoiceRequest) throw error;
       if (error instanceof Error && /^qa_ai_(run|monthly)_call_limit$/.test(error.message)) invoiceError = "model_limit";
       return { text: "", functionCalls: [], candidates: [] };
     });
     const calls = response.functionCalls || [];
     if (!calls.length) break;
+    if (!acceptRound(calls) || Date.now() >= deadline) {
+      stopped = true;
+      break;
+    }
     const modelContent = response.candidates?.[0]?.content;
     if (modelContent) contents.push(modelContent);
     const outputs: Part[] = [];
     for (const call of calls) {
+      if (Date.now() >= deadline) { stopped = true; break; }
       if (call.name && Object.hasOwn(toolStages, call.name)) onStage?.(toolStages[call.name as keyof typeof toolStages]);
       const name = call.name || "";
       let result: Record<string, unknown>;
@@ -405,7 +420,7 @@ export async function runAssistantTurn(
           requiresExpenses ||= ["findPayments", "findPurchases", "readPurchaseAttachment"].includes(name);
           requiresBudget ||= name === "getBudgetSummary";
           if (name === "findInventoryProducts") onStage?.("inventory");
-          result = await readAppTool(live, conversationRef, run?.uploads || [], name, call.args || {});
+          result = await readAppTool(live, conversationRef, run?.uploads || [], name, call.args || {}, false, deadline);
           if (name === "findPayments" && Array.isArray(result.matches)) {
             paymentsChecked = true;
             matchingPayments = result.matches.length;
@@ -438,11 +453,14 @@ export async function runAssistantTurn(
       outputs.push({ functionResponse: { id: call.id, name: call.name, response: result } });
       if (paused) break;
     }
-    if (previewProblem || match) break;
+    if (previewProblem || match || stopped) break;
+    if (!paused && round + 1 === maxRounds) stopped = true;
     contents.push({ role: "user", parts: outputs });
   }
   if (!response) throw new Error("assistant_unavailable");
-  let text = response.text?.trim() || "";
+  let text = stopped
+    ? (language === "es" ? "Detuve la consulta porque no avanzaba. Podés reformularla." : "I stopped because the request wasn't progressing. Try rephrasing it.")
+    : response.text?.trim() || "";
   if (invoiceRequest && run?.status === "planning" && !paused && !invoiceDone) {
     const duplicate = Boolean(match);
     if (match?.receiptId) {
@@ -453,15 +471,17 @@ export async function runAssistantTurn(
       ? match.feedback(language, Boolean(view?.existingReceipt))
       : previewProblem
         ? formatAssistantActionFeedback(previewProblem, language)
-        : invoiceError === "model_limit"
-          ? (language === "es" ? "Se alcanzó el límite de llamadas a la IA durante la revisión. No guardé cambios." : "The AI call limit was reached during review. Nothing was saved.")
-          : (language === "es" ? "No pude completar la revisión de la factura. No guardé cambios. Podés retomar la revisión o cancelarla." : "I couldn't finish reviewing this invoice. Nothing was saved. You can resume or cancel the review.");
+        : stopped
+          ? (language === "es" ? "Detuve la revisión porque no avanzaba. No guardé cambios. Podés retomarla o cancelarla." : "I stopped the review because it wasn't progressing. Nothing was saved. Resume or cancel the review.")
+          : invoiceError === "model_limit"
+            ? (language === "es" ? "Se alcanzó el límite de llamadas a la IA durante la revisión. No guardé cambios." : "The AI call limit was reached during review. Nothing was saved.")
+            : (language === "es" ? "No pude completar la revisión de la factura. No guardé cambios. Podés retomar la revisión o cancelarla." : "I couldn't finish reviewing this invoice. Nothing was saved. You can resume or cancel the review.");
     run = await checkpoint(conversationRef, actor, run, duplicate ? { status: "complete", pending: null } :
       { status: "ready", pending: { kind: "continue", question } });
     text = question;
     paused = !duplicate;
   }
-  if (run?.status === "planning" && !invoiceDone && requestedConfirmation(run.goal)) {
+  if (!stopped && run?.status === "planning" && !invoiceDone && requestedConfirmation(run.goal)) {
     const reminder = run.completed.find((item) => item.tool === "createReminder" &&
       !run?.completed.some((other) => other.tool === "sendReminderConfirmation" && other.id === item.id));
     if (reminder) {
@@ -473,7 +493,7 @@ export async function runAssistantTurn(
     }
   }
   if (!paused && run?.status === "planning" && "functionCalls" in response && response.functionCalls?.length) {
-    run = await checkpoint(conversationRef, actor, run, { status: "ready", pending: { kind: "continue", question: "" } });
+    run = await checkpoint(conversationRef, actor, run, { status: "ready", pending: { kind: "continue", question: stopped ? text : "" } });
     paused = true;
   }
   if (paused) {

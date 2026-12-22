@@ -491,6 +491,85 @@ test("a chat correction replaces an invoice choice with a new detail preview on 
   for (const request of requests) expect(request).toMatchObject({ action: "reviseInvoice", revision: 4, id: "invoice", conversationId: "thread", projectId: "alpha", answer });
 });
 
+for (const scenario of ["stop waiting", "lost reply", "stalled planner"] as const) {
+  test("invoice correction does not lock the chat or resend writes: " + scenario, async ({ page }, testInfo) => {
+    const answer = "Consolidá las líneas en una sola llamada Gastos Varios";
+    const preview = (revision: number, details: string[]) => ({
+      id: "invoice", active: true, revision, invoiceAttachment: true, receiptConfirmation: "invoice:" + revision, completed: [],
+      pending: { kind: "review", question: "", action: {
+        tool: "saveDriveInvoice", fields: { vendor: "Ferretería de prueba", reference: "F-8", documentDate: "2026-02-21", amount: 105.25, currency: "CRC" },
+        labels: { uploadId: "ferreteria.pdf" },
+        invoice: { changes: [{ budgetLineId: "a", label: "Consumibles", tab: "Plan", address: "C3", amount: 105.25, before: 0, after: 105.25,
+          details: details.map(line => "↳ Factura · F-8 · " + line) }] },
+      } },
+    });
+    const original = preview(4, ["Clavos · CRC 35.25", "Madera · CRC 70.00"]);
+    const result = preview(5, ["Gastos Varios · CRC 105.25"]);
+    const planning = { id: "invoice", active: true, revision: 5, invoicePlanning: true, pending: null, completed: [] };
+    const requests: unknown[] = [];
+    let checks = 0;
+    await page.setViewportSize({ width: 320, height: 690 });
+    await page.clock.install();
+    await page.route("**/api/assistant/documents**", route => route.fulfill({ json: { status: "ready" } }));
+    await page.route("**/api/assistant/conversations**", route => {
+      if (!new URL(route.request().url()).searchParams.has("id")) return route.fulfill({ json: { conversations: [] } });
+      checks++;
+      return route.fulfill({ json: { conversation: { id: "thread", messages: [{ role: "user", text: answer, id: "answer" }],
+        run: scenario === "stop waiting" ? original : scenario === "lost reply" ? result : planning } } });
+    });
+    await page.route("**/api/assistant/chat", route => route.fulfill({ contentType: "text/event-stream", body:
+      sse("conversation", { id: "thread" }) + sse("text_delta", { delta: "Revisá los datos antes de guardar." }) + sse("run", { run: original }) + sse("done", {}) }));
+    await page.route("**/api/assistant/runs", route => { requests.push(route.request().postDataJSON()); });
+    await page.goto(url + "/?visual=1");
+    await page.getByRole("button", { name: "Abrir asistente del proyecto" }).click();
+    await page.locator('input[type="file"]').setInputFiles({ name: "ferreteria.pdf", mimeType: "application/pdf", buffer: Buffer.from("demo") });
+    const chat = page.getByRole("textbox", { name: "Pregunta para el asistente del proyecto" });
+    await chat.fill("Registrá esta factura");
+    await chat.press("Enter");
+    await expect(page.locator(".invoice-line")).toHaveCount(2);
+    await chat.fill(answer);
+    await chat.press("Enter");
+    await expect(page.getByText("Actualizando la propuesta…")).toBeVisible();
+    await expect(chat).toBeEditable();
+    await expect.poll(() => requests.length).toBe(1);
+    if (scenario === "stop waiting") {
+      await chat.fill("Preservá este texto");
+      await page.getByRole("button", { name: "Dejar de esperar" }).click();
+      await expect(page.getByRole("alert")).toContainText("Conservé tu texto");
+      await expect(chat).toHaveValue("Preservá este texto");
+      await expect(page.getByRole("button", { name: "Enviar mensaje" })).toBeEnabled();
+    } else {
+      await page.clock.fastForward(31000);
+      await expect.poll(() => checks).toBe(1);
+      if (scenario === "lost reply") {
+        await expect(page.locator(".invoice-line")).toHaveCount(1);
+        await expect(page.locator(".invoice-line")).toContainText("Gastos Varios");
+        await expect(page.locator(".invoice-line")).toContainText("105,25");
+        await expect(page.getByText("Consumibles")).toBeVisible();
+        await expect(chat).toHaveValue("");
+        await expect(page.getByRole("button", { name: "Crear comprobante y actualizar Drive" })).toBeDisabled();
+        for (const size of [{ width: 320, height: 690 }, { width: 844, height: 390 }, { width: 390, height: 850 }]) {
+          await page.setViewportSize(size);
+          expect(await page.locator(".assistant-messages").evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+        }
+        await page.locator(".invoice-card").screenshot({ path: testInfo.outputPath("invoice-grouped.png"), animations: "disabled" });
+      } else {
+        await expect(page.getByRole("button", { name: "Cancelar acciones pendientes" })).toBeEnabled();
+        for (let i = 1; i <= 12; i++) {
+          await page.clock.fastForward(4000);
+          await expect.poll(() => checks).toBe(i + 1);
+        }
+        await expect(page.getByRole("alert")).toContainText("Dejé de consultar");
+        await page.clock.fastForward(60000);
+        expect(checks).toBe(13);
+      }
+    }
+    await expect(page.getByText("Actualizando la propuesta…")).toHaveCount(0);
+    await expect(chat).toBeEditable();
+    expect(requests).toEqual([expect.objectContaining({ action: "reviseInvoice", answer, revision: 4 })]);
+  });
+}
+
 test("keeps an earlier invoice identifiable in history and shows an existing receipt without opening or approving it", async ({ page }) => {
   const filename = "factura-sintetica-0000000000000000000000000000000000000001234.pdf";
   const prompt = "Revisá esta factura para actualizar Gasto en el Excel de Drive y crear un comprobante con el archivo adjunto. No registres un pago.";

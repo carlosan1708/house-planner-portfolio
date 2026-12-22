@@ -21,6 +21,41 @@ const money = (n: unknown): n is number => typeof n === "number" && n >= 0 && n 
 const normalize = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 const invalid = (): never => { throw new RunConflict("invoice_check_budget_row_and_numeric_spending"); };
 
+const invoiceDetail = (reference: string, description: string, currency: string, amount: number) =>
+  "↳ Factura · " + reference + " · " + description + " · " + currency + " " + amount.toFixed(2);
+
+// Only handle an unambiguous regrouping here. Corrections to the invoice, its
+// amounts or its classification still need the normal review flow.
+export function consolidatedLineName(answer: string, language: "es" | "en") {
+  const text = answer.normalize("NFC").replace(/\s+/g, " ").trim().replace(/[.!?]+$/, "")
+    .replace(/^(?:por favor|porfa|please)[, ]+/i, "")
+    .replace(/[,; ]+(?:(?:la |esa )?partida (?:est[aá] bien|es correcta|est[aá] correcta)|sin cambiar la partida|en la misma partida|keep the same budget item|por favor|please)$/i, "");
+  const request = text.replace(/^(?:me gustar[ií]a que|quiero que|pod[eé]s|puedes|please|can you) /i, "");
+  const passive = /^(?:todas )?las l[ií]neas (?:sean |queden )?(?:consolidadas|agrupadas|unidas) en /i;
+  const imperative = /^(?:consolid[aá]r?|agrup[aá]r?|un[ií]r?|junt[aá]r?|resum[ií])(?:las|lo| (?:todas las l[ií]neas|las l[ií]neas|todos los detalles|todo|todas))? en /i;
+  const english = /^(?:consolidate|combine|merge|group) (?:all (?:the )?lines|everything|the lines|them) (?:in|into) /i;
+  const verb = [passive, imperative, english].find(pattern => pattern.test(request));
+  if (!verb) return null;
+  const target = request.replace(verb, "");
+  const single = /^(?:una (?:[uú]nica|sola)(?: l[ií]nea)?|una l[ií]nea|(?:one|a single) line)(?=$|[, :])/i;
+  if (!single.test(target)) return null;
+  const tail = target.replace(single, "").trim();
+  if (!tail) return language === "es" ? "Gastos Varios" : "Miscellaneous expenses";
+  const match = /^(?:,? *(?:llamad[ao]|con (?:el )?nombre(?: de)?|que se llame|de|called|named|under) *:? +|: *)["“«']?([^,;.!?"”»']{1,100})["”»']?$/i.exec(tail);
+  const name = match?.[1].trim();
+  if (!name || /(?:\d|[=₡$]|\b(?:y|and|pero|partida|total|pago|pagad[ao]|monto|instead|payment)\b)/i.test(name)) return null;
+  return name;
+}
+
+export function consolidateReview(review: InvoiceReview, name: string, fields: Record<string, unknown>): InvoiceReview {
+  if (review.changes.length !== 1) throw new RunConflict("invoice_choose_parent");
+  const [part] = review.changes;
+  if (!money(part.amount) || part.amount !== fields.amount || !part.details.length ||
+      cents(part.before) + cents(part.amount) !== cents(part.after)) throw new RunConflict("invoice_review_required");
+  const detail = invoiceDetail(String(fields.reference), name, String(fields.currency), part.amount);
+  return { ...review, changes: [{ ...part, details: [detail] }] };
+}
+
 export function invoiceAllocations(raw: unknown, amount: unknown, reference: string, currency: string, language: "es" | "en"): Allocation[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > 100 || !money(amount) || amount === 0)
     throw new RunConflict("invoice_invalid_total");
@@ -39,7 +74,7 @@ export function invoiceAllocations(raw: unknown, amount: unknown, reference: str
     if (product.length > 240)
       throw new RunConflict("invoice_invalid_allocation");
     const group = entries.get(entry.budgetLineId) || { budgetLineId: entry.budgetLineId, amount: 0, details: [] as string[] };
-    group.details.push("↳ Factura · " + reference + " · " + description + " · " + currency + " " + entry.amount.toFixed(2));
+    group.details.push(invoiceDetail(reference, description, currency, entry.amount));
     total += cents(entry.amount);
     group.amount = (cents(group.amount) + cents(entry.amount)) / 100;
     entries.set(entry.budgetLineId, group);

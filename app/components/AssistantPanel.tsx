@@ -135,6 +135,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
   const composer = useRef<HTMLTextAreaElement>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [revisionRequest, setRevisionRequest] = useState<AbortController | null>(null);
   const [stage, setStage] = useState<AssistantStage | null>(null);
   const [error, setError] = useState("");
   const messageList = useRef<HTMLDivElement>(null);
@@ -171,16 +172,20 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
   }, [open, mode, historyUrl]);
 
   const monitorImage = Boolean(run?.imageProgress || (busy && run?.imageWorkflow));
+  const monitorInvoice = Boolean(run?.invoicePlanning && !busy);
   useEffect(() => {
-    if (!open || !conversationId || !monitorImage) return;
+    if (!open || !conversationId || !(monitorImage || monitorInvoice)) return;
     const controller = new AbortController();
+    let remaining = monitorInvoice ? 12 : 60;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const response = await fetch(`${historyUrl}${projectId ? "&" : "?"}id=${encodeURIComponent(conversationId)}`, { signal: controller.signal });
+        const response = await fetch(`${historyUrl}${projectId ? "&" : "?"}id=${encodeURIComponent(conversationId)}`, {
+          cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]),
+        });
         if (controller.signal.aborted) return;
         if (response.status === 403 || response.status === 404) {
-          setRun(previous => previous ? { ...previous, imageProgress: undefined } : previous);
+          setRun(null);
           controller.abort();
           return;
         }
@@ -189,19 +194,25 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
         if (controller.signal.aborted || (busy && !conversation.run?.imageProgress)) return;
         const next = conversation.run ?? null;
         setRun(previous => previous && next && next.revision < previous.revision ? previous : next);
-        if (!busy && !next?.imageProgress) {
+        if (!busy && !next?.imageProgress && !next?.invoicePlanning) {
           setMessages(conversation.messages);
           setError("");
+          controller.abort();
         }
       } catch {
         // A temporary polling failure does not stop the server request.
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(() => void poll(), 3500);
+        if (!controller.signal.aborted && --remaining > 0) timer = setTimeout(() => void poll(), 3500);
+        else if (!controller.signal.aborted) {
+          setRun(previous => previous && { ...previous, imageProgress: undefined, invoicePlanning: undefined });
+          setError(tr(language, "Automatic checks stopped. Reopen the conversation to see the latest status.",
+            "Dejé de consultar el estado. Podés volver a abrir la conversación para ver el resultado."));
+        }
       }
     };
     timer = setTimeout(() => void poll(), 2000);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [busy, conversationId, historyUrl, monitorImage, open, projectId]);
+  }, [busy, conversationId, historyUrl, language, monitorImage, monitorInvoice, open, projectId]);
 
   useEffect(() => {
     const list = messageList.current;
@@ -235,7 +246,9 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     setBusy(true);
     setError("");
     try {
-      const response = await fetch(`${historyUrl}${projectId ? "&" : "?"}id=${encodeURIComponent(id)}`, { signal: requests.current?.signal });
+      const response = await fetch(`${historyUrl}${projectId ? "&" : "?"}id=${encodeURIComponent(id)}`, {
+        signal: AbortSignal.any([requests.current!.signal, AbortSignal.timeout(12000)]),
+      });
       if (!response.ok) throw new Error("history");
       const data = await response.json() as { conversation: { id: string; messages: AssistantMessage[]; run?: AgentRunView | null } };
       setConversationId(data.conversation.id);
@@ -300,17 +313,20 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
     const assistantId = `${localPrefix}-assistant-${sequence + 1}`;
     setMessages((current) => [...current, userMessage, { id: assistantId, role: "assistant", text: "", createdAt: "", citations: [], proposal: null }]);
     setBusy(true);
-    const signal = requests.current?.signal;
+    const lifetime = requests.current!.signal;
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(120000)]);
     let sentConversationId = conversationId;
     let sentMessageId: string | undefined;
     let receivedAnswer = false;
     const recoverAnswer = async () => {
-      if (!sentConversationId || !sentMessageId || signal?.aborted) return false;
+      if (!sentConversationId || !sentMessageId || lifetime.aborted) return false;
       try {
-        const response = await fetch(`${historyUrl}${projectId ? "&" : "?"}id=${encodeURIComponent(sentConversationId)}`, { cache: "no-store", signal });
+        const response = await fetch(`${historyUrl}${projectId ? "&" : "?"}id=${encodeURIComponent(sentConversationId)}`, {
+          cache: "no-store", signal: AbortSignal.any([lifetime, AbortSignal.timeout(5000)]),
+        });
         if (!response.ok) return false;
         const { conversation } = await response.json() as { conversation: { id: string; messages: AssistantMessage[]; run?: AgentRunView | null } };
-        if (signal?.aborted || conversation.id !== sentConversationId) return false;
+        if (lifetime.aborted || conversation.id !== sentConversationId) return false;
         if (!conversation.messages.some((message) => message.role === "assistant" && message.replyTo === sentMessageId && message.text)) return false;
         setMessages(conversation.messages);
         setRun(conversation.run ?? null);
@@ -385,7 +401,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
           const next = streamState.current;
           setMessages((current) => current.map((message) => message.id === assistantId ? { ...message, text: next.text, citations: next.citations, proposal: next.proposal, view: next.view, actions: next.actions } : message));
         }
-        if (done) break;
+        if (done || complete) break;
       }
       if (!receivedAnswer) throw new Error("empty");
       if (!complete && await recoverAnswer()) return;
@@ -393,7 +409,7 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
       if (complete || !sentMessageId) applyView(streamState.current.view);
       void fetch(historyUrl, { signal: requests.current?.signal }).then((res) => res.json()).then((data: { conversations?: Conversation[] }) => data.conversations && setConversations(data.conversations)).catch(() => undefined);
     } catch (cause) {
-      if (signal?.aborted || await recoverAnswer()) return;
+      if (lifetime.aborted || await recoverAnswer()) return;
       if (receivedAnswer) {
         setAttachment(null);
         return;
@@ -411,11 +427,20 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
 
   const respond = async (action: "answer" | "reviseInvoice" | "approve" | "retry" | "continue" | "cancel" | "save", input?: RunFields) => {
     if (!run || !conversationId || busy) return;
+    const lifetime = requests.current!.signal;
+    const revision = action === "reviseInvoice" || (action === "answer" && run.invoiceAttachment)
+      ? new AbortController() : null;
+    const signal = AbortSignal.any([lifetime, revision?.signal ?? AbortSignal.timeout(run.imageWorkflow ? 300000 : 120000)]);
+    const timer = revision ? window.setTimeout(() => revision.abort(), 30000) : undefined;
+    setRevisionRequest(revision);
     setBusy(true);
     setError("");
+    const clearSubmittedText = () => {
+      if (input?.answer) setDraft(current => current.trim() === input.answer ? "" : current);
+    };
     try {
       const response = await fetch("/api/assistant/runs", {
-        method: "POST", signal: requests.current?.signal, headers: { "Content-Type": "application/json" },
+        method: "POST", signal, headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ projectId, conversationId, id: run.id, revision: run.revision, action, ...input }),
       });
       if (!response.ok) {
@@ -423,11 +448,37 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
         throw Object.assign(new Error(failure?.error || "action"), { status: response.status });
       }
       const data = await response.json() as { conversation: { messages: AssistantMessage[]; run?: AgentRunView | null }; view?: AgentView | null };
-      if (input?.answer && input.answer === draft.trim()) setDraft("");
+      clearSubmittedText();
       setMessages(data.conversation.messages);
       setRun(data.conversation.run || null);
       applyView(data.view);
     } catch (failure) {
+      if (lifetime.aborted) return;
+      if (revision) {
+        if (failure instanceof Error && failure.message === "invoice_choose_parent") {
+          setError(tr(language, "There are several budget items. Tell me which one to use.", "Hay varias partidas. Indicá en cuál querés agrupar las líneas."));
+          return;
+        }
+        // Read the latest revision after an interrupted response. Never replay the POST.
+        try {
+          const latest = await fetch(`${historyUrl}${projectId ? "&" : "?"}id=${encodeURIComponent(conversationId)}`, {
+            cache: "no-store", signal: AbortSignal.any([lifetime, AbortSignal.timeout(5000)]),
+          });
+          if (latest.ok) {
+            const { conversation } = await latest.json() as { conversation?: { id: string; messages: AssistantMessage[]; run?: AgentRunView } };
+            const next = conversation?.run;
+            if (conversation?.id === conversationId && next?.id === run.id && next.revision > run.revision) {
+              setMessages(conversation.messages);
+              setRun(next);
+              if (conversation.messages.some(message => message.role === "user" && message.text === input?.answer)) clearSubmittedText();
+              return;
+            }
+          }
+        } catch { /* Preserve the draft if the history request also fails. */ }
+        setError(tr(language, "I couldn't verify the correction. Your text is still here. Check the proposal before approving.",
+          "No pude verificar la corrección. Conservé tu texto. Revisá la propuesta antes de aprobar."));
+        return;
+      }
       if (run.imageWorkflow && action !== "cancel") {
         if (failure instanceof Error && failure.message === "image_capacity") {
           setError(tr(language, "The assistant is processing another image. Try again in a moment.", "El asistente está procesando otra imagen. Volvé a intentar en un momento."));
@@ -441,7 +492,11 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
         return;
       }
       setError(tr(language, "This action could not continue. Reopen the conversation to see its latest state.", "No se pudo continuar. Volvé a abrir la conversación para ver su estado."));
-    } finally { setBusy(false); }
+    } finally {
+      window.clearTimeout(timer);
+      setRevisionRequest(null);
+      setBusy(false);
+    }
   };
 
   const removeConversation = async (id: string) => {
@@ -588,9 +643,17 @@ function AssistantPanelContent({ mode = "real", projectId, language, role, canBu
             </article>
           </>}
         </div>
+        {(revisionRequest || monitorInvoice) && <div className="assistant-revising">
+          <span className="assistant-progress" role="status"><span className="assistant-progress-spinner" aria-hidden="true" />
+            {tr(language, "Updating the proposal…", "Actualizando la propuesta…")}
+          </span>
+          {revisionRequest && <button type="button" onClick={() => revisionRequest.abort()}>
+            {tr(language, "Stop waiting", "Dejar de esperar")}
+          </button>}
+        </div>}
         {error && <div className="assistant-error" role="alert">{error}</div>}
         <form className="assistant-composer" onSubmit={(event: FormEvent) => { event.preventDefault(); void send(); }}>
-          <textarea ref={composer} aria-label={tr(language, "Question for the project assistant", "Pregunta para el asistente del proyecto")} value={draft} disabled={busy} rows={2} maxLength={8000} onKeyDown={onComposerKeyDown} onChange={(event) => setDraft(event.target.value)} placeholder={attachment ? tr(language, "Type your reply…", "Escribí tu respuesta…") : tr(language, "Ask about the budget, documents, or notes…", "Pregunta sobre el presupuesto, documentos o notas…")} />
+          <textarea ref={composer} aria-label={tr(language, "Question for the project assistant", "Pregunta para el asistente del proyecto")} value={draft} disabled={busy && !revisionRequest} rows={2} maxLength={8000} onKeyDown={onComposerKeyDown} onChange={(event) => setDraft(event.target.value)} placeholder={attachment ? tr(language, "Type your reply…", "Escribí tu respuesta…") : tr(language, "Ask about the budget, documents, or notes…", "Pregunta sobre el presupuesto, documentos o notas…")} />
           <button disabled={busy || !draft.trim()} aria-label={tr(language, "Send message", "Enviar mensaje")}>↑</button>
           {mode === "real" && canExpenses && role !== "viewer" && <div className="assistant-attachment">
             {attachment ? <><span>{attachment.file.name}</span>

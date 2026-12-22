@@ -5,6 +5,7 @@ import { EXPENSE_DOCUMENTS, type MemberRecord } from "./project";
 import { firestore } from "./firebase-admin";
 import { formatAssistantActionFeedback, needsReceiptConfirmation, type AgentAction, type RunFields } from "./assistant-run-types";
 import { invoiceAdmin, invoiceLabel } from "./assistant-invoice";
+import { consolidateReview, consolidatedLineName } from "./assistant-invoice-sheet";
 import { FieldValue } from "firebase-admin/firestore";
 import { actionFields, applyAgentAction, duplicateFinancialRecords, expenseEditor, liveAgent, prepareAction, ToolFailure } from "./assistant-app-tools";
 import { agentId, canReviseInvoice, changeRun, checkpoint, checkRun, claimExecution, claimPlanning, operationRef, readRun, receiptConfirmation, RunConflict, SourceChanged, type Run } from "./assistant-run-store";
@@ -174,7 +175,16 @@ export async function respondToRun(actor: MemberRecord, conversation: Conversati
     if (input.action === "reviseInvoice") {
       const answer = input.answer?.trim();
       if (!canReviseInvoice(state) || !answer || answer.length > 1000) throw new RunConflict("invalid_answer");
-      // A correction invalidates the old preview and starts planning again. It can never execute it.
+      // Regroup only the reviewed details. A new operation makes the old
+      // confirmation unusable, while preserving the original sheet guards.
+      if (state.status === "review" && state.pending?.kind === "review" && state.action?.invoice) {
+        const name = consolidatedLineName(answer, state.language);
+        if (name) {
+          const action = { ...state.action, invoice: consolidateReview(state.action.invoice, name, state.action.fields) };
+          return { ...state, action, operationId: randomUUID(), answer, pending: { ...state.pending, action } };
+        }
+      }
+      // Other corrections need a fresh plan. A correction can never execute it.
       return { ...claimPlanning(state), invoiceReview: true, invoiceFollowup: false, answer, action: null, operationId: null, targets: [] };
     }
     if (input.action === "answer" && state.status === "input" && state.pending?.kind === "input") {
@@ -203,6 +213,13 @@ export async function respondToRun(actor: MemberRecord, conversation: Conversati
     if (input.action === "continue" && (state.status === "ready" || (state.status === "planning" && expired))) return claimPlanning(state);
     throw new RunConflict("run_changed");
   }, (tx, next) => {
+    if (input.action === "reviseInvoice" && next.status === "review" && next.action?.tool === "saveDriveInvoice") {
+      tx.create(conversation.collection("messages").doc("correction-" + next.operationId), {
+        role: "user", language: next.language, text: next.answer, createdAt: FieldValue.serverTimestamp(),
+        requiresExpenses: true, requiresBudget: true, requiresInventory: false, documentDependencies: next.sources,
+      });
+      tx.set(conversation, { updatedAt: FieldValue.serverTimestamp(), lastMessageRole: "user", lastMessage: "" }, { merge: true });
+    }
     // Record the accepted request atomically with the transition, before either external effect.
     if (next.status !== "executing" || next.action?.tool !== "saveDriveInvoice") return;
     const label = invoiceLabel(next.action.fields, next.language);

@@ -34,6 +34,12 @@ La aplicación comprueba el permiso de edición de la hoja al preparar la propue
 
 Si el comprobante se guardó y Drive quedó sin confirmar, revisá el estado y marcá la casilla para autorizar un nuevo intento. **Verificar y completar en Drive** reutiliza el comprobante y comprueba la operación. Puede escribir el gasto cuando la versión de la hoja sigue siendo la aprobada. Cada autorización corresponde a una sola versión de la propuesta. Si la hoja cambió, cotejá el comprobante y las celdas antes de corregir la hoja. Cancelar los pasos pendientes conserva los cambios ya guardados. Si eliminaste el comprobante, se bloquea el reintento y se conserva la protección contra duplicados.
 
+### Agrupar líneas sin cambiar la partida
+
+Con la propuesta abierta, podés escribir «Consolidá todas las líneas en una sola llamada Gastos Varios». Si hay una sola partida, el asistente conserva la factura, la partida y el importe final con impuestos y descuentos incluidos. Sustituye el desglose por una sola línea en la propuesta, sin volver a leer la factura con IA. Si hay varias partidas, indicá cuál usar. La nueva propuesta requiere una nueva confirmación del administrador.
+
+Si una corrección tarda, podés seguir escribiendo o elegir **Dejar de esperar**. El chat consulta el estado de la propuesta sin reenviar la solicitud. Esta opción no cancela una solicitud que ya llegó al servidor. Si el asistente repite acciones o agota los límites de la revisión, se detiene hasta que decidas cómo seguir.
+
 ### Volver a presentar una factura eliminada
 
 Si eliminaste el comprobante después de un intento fallido, adjuntá el mismo archivo en una conversación nueva. El asistente compara la factura con el registro eliminado y verifica la hoja original, el gasto anterior de las partidas, las líneas de detalle y la marca de la operación en Drive. Si los importes siguen iguales y no encuentra el gasto, muestra **Nueva revisión**. Solo la aprobación del administrador en esa tarjeta permite crear otro comprobante y actualizar Drive. La aprobación anterior no se reutiliza.

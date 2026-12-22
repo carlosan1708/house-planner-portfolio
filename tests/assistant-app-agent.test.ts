@@ -89,6 +89,8 @@ vi.mock("@/lib/assistant-plan-sources", () => ({
 
 import { runAssistantTurn } from "@/lib/assistant-service";
 import { requestsInvoiceReview } from "@/lib/assistant";
+import { consolidatedLineName } from "@/lib/assistant-invoice-sheet";
+import { toolRoundGuard } from "@/lib/assistant-limits";
 import { conversationRef, readRun, runView, startRun, type Run } from "@/lib/assistant-run-store";
 import { directlyRequestedDate, proposeAgentAction, requestedConfirmation, requestRunInput, respondToRun, visibleRun } from "@/lib/assistant-run";
 import { askForPlan, readAssistantImage, respondToImageRun } from "@/lib/assistant-image-run";
@@ -307,6 +309,18 @@ it("only treats unambiguous date-only requests and explicit confirmation as dire
 });
 
 describe("invoice approval in the linked spreadsheet", () => {
+  it.each([
+    ["Consolidá las líneas en una sola llamada Gastos Varios", "Gastos Varios"],
+    ["Agrupá todo en una única línea con el nombre de «Materiales»", "Materiales"],
+    ["Uní todas las líneas en una sola", "Gastos Varios"],
+    ["Combine all lines into one line named Supplies", "Supplies"],
+    ["No consolidés las líneas en una sola", null],
+    ["Consolidá todo en una sola llamada Varios y cambiá el total a 900", null],
+    ["Consolidá todo en una sola, cambiá la partida", null],
+  ])("recognizes only unambiguous consolidation requests: %s", (text, name) => {
+    expect(consolidatedLineName(text!, "es")).toBe(name);
+  });
+
   const admin = { ...actor, role: "admin" as const };
   const args = {
     uploadId: "file", amount: 20.22, reference: "F-15", currency: "CRC", vendor: "Synthetic", documentDate: date,
@@ -567,6 +581,49 @@ describe("invoice approval in the linked spreadsheet", () => {
     expect(batch[3].updateCells.rows).toEqual([{ values: [expect.objectContaining({ userEnteredValue: { stringValue: detail } })] }]);
   });
 
+  it("consolidates all details including tax in the same parent without re-reading the invoice or approving it", async () => {
+    const { run: original } = await proposeAgentAction(admin, thread, await start(), "saveDriveInvoice", {
+      ...args, allocations: [10, 5, 4, 1.22].map((amount, i) => ({ budgetLineId: "a", amount, description: ["Nails", "Wood", "Pins", "Discount and tax"][i] })),
+    }, []);
+    const answer = "me gustaria que todas las lineas sean consolidadas en una unica, llamada Gastos Varios, la partida esta bien";
+    const originalChange = original.action!.invoice!.changes[0];
+    expect(originalChange.details).toHaveLength(4);
+    const reads = fake.grid.mock.calls.length;
+    const revised = await respondToRun(admin, thread, { id: original.id, revision: original.revision, action: "reviseInvoice", answer });
+    expect(revised.status).toBe("review");
+    expect(revised.action?.invoice).toEqual({ ...original.action!.invoice, changes: [{ ...originalChange,
+      details: ["↳ Factura · F-15 · Gastos Varios · CRC 20.22"] }] });
+    expect(revised.action?.fields).toEqual(original.action?.fields);
+    expect(revised.targets).toEqual(original.targets);
+    expect(revised.operationId).not.toBe(original.operationId);
+    expect(revised.pending).toMatchObject({ kind: "review", action: revised.action });
+    expect(fake.docs.get(thread.path + "/messages/correction-" + revised.operationId)).toMatchObject({ text: answer, role: "user" });
+    expect(fake.generate).not.toHaveBeenCalled();
+    expect(fake.grid.mock.calls).toHaveLength(reads);
+    expect(fake.receipt).not.toHaveBeenCalled();
+    await expect(approve(original)).rejects.toThrow("run_changed");
+    expectedLines = ["a"];
+    const confirmed = await approve(revised);
+    expect(confirmed.completed[0]?.id).toBe("doc1");
+    const writes = fake.grid.mock.calls.filter(([r]) => r.method === "POST");
+    expect(writes).toHaveLength(1);
+    expect(writes[0][0].data.requests[3].updateCells.rows).toEqual([{ values: [
+      expect.objectContaining({ userEnteredValue: { stringValue: "↳ Factura · F-15 · Gastos Varios · CRC 20.22" } }),
+    ] }]);
+    expect(fake.receipt).toHaveBeenCalledTimes(1);
+    expect(fake.payment).not.toHaveBeenCalled();
+  });
+
+  it("does not silently merge different parents or let an editor change the proposal", async () => {
+    const original = await propose();
+    const input = { id: original.id, revision: original.revision, action: "reviseInvoice" as const, answer: "Consolidá todas las líneas en una sola llamada Gastos Varios" };
+    await expect(respondToRun(admin, thread, input)).rejects.toThrow("invoice_choose_parent");
+    fake.live.mockResolvedValue(actor);
+    await expect(respondToRun(actor, thread, input)).rejects.toThrow("budget_admin_access_required");
+    expect((await readRun(thread))?.revision).toBe(original.revision);
+    expect(fake.receipt).not.toHaveBeenCalled();
+  });
+
   it("invalidates an old approval after correction and refuses revision of a cancelled run", async () => {
     const review = await propose();
     const planning = await respondToRun(admin, thread, { id: review.id, revision: review.revision, action: "reviseInvoice", answer: "Son clavos" });
@@ -695,6 +752,73 @@ describe("invoice approval in the linked spreadsheet", () => {
     expect(done.actions[0]?.href).toContain("doc1");
   });
 
+  it("interrupts alternating identical tool rounds even if provider call IDs change", async () => {
+    model(Array.from({ length: 12 }, (_, i) => () => ({ functionCalls: [
+      { id: String(i), name: i % 2 ? "findPayments" : "findBudgetLines", args: { query: "Materiales" } },
+    ] })));
+    const answer = await turn();
+    expect(answer.text).toContain("no avanzaba");
+    expect(fake.generate).toHaveBeenCalledTimes(5); // extraction plus A-B-A-B
+    expect(answer.run?.pending?.kind).toBe("continue");
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(fake.grid).not.toHaveBeenCalled();
+  });
+
+  it("bounds distinct tool rounds and never auto-resumes after exhausting them", async () => {
+    model(Array.from({ length: 20 }, (_, i) => () => call("findBudgetLines", { query: "item " + i })));
+    const answer = await turn();
+    expect(fake.generate).toHaveBeenCalledTimes(11);
+    expect(answer.run?.pending?.kind).toBe("continue");
+    expect(fake.receipt).not.toHaveBeenCalled();
+  });
+
+  it("rejects an oversized batch before executing any of its tools", async () => {
+    model([() => ({ functionCalls: Array.from({ length: 9 }, (_, i) => ({ name: "findPayments", args: {}, id: "p" + i })) })]);
+    const result = await turn();
+    expect(result.text).toContain("no avanzaba");
+    expect(fake.generate).toHaveBeenCalledTimes(2);
+    expect(fake.receipt).not.toHaveBeenCalled();
+    expect(fake.grid).not.toHaveBeenCalled();
+  });
+
+  it("limits cumulative calls and catches duplicates in a single batch even with different IDs", () => {
+    const accept = toolRoundGuard();
+    const batch = (n: number) => Array.from({ length: 8 }, (_, i) => ({ name: "findPayments", args: { reference: n + "-" + i } }));
+    expect([1, 2, 3, 4].map(n => accept(batch(n)))).toEqual([true, true, true, false]);
+    expect(toolRoundGuard()([{ name: "findPayments", id: "x" }, { name: "findPayments", id: "y" }])).toBe(false);
+  });
+
+  it("shares a 90 second deadline across successive AI responses", async () => {
+    vi.useFakeTimers();
+    try {
+      fake.generate.mockImplementation(async (task: string) => {
+        if (task === "receipt") return { text: "F-15 Materiales" };
+        await new Promise(resolve => setTimeout(resolve, 35000));
+        return call("findBudgetLines", { query: "item " + Date.now() });
+      });
+      const result = turn();
+      await vi.advanceTimersByTimeAsync(91000);
+      expect((await result).text).toContain("no avanzaba");
+      expect(fake.generate).toHaveBeenCalledTimes(4);
+      expect(fake.generate.mock.calls.at(-1)![1].config.abortSignal.aborted).toBe(true);
+      expect(fake.receipt).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("aborts a stuck provider even if it never acknowledges cancellation", async () => {
+    vi.useFakeTimers();
+    try {
+      fake.generate.mockImplementation(async () => new Promise(() => {}));
+      const result = turn();
+      await vi.advanceTimersByTimeAsync(46000);
+      expect((await result).run?.pending?.kind).toBe("continue");
+      expect(fake.generate).toHaveBeenCalledTimes(1);
+      expect(fake.generate.mock.calls[0][1].config.abortSignal.aborted).toBe(true);
+      expect(fake.receipt).not.toHaveBeenCalled();
+      expect(fake.grid).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(["empty extraction", "prompt injection", "model timeout", "false success", "tool loop"])("recovers from %s without issuing a write", async scenario => {
     const attempt = (id: string) => call("saveDriveInvoice", { ...args, uploadId: id });
     if (scenario === "empty extraction") model([
@@ -707,6 +831,7 @@ describe("invoice approval in the linked spreadsheet", () => {
     if (scenario === "false success") model([() => ({ text: "Ya modifiqué el documento y creé la partida." })]);
     if (scenario === "tool loop") model(Array(12).fill(attempt));
     const answer = await turn();
+    if (scenario === "tool loop") expect(fake.generate).toHaveBeenCalledTimes(3);
     expect(answer.run?.pending?.kind).toBe("continue");
     expect(answer.text).toContain("No guardé cambios");
     expect(fake.grid).not.toHaveBeenCalled();
