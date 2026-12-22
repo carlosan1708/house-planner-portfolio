@@ -420,6 +420,64 @@ describe("invoice approval in the linked spreadsheet", () => {
     { id: "b", item: "Tubo rectangular galvanizado", chapter: "Metal", supplier: hardware.vendor },
   ] });
 
+  it("stops on a disabled Sheets API and resumes the same invoice only to preview after recovery", async () => {
+    const payments = () => call("findPayments", { reference: hardware.reference });
+    model([payments, nails, payments, nails], JSON.stringify(hardware));
+    hardwareBudget();
+    fake.grid.mockRejectedValueOnce({ response: { status: 403, data: { error: {
+      message: "private provider error", details: [{ reason: "SERVICE_DISABLED", metadata: { service: "sheets.googleapis.com" } }],
+    } } } });
+    const failed = await turn("Revisá esta factura para actualizar Gasto en el Excel de Drive y crear un comprobante con el archivo adjunto. No registres un pago.");
+    expect(failed.text).toContain("API de Google Sheets");
+    expect(failed.text).not.toMatch(/private|partidas|análisis/);
+    expect(failed.run?.pending).toEqual({ kind: "continue", question: failed.text });
+    expect(fake.grid).toHaveBeenCalledTimes(1);
+    expect(fake.generate).toHaveBeenCalledTimes(3);
+    expect(fake.receipt).not.toHaveBeenCalled();
+    const pending = (await readRun(thread))!;
+    expect(pending.operationId).toBeFalsy();
+    const planning = await respondToRun(admin, thread, { id: pending.id, revision: pending.revision, action: "continue" });
+    const resumed = await runAssistantTurn(admin, { conversationId: thread.id, message: planning.goal, language: "es", resume: planning });
+    expect(resumed.run?.pending?.kind).toBe("review");
+    expect(fake.storageSave).toHaveBeenCalledTimes(1);
+    expect(fake.grid.mock.calls.every(([request]) => !request.method)).toBe(true);
+    expect(fake.receipt).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [403, "PERMISSION_DENIED", "acceso"],
+    [429, "RESOURCE_EXHAUSTED", "unos segundos"],
+    [503, "UNAVAILABLE", "unos segundos"],
+  ] as const)("distinguishes a Sheets %i from an invalid budget row", async (status, reason, message) => {
+    model([() => call("findPayments"), nails], JSON.stringify(hardware));
+    hardwareBudget();
+    fake.grid.mockRejectedValueOnce({ response: { status, data: { error: { details: [{ reason }] } } } });
+    const result = await turn();
+    expect(result.text).toContain(message);
+    expect(result.text).not.toContain("API de Google Sheets");
+    expect(fake.receipt).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["mismatch", "vinculada"],
+    ["analysis", "análisis guardado"],
+    ["busy", "en uso"],
+    ["formula", "gasto editable"],
+  ])("stops before approval and explains a blocked preview for %s", async (reason, message) => {
+    model([() => call("findPayments"), nails], JSON.stringify(hardware));
+    hardwareBudget();
+    if (reason === "mismatch") fake.docs.set("links/project", { fileId: "other" });
+    if (reason === "analysis") fake.budgetView.mockResolvedValue({ sourceUnavailable: true });
+    if (reason === "busy") fake.docs.set("links/project", { fileId: "sheet", leaseExpires: Date.now() + 60000 });
+    if (reason === "formula") spent = { userEnteredValue: { formulaValue: "=SUM(E5:E7)" } };
+    const result = await turn();
+    expect(result.text).toContain(message);
+    expect(result.run?.pending?.kind).toBe("continue");
+    expect(fake.generate).toHaveBeenCalledTimes(3);
+    expect(fake.grid).toHaveBeenCalledTimes(reason === "formula" ? 1 : 0);
+    expect(fake.receipt).not.toHaveBeenCalled();
+  });
+
   it("uses the product instead of the supplier and declines redundant date, total and payment questions", async () => {
     model([
       () => call("findPayments", { reference: hardware.reference }),

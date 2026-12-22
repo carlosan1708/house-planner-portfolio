@@ -110,8 +110,9 @@ function PendingAction({ pending, language, busy, onRespond, lastAnswer }: Props
         <button type="submit" className="assistant-confirm" disabled={busy || !answer.trim()}>{t("Continue", "Continuar")}</button>
       </form>}
   </>;
+  const feedback = formatAssistantActionFeedback(pending.question, language);
   return <>
-    {pending.question && <p>{formatAssistantActionFeedback(pending.question, language)}</p>}
+    {feedback && feedback !== formatAssistantActionFeedback(lastAnswer || "", language) && <p>{feedback}</p>}
     <button type="button" className="assistant-confirm" disabled={busy} onClick={() => onRespond(pending.kind === "retry" ? "retry" : "continue")}>{pending.kind === "retry" ? t("Retry failed action", "Reintentar acción") : t("Resume work", "Retomar acciones")}</button>
   </>;
 }

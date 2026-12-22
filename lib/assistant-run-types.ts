@@ -24,6 +24,30 @@ export const AGENT_FILE_LIMIT = 8 * 1024 * 1024;
 export type AgentUpload = { id: string; name: string };
 
 const confirmationFeedback = {
+  invoice_sheets_disabled: {
+    en: "The Google Sheets API is disabled. Ask the app administrator to enable it, then resume the review. Nothing was saved.",
+    es: "La API de Google Sheets está desactivada. Pedile al administrador de la aplicación que la habilite y luego retomá la revisión. No guardé cambios.",
+  },
+  invoice_read_limited: {
+    en: "Google couldn't read the sheet right now. Wait a few seconds and resume the review. Nothing was saved.",
+    es: "Google no pudo leer la hoja en este momento. Esperá unos segundos y retomá la revisión. No guardé cambios.",
+  },
+  invoice_link_mismatch: {
+    en: "The linked sheet does not have a matching applied budget analysis. Check the link and analysis. Nothing was saved.",
+    es: "La hoja vinculada no tiene un análisis aplicado que coincida. Revisá el vínculo y el análisis. No guardé cambios.",
+  },
+  invoice_analysis_unavailable: {
+    en: "I couldn't read the saved budget analysis. Resume the review when it's available. Nothing was saved.",
+    es: "No pude leer el análisis guardado del presupuesto. Retomá la revisión cuando esté disponible. No guardé cambios.",
+  },
+  invoice_check_budget_row: {
+    en: "I couldn't verify a unique budget row with an editable spending amount. Check the row and its spending cell. Nothing was saved.",
+    es: "No pude confirmar una partida única con un gasto editable. Revisá la fila y que Gasto sea un número o esté vacío. No guardé cambios.",
+  },
+  invoice_preview_unavailable: {
+    en: "I couldn't prepare the invoice preview. Nothing was saved. You can resume the review.",
+    es: "No pude preparar la vista previa de la factura. No guardé cambios. Podés retomar la revisión.",
+  },
   invoice_receipt_saved_sheet_unverified: {
     en: "Receipt saved. Drive is unverified. Retry to check the same operation. If the sheet changed, reconcile it manually before adding anything.",
     es: "Comprobante guardado. Falta verificar Drive. Reintentá para comprobar la misma operación. Si la hoja cambió, revisala antes de sumar importes.",
